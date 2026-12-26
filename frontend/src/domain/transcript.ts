@@ -783,11 +783,12 @@ export function convertServerMessages(
         const failed =
           Boolean(part.tool_error) ||
           ['failed', 'error'].includes(text(part.tool_status).toLowerCase());
+        const unconfirmed = part.tool_status === 'unconfirmed';
         let tool = findTool(current, callID, text(part.tool_name || part.name));
         if (!tool) {
           const name = text(part.tool_name || part.name) || 'tool';
-          // Most successful tool results are omitted from history, but spawn_agent results are
-          // retained, so a persisted spawn can remain running until its matching result arrives.
+          // Without explicit status, keep spawns running until their retained result arrives.
+          // A missing receipt on reload isn't evidence that a child is still running.
           const awaitsResult =
             part.type === 'function_call' || (part.type === 'tool_call' && name === 'spawn_agent');
           const progress = responseSubagentProgress(
@@ -799,7 +800,13 @@ export function convertServerMessages(
             id: callID,
             name,
             arguments: text(part.tool_arguments || part.arguments),
-            status: failed ? 'error' : awaitsResult ? 'running' : 'done',
+            status: failed
+              ? 'error'
+              : unconfirmed
+                ? 'unconfirmed'
+                : awaitsResult
+                  ? 'running'
+                  : 'done',
             ...(progress ? { subagentProgress: progress } : {}),
             ...(newToolContentParts ? { contentParts: newToolContentParts } : {}),
             ...(newParentId ? { parentToolCallId: newParentId } : {}),
@@ -814,7 +821,11 @@ export function convertServerMessages(
           Object.assign(tool, {
             name: text(part.tool_name || part.name) || tool.name,
             arguments: text(part.tool_arguments || part.arguments) || tool.arguments,
-            status: failed ? 'error' : tool.status,
+            status: failed
+              ? 'error'
+              : unconfirmed && tool.status === 'done'
+                ? 'unconfirmed'
+                : tool.status,
             ...(progress && progress.seq > (tool.subagentProgress?.seq || 0)
               ? { subagentProgress: progress }
               : {}),
