@@ -72,23 +72,15 @@ func RenderWithEnvironment(req Request, env Environment) (Result, error) {
 		}
 	}
 
-	img, err := loadImage(req.Path)
-	if err != nil {
-		return Result{Protocol: strategy.Protocol, TextFallback: req.Path, Warnings: strategy.Warnings}, fmt.Errorf("load image: %w", err)
-	}
-
 	var result Result
-	switch strategy.Protocol {
-	case ProtocolKitty:
-		result, err = renderKitty(img, req, cellW, cellH, baseKey)
-	case ProtocolITerm:
-		result, err = renderITerm(img, req, cellW, cellH, baseKey)
-	case ProtocolSixel:
-		result, err = renderSixel(img, req, cellW, cellH, baseKey)
-	case ProtocolANSI:
-		result, err = renderANSI(img, req, cellW, cellH, baseKey)
+	directKitty := strategy.Protocol == ProtocolKitty && req.DirectPlacement
+	switch {
+	case req.Mode == ModeViewport && (directKitty || isDeferredANSI(req, strategy.Protocol)):
+		result, err = reserveViewport(req, strategy.Protocol, cellW, cellH)
+	case directKitty && req.Mode == ModeOneShot:
+		result, err = renderDirectKitty(req, cellW, cellH, baseKey)
 	default:
-		result = Result{Protocol: ProtocolNone, TextFallback: req.Path, CacheKey: baseKey}
+		result, err = renderPixels(req, strategy.Protocol, cellW, cellH, baseKey)
 	}
 	if err != nil {
 		return Result{Protocol: strategy.Protocol, TextFallback: req.Path, Warnings: strategy.Warnings, CacheKey: baseKey}, err
@@ -103,6 +95,46 @@ func RenderWithEnvironment(req Request, env Environment) (Result, error) {
 		putCached(baseKey, result)
 	}
 	return result, nil
+}
+
+// Reserve rows from the header alone. Only images intersecting the viewport
+// need pixel data, regardless of whether the terminal supports graphics.
+func reserveViewport(req Request, protocol Protocol, cellW, cellH int) (Result, error) {
+	f, err := os.Open(req.Path)
+	if err != nil {
+		return Result{}, fmt.Errorf("load image: %w", err)
+	}
+	defer f.Close()
+	cols, rows, err := fitImageHeader(f, req, cellW, cellH)
+	return Result{Protocol: protocol, WidthCells: cols, HeightCells: rows}, err
+}
+
+func fitImageHeader(f *os.File, req Request, cellW, cellH int) (int, int, error) {
+	cfg, _, err := stdimage.DecodeConfig(f)
+	if err != nil {
+		return 0, 0, fmt.Errorf("load image: %w", err)
+	}
+	cols, rows := fitBounds(stdimage.Rect(0, 0, cfg.Width, cfg.Height), req, cellW, cellH)
+	return cols, rows, nil
+}
+
+func renderPixels(req Request, protocol Protocol, cellW, cellH int, key string) (Result, error) {
+	img, err := loadImage(req.Path)
+	if err != nil {
+		return Result{}, fmt.Errorf("load image: %w", err)
+	}
+	switch protocol {
+	case ProtocolKitty:
+		return renderKitty(img, req, cellW, cellH, key)
+	case ProtocolITerm:
+		return renderITerm(img, req, cellW, cellH, key)
+	case ProtocolSixel:
+		return renderSixel(img, req, cellW, cellH, key)
+	case ProtocolANSI:
+		return renderANSI(img, req, cellW, cellH, key)
+	default:
+		return Result{Protocol: ProtocolNone}, nil
+	}
 }
 
 func normalizeRequest(req Request) Request {
@@ -124,12 +156,17 @@ func normalizeRequest(req Request) Request {
 	return req
 }
 
+func isDeferredANSI(req Request, protocol Protocol) bool {
+	return req.Mode == ModeViewport && req.DeferANSI && protocol == ProtocolANSI
+}
+
 func isCacheableResult(req Request, protocol Protocol) bool {
 	// Kitty results contain terminal-session state: image ids, placement commands,
 	// and sometimes Unicode placeholder grids. Reusing them across redraws or CLI
 	// invocations can bind new output to stale terminal compositor state. Cache
-	// pixel/text renderers, but regenerate Kitty terminal state every time.
-	return protocol != ProtocolKitty
+	// pixel/text renderers, but regenerate Kitty terminal state every time, and
+	// never cache deferred ANSI reservations that omit Display.
+	return protocol != ProtocolKitty && !isDeferredANSI(req, protocol)
 }
 
 func getCached(key string) (Result, bool) {
@@ -157,7 +194,7 @@ func putCached(key string, result Result) {
 
 func buildCacheKey(req Request, protocol Protocol, modTime int64, size int64, cellW, cellH int) string {
 	bg := normalizeBackground(req.Background)
-	return fmt.Sprintf("%s|%d|%d|%s|%s|%dx%d|cell=%dx%d|slice=%d,%d|bg=%d,%d,%d,%d", req.Path, modTime, size, req.Mode, protocol, req.MaxCols, req.MaxRows, cellW, cellH, req.SliceStartRow, req.SliceRows, bg.R, bg.G, bg.B, bg.A)
+	return fmt.Sprintf("%s|%d|%d|%s|%s|%dx%d|cell=%dx%d|bg=%d,%d,%d,%d", req.Path, modTime, size, req.Mode, protocol, req.MaxCols, req.MaxRows, cellW, cellH, bg.R, bg.G, bg.B, bg.A)
 }
 
 func resolveCellSize(req Request) (int, int) {

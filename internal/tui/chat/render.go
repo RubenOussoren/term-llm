@@ -71,19 +71,16 @@ func (m *Model) View() (view tea.View) {
 
 	// Inspector mode uses alternate screen
 	if m.inspectorMode && m.inspectorModel != nil {
-		m.resetPostFrameCurrentImages()
 		return m.inspectorModel.View()
 	}
 
 	// Worktree browser mode uses its dedicated full-screen view.
 	if m.worktreeBrowserMode && m.worktreeBrowserModel != nil {
-		m.resetPostFrameCurrentImages()
 		return m.worktreeBrowserModel.View()
 	}
 
 	// Resume browser mode uses the dedicated sessions browser view
 	if m.resumeBrowserMode && m.resumeBrowserModel != nil {
-		m.resetPostFrameCurrentImages()
 		return m.resumeBrowserModel.View()
 	}
 
@@ -251,12 +248,8 @@ func (m *Model) composerCursor() *tea.Cursor {
 	return cur
 }
 
-func (m *Model) needsImageSafeCursor() bool {
-	return m != nil && m.altScreen && (len(m.viewportImageArtifacts) > 0 || len(m.pendingImageUploads) > 0 || len(m.ownedKittyImageIDs) > 0)
-}
-
 func (m *Model) imageSafeCursor() *tea.Cursor {
-	if !m.needsImageSafeCursor() {
+	if m == nil || !m.altScreen || !m.hasPostFrameImageActivity() {
 		return nil
 	}
 	cur := tea.NewCursor(0, max(0, m.height-1))
@@ -301,7 +294,6 @@ func (m *Model) renderSessionTransitionActivity() string {
 func (m *Model) viewAltScreenSessionTransition() string {
 	footer := m.buildFooterLayout()
 	m.syncAltScreenViewportHeight(footer.height)
-	m.resetPostFrameCurrentImages()
 
 	width := max(1, m.width)
 	height := m.viewport.Height()
@@ -418,8 +410,8 @@ func (m *Model) viewAltScreen() string {
 		contentLines, streamingContent = m.viewAltScreenRefreshViewport(waveOnlyChanged, contentDirty, contentStr, contentLines, streamingContent)
 	}
 
-	// Invalidate content lines when content changes — they'll be rebuilt
-	// lazily on demand in extractSelectedText (only needed for selection).
+	m.syncViewportImageCache(needViewRender)
+
 	if contentChanged {
 		m.viewAltScreenCacheContent(usedIncrementalAppend, contentStr, contentLines, streamingContent)
 	}
@@ -549,16 +541,10 @@ func (m *Model) viewAltScreenBuildStreamingContent() (contentStr string, content
 }
 
 func (m *Model) viewAltScreenSetContent(contentStr string, contentLines []string, usedIncrementalAppend bool) (string, []string) {
-	if usedIncrementalAppend {
-		joined := strings.Join(contentLines, "\n")
-		var blocks []viewportImageBlock
-		joined, blocks = m.extractViewportImageBlocks(joined)
-		m.viewportImageBlocks = blocks
-		contentLines = splitViewportContentLines(joined)
-	} else {
-		var blocks []viewportImageBlock
-		contentStr, blocks = m.extractViewportImageBlocks(contentStr)
-		m.viewportImageBlocks = blocks
+	// Incremental append reuses already-stripped lines and only admits marker-free
+	// deltas, so m.viewportImageBlocks remains valid without re-extracting.
+	if !usedIncrementalAppend {
+		contentStr, _ = m.extractViewportImageBlocks(contentStr)
 	}
 
 	// Check if user is at bottom BEFORE setting content (which changes maxYOffset)
@@ -635,6 +621,7 @@ func (m *Model) viewAltScreenViewportView(contentStr string, contentLines []stri
 		}
 		return m.renderAltScreenViewportLines(lines)
 	}
+	m.resetPostFrameCurrentImages()
 	return m.viewport.View()
 }
 
@@ -702,6 +689,7 @@ func (m *Model) overlayAltScreenPanels(base string, footer footerLayout) string 
 		if y < 0 {
 			y = 0
 		}
+		m.hideImagesBehindPanel(x, y, len(panelLines))
 		for i, panelLine := range panelLines {
 			row := y + i
 			if row < 0 || row >= len(lines) {
@@ -760,6 +748,7 @@ func (m *Model) overlayAltScreenPanels(base string, footer footerLayout) string 
 		// re-cut composed glyphs using a different width calculation.
 		panelLines := strings.Split(emojiPanel, "\n")
 		y := max(0, bottomY-len(panelLines))
+		m.hideImagesBehindPanel(0, y, len(panelLines))
 		copy(lines[y:bottomY], panelLines)
 		bottomY = y
 	}
@@ -2071,13 +2060,15 @@ func (m *Model) shouldThrottleSetContent(now time.Time) bool {
 }
 
 func (m *Model) renderAltScreenStreamingContentLines(streamingContent string) []string {
-	return appendViewportContentLines(slices.Clone(m.viewCache.historyLines), streamingContent)
+	lines := appendViewportContentLines(slices.Clone(m.viewCache.historyLines), streamingContent)
+	m.viewportImageBlocks = m.stripViewportImageMarkers(lines)
+	return lines
 }
 
 // renderAltScreenViewportLines renders the chat viewport directly from pre-wrapped
-// content lines. It's only used for wave-only tool animation frames, where the
-// visible text changes but the underlying viewport content/line count does not.
+// content lines for image placement and wave-only tool animation frames.
 func (m *Model) renderAltScreenViewportLines(lines []string) string {
+	m.resetPostFrameCurrentImages()
 	w, h := m.viewport.Width(), m.viewport.Height()
 	if sw := m.viewport.Style.GetWidth(); sw != 0 && sw < w {
 		w = sw
@@ -2111,8 +2102,7 @@ func (m *Model) renderAltScreenViewportLines(lines []string) string {
 	}
 
 	visible := slices.Clone(lines[yOffset:bottom])
-	m.resetPostFrameCurrentImages()
-	m.overlayVisibleViewportImages(visible, yOffset)
+	imageWidths := m.overlayVisibleViewportImages(visible, yOffset)
 	if xOffset := m.viewport.XOffset(); xOffset > 0 && contentWidth > 0 {
 		for i := range visible {
 			visible[i] = ansi.Cut(visible[i], xOffset, xOffset+contentWidth)
@@ -2125,6 +2115,10 @@ func (m *Model) renderAltScreenViewportLines(lines []string) string {
 	// viewport.View() truncates, so this path must match.
 	if contentWidth > 0 {
 		for i := range visible {
+			// Avoid rescanning the two color escapes per half-block to measure an exact grid.
+			if imageWidths != nil && imageWidths[i] > 0 && imageWidths[i] <= contentWidth {
+				continue
+			}
 			if lipgloss.Width(visible[i]) > contentWidth {
 				visible[i] = ansi.Cut(visible[i], 0, contentWidth)
 			}
@@ -2140,7 +2134,7 @@ func (m *Model) renderAltScreenViewportLines(lines []string) string {
 		Render(rendered)
 }
 
-func (m *Model) overlayVisibleViewportImages(visible []string, yOffset int) {
+func (m *Model) overlayVisibleViewportImages(visible []string, yOffset int) (widths []int) {
 	if m == nil || len(visible) == 0 || len(m.viewportImageBlocks) == 0 {
 		return
 	}
@@ -2158,7 +2152,7 @@ func (m *Model) overlayVisibleViewportImages(visible []string, yOffset int) {
 			continue
 		}
 		blockBottom := block.StartLine + block.HeightCells
-		if blockBottom <= yOffset || block.StartLine >= viewportBottom {
+		if block.HeightCells <= 0 || blockBottom <= yOffset || block.StartLine >= viewportBottom {
 			continue
 		}
 
@@ -2166,42 +2160,40 @@ func (m *Model) overlayVisibleViewportImages(visible []string, yOffset int) {
 		visibleBottom := min(blockBottom, viewportBottom)
 		sliceStart := visibleTop - block.StartLine
 		sliceRows := visibleBottom - visibleTop
-		if sliceRows <= 0 {
-			continue
-		}
 
-		displayArt := art
-		if art.Path != "" {
+		rows := art.Rows
+		switch {
+		case art.ANSI:
+			// The backing grid holds plain half-blocks for selection. Never show
+			// them as a solid rectangle on a failed decode. Lip Gloss pads the rows.
+			dst := visible[visibleTop-yOffset : visibleBottom-yOffset]
+			rows = m.visibleANSIRows(art)
+			if sliceStart+sliceRows <= len(rows) {
+				copy(dst, rows[sliceStart:])
+				if widths == nil {
+					widths = make([]int, len(visible))
+				}
+				for j := range dst {
+					widths[visibleTop-yOffset+j] = art.WidthCells
+				}
+			} else {
+				clear(dst)
+			}
+			continue
+		case art.Path != "":
 			m.queuePostFrameViewportImage(art, block.StartLine, sliceStart, sliceRows, visibleTop-yOffset)
 			continue
+		default:
+			uploadKey := m.viewportImageUploadKey(art.Key)
+			m.queueImageUpload(uploadKey, art.Upload)
+			m.queueImagePlacement(uploadKey+":place", art.Place)
 		}
-		if len(displayArt.Rows) == 0 {
+		if sliceStart >= len(rows) {
 			continue
 		}
-
-		uploadKey := m.viewportImageUploadKey(displayArt.Key)
-		if displayArt.Upload != "" {
-			m.queueImageUpload(uploadKey, displayArt.Upload)
-		}
-		if displayArt.Place != "" {
-			m.queueImagePlacement(uploadKey+":place", displayArt.Place)
-		}
-
-		// Upload/placement bytes share this exact renderer frame's PostFrame,
-		// so placeholder cells can be present immediately without a Raw-message
-		// acknowledgement round trip.
-		rows := displayArt.Rows
-		if art.Path == "" && sliceStart > 0 {
-			if sliceStart >= len(rows) {
-				continue
-			}
-			rows = rows[sliceStart:]
-		}
+		rows = rows[sliceStart:]
 		for i := 0; i < sliceRows && i < len(rows); i++ {
 			screenRow := visibleTop + i - yOffset
-			if screenRow < 0 || screenRow >= len(visible) {
-				continue
-			}
 			row := rows[i]
 			if width := lipgloss.Width(row); width < m.viewport.Width() {
 				row += strings.Repeat(" ", m.viewport.Width()-width)
@@ -2209,6 +2201,7 @@ func (m *Model) overlayVisibleViewportImages(visible []string, yOffset int) {
 			visible[screenRow] = row
 		}
 	}
+	return widths
 }
 
 // tryAppendAltScreenStreamingContent reuses the previously rendered viewport
@@ -2233,6 +2226,9 @@ func (m *Model) tryAppendAltScreenStreamingContent(streamingContent string) ([]s
 	}
 
 	delta := streamingContent[len(m.viewCache.lastStreamingContent):]
+	if strings.Contains(delta, viewportImageMarkerPrefix) || m.extendsImageRow(len(contentLines), delta) {
+		return nil, false // Rebuild from the raw prefix, not the stripped rows.
+	}
 	return appendViewportContentLines(contentLines, delta), true
 }
 

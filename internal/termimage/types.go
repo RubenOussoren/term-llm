@@ -52,16 +52,23 @@ type Request struct {
 	// Protocol=ansi/none for text-only operation.
 	AllowEscapeUploads bool
 
+	// DirectPlacement enables the out-of-band Kitty compositor. ModeViewport
+	// reserves cells only. ModeOneShot uploads the full scaled raster once;
+	// later placements select visible rows using source coordinates.
+	DirectPlacement bool
+
+	// DeferANSI reserves preview rows without decoding pixels. Only for
+	// viewports that fill visible rows using RenderViewportANSI.
+	DeferANSI bool
+
+	// SourceCache optionally keeps the last decoded native source across
+	// resizes. It belongs to the chat, not the terminal or the global cache.
+	SourceCache *SourceCache
+
 	// CellWidthPx/CellHeightPx optionally override terminal cell pixel size.
 	// When zero, the renderer tries to detect the size and falls back to 10x20.
 	CellWidthPx  int
 	CellHeightPx int
-
-	// SliceStartRow/SliceRows request a vertical cell slice of the scaled image.
-	// This is used by redrawable viewport integrations that need to display only
-	// the visible portion of an image. Zero SliceRows means render the full image.
-	SliceStartRow int
-	SliceRows     int
 }
 
 // Result is the normalized output shape returned by all rendering strategies.
@@ -77,13 +84,15 @@ type Result struct {
 	// placement commands have been flushed.
 	Place string
 	// Display is safe for the requested output surface. For Kitty viewport mode it
-	// is only the Unicode placeholder grid. For ANSI it is ordinary ANSI text.
+	// is a placeholder grid, or empty for DirectPlacement. For ANSI it is ordinary ANSI text.
 	Display string
 	// Full is a one-shot convenience string equal to Upload + Place + Display.
 	Full string
 
 	WidthCells  int
 	HeightCells int
+	// CellHeightPx is the row stride of a direct Kitty upload in pixels.
+	CellHeightPx int
 
 	ImageID     uint32
 	PlacementID uint32
@@ -103,6 +112,8 @@ type Environment struct {
 	ColorTerm     string
 	Tmux          string
 	Screen        string
+	Zellij        bool
+	SSH           bool
 
 	ForcedProtocol string
 	Debug          bool

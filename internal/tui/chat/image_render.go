@@ -22,12 +22,12 @@ const viewportImageMarkerPrefix = "@@TERM_LLM_IMAGE:"
 type viewportImageArtifact struct {
 	Key         string
 	Path        string
+	ANSI        bool
 	Upload      string
 	Place       string
 	Rows        []string
 	WidthCells  int
 	HeightCells int
-	ImageID     uint32
 }
 
 type viewportImageBlock struct {
@@ -38,12 +38,15 @@ type viewportImageBlock struct {
 }
 
 type postFrameImageState struct {
-	ImageID     uint32
-	PlacementID uint32
-	WidthCells  int
-	HeightCells int
-	ScreenRow   int
-	Upload      string
+	ImageID      uint32
+	PlacementID  uint32
+	WidthCells   int
+	HeightCells  int
+	CellHeightPx int
+	CropStartPx  int
+	CropHeightPx int
+	ScreenRow    int
+	Upload       string
 }
 
 type postFrameImageReceipt struct {
@@ -93,6 +96,8 @@ func (m *Model) renderViewportImageArtifact(path string) ui.ImageArtifact {
 		MaxCols:            m.imageMaxCols(),
 		MaxRows:            m.imageMaxRows(),
 		Mode:               termimage.ModeViewport,
+		DirectPlacement:    m.altScreen,
+		DeferANSI:          true,
 		Protocol:           termimage.ProtocolAuto,
 		Background:         m.imageBackground(),
 		AllowEscapeUploads: true,
@@ -110,7 +115,7 @@ func (m *Model) renderViewportImageArtifact(path string) ui.ImageArtifact {
 	artifact.Height = result.HeightCells
 	artifact.Warnings = append(artifact.Warnings, result.Warnings...)
 
-	if result.Protocol == termimage.ProtocolKitty && result.Display != "" {
+	if (result.Protocol == termimage.ProtocolKitty || result.Protocol == termimage.ProtocolANSI) && result.HeightCells > 0 {
 		key := stableKey
 		token := viewportImageToken(key)
 		if m.viewportImageArtifacts == nil {
@@ -119,14 +124,10 @@ func (m *Model) renderViewportImageArtifact(path string) ui.ImageArtifact {
 		m.viewportImageArtifacts[token] = viewportImageArtifact{
 			Key:         token,
 			Path:        path,
-			Upload:      result.Upload,
-			Place:       result.Place,
-			Rows:        strings.Split(result.Display, "\n"),
+			ANSI:        result.Protocol == termimage.ProtocolANSI,
 			WidthCells:  result.WidthCells,
 			HeightCells: result.HeightCells,
-			ImageID:     result.ImageID,
 		}
-		m.addOwnedKittyImageID(result.ImageID)
 		artifact.Display = viewportImageMarkerGrid(token, result.WidthCells, result.HeightCells)
 		artifact.Upload = ""
 		return artifact
@@ -198,12 +199,34 @@ func (m *Model) beginPostFrameImageComposition() {
 	if m.postFrameUploadedImages == nil {
 		m.postFrameUploadedImages = make(map[uint32]struct{})
 	}
-	m.postFrameCurrentImages = clonePostFrameImageStates(m.postFrameLastImages)
-	if m.postFrameCurrentImages == nil {
-		m.postFrameCurrentImages = make(map[string]postFrameImageState)
-	}
+	m.postFrameCurrentImages = make(map[string]postFrameImageState)
 	m.postFrameImageUploadSeq = ""
 	m.postFrameImagePlaceSeq = ""
+}
+
+// Cache the viewport's placements alongside its text, before applying panels.
+// A cached viewport can outlive a dialog or a full-screen browser; the last
+// frame sent to the terminal is not necessarily the underlying viewport.
+func (m *Model) syncViewportImageCache(refreshed bool) {
+	m.postFrameImageMu.Lock()
+	defer m.postFrameImageMu.Unlock()
+	if refreshed {
+		m.postFrameLastImages = clonePostFrameImageStates(m.postFrameCurrentImages)
+	} else {
+		m.postFrameCurrentImages = clonePostFrameImageStates(m.postFrameLastImages)
+	}
+}
+
+// Direct placements start in column zero and sit above the text grid. Hide
+// only images that would obscure a panel; keep the uploaded data for reuse.
+func (m *Model) hideImagesBehindPanel(x, y, height int) {
+	m.postFrameImageMu.Lock()
+	defer m.postFrameImageMu.Unlock()
+	for key, img := range m.postFrameCurrentImages {
+		if x < img.WidthCells && y < img.ScreenRow+img.HeightCells && y+height > img.ScreenRow {
+			delete(m.postFrameCurrentImages, key)
+		}
+	}
 }
 
 func (m *Model) resetPostFrameCurrentImages() {
@@ -211,50 +234,51 @@ func (m *Model) resetPostFrameCurrentImages() {
 		return
 	}
 	m.postFrameImageMu.Lock()
-	m.postFrameCurrentImages = make(map[string]postFrameImageState)
+	clear(m.postFrameCurrentImages)
 	m.postFrameImageMu.Unlock()
 }
 
+func (m *Model) visibleANSIRows(art viewportImageArtifact) []string {
+	if m == nil || art.Path == "" || art.WidthCells <= 0 || art.HeightCells <= 0 {
+		return nil
+	}
+	result, err := termimage.RenderViewportANSI(art.Path, art.WidthCells, art.HeightCells, m.imageBackground())
+	if err != nil {
+		termimage.Debugf(termimage.DefaultEnvironment(), "chat viewport ANSI image render failed path=%s err=%v", art.Path, err)
+		return nil
+	}
+	if result.Display == "" {
+		return nil
+	}
+	return strings.Split(result.Display, "\n")
+}
+
 func (m *Model) queuePostFrameViewportImage(art viewportImageArtifact, blockStartLine, startRow, rows, screenRow int) {
-	if m == nil || art.Path == "" || rows <= 0 || screenRow < 0 || screenRow >= m.height {
+	if m == nil || art.ANSI || art.Path == "" || rows <= 0 || screenRow < 0 || screenRow >= m.height {
 		return
 	}
-	placementKey := fmt.Sprintf("%s:direct:%d:%d:%d", art.Key, blockStartLine, startRow, rows)
-	renderKey := fmt.Sprintf("%s:direct-render:%d:%d", art.Key, startRow, rows)
-	placementID := postFramePlacementID(placementKey)
-
-	m.postFrameImageMu.Lock()
-	state, cached := m.postFrameRenderCache[renderKey]
-	m.postFrameImageMu.Unlock()
-	if !cached {
-		result, err := termimage.Render(termimage.Request{
-			Path:               art.Path,
-			MaxCols:            m.imageMaxCols(),
-			MaxRows:            m.imageMaxRows(),
-			Mode:               termimage.ModeOneShot,
-			Protocol:           termimage.ProtocolKitty,
-			Background:         m.imageBackground(),
-			AllowEscapeUploads: true,
-			SliceStartRow:      startRow,
-			SliceRows:          rows,
-		})
-		if err != nil || result.ImageID == 0 {
-			if err != nil {
-				termimage.Debugf(termimage.DefaultEnvironment(), "chat post-frame image render failed path=%s start=%d rows=%d err=%v", art.Path, startRow, rows, err)
-			}
-			return
-		}
-		state = postFrameImageState{ImageID: result.ImageID, WidthCells: result.WidthCells, HeightCells: result.HeightCells, Upload: result.Upload}
-		m.postFrameImageMu.Lock()
-		if m.postFrameRenderCache == nil {
-			m.postFrameRenderCache = make(map[string]postFrameImageState)
-		}
-		m.postFrameRenderCache[renderKey] = state
-		m.postFrameImageMu.Unlock()
+	base, ok := m.postFrameDirectRender(art)
+	if !ok {
+		return
+	}
+	startRow = max(0, startRow)
+	rows = min(rows, base.HeightCells-startRow, m.height-screenRow)
+	if rows <= 0 {
+		return
 	}
 
-	state.PlacementID = placementID
+	// Repeated references share the raster but not the placement. Keep each
+	// occurrence's ID stable as the visible source rectangle changes.
+	placementKey := fmt.Sprintf("%s:direct:%d", art.Key, blockStartLine)
+	state := base
+	state.PlacementID = postFramePlacementID(placementKey)
+	state.HeightCells = rows
 	state.ScreenRow = screenRow
+	if rows != base.HeightCells {
+		state.CropStartPx = startRow * base.CellHeightPx
+		state.CropHeightPx = rows * base.CellHeightPx
+	}
+
 	m.postFrameImageMu.Lock()
 	defer m.postFrameImageMu.Unlock()
 	if m.postFrameCurrentImages == nil {
@@ -262,6 +286,48 @@ func (m *Model) queuePostFrameViewportImage(art viewportImageArtifact, blockStar
 	}
 	m.postFrameCurrentImages[placementKey] = state
 	m.addOwnedKittyImageID(state.ImageID)
+}
+
+func (m *Model) postFrameDirectRender(art viewportImageArtifact) (postFrameImageState, bool) {
+	m.postFrameImageMu.Lock()
+	state, cached := m.postFrameRenderCache[art.Key]
+	m.postFrameImageMu.Unlock()
+	if cached {
+		return state, true
+	}
+
+	result, err := termimage.Render(termimage.Request{
+		Path:               art.Path,
+		MaxCols:            m.imageMaxCols(),
+		MaxRows:            m.imageMaxRows(),
+		Mode:               termimage.ModeOneShot,
+		DirectPlacement:    true,
+		Protocol:           termimage.ProtocolKitty,
+		Background:         m.imageBackground(),
+		AllowEscapeUploads: true,
+		SourceCache:        &m.imageSourceCache,
+	})
+	if err != nil || result.ImageID == 0 || result.WidthCells <= 0 || result.HeightCells <= 0 {
+		if err != nil {
+			termimage.Debugf(termimage.DefaultEnvironment(), "chat post-frame image render failed path=%s err=%v", art.Path, err)
+		}
+		return postFrameImageState{}, false
+	}
+
+	state = postFrameImageState{
+		ImageID:      result.ImageID,
+		WidthCells:   result.WidthCells,
+		HeightCells:  result.HeightCells,
+		CellHeightPx: result.CellHeightPx,
+		Upload:       result.Upload,
+	}
+	m.postFrameImageMu.Lock()
+	if m.postFrameRenderCache == nil {
+		m.postFrameRenderCache = make(map[string]postFrameImageState)
+	}
+	m.postFrameRenderCache[art.Key] = state
+	m.postFrameImageMu.Unlock()
+	return state, true
 }
 
 func postFramePlacementID(key string) uint32 {
@@ -312,12 +378,10 @@ func (m *Model) finishPostFrameImageComposition() {
 			}
 		}
 		if previous, acknowledged := knownImages[key]; !acknowledged || !samePostFramePlacement(previous, current) {
-			place := termimage.KittyDirectPlaceSequence(current.ImageID, current.PlacementID, current.WidthCells, current.HeightCells)
+			place := termimage.KittyDirectCropSequence(current.ImageID, current.PlacementID, current.WidthCells, current.HeightCells, current.CropStartPx, current.CropHeightPx)
 			m.postFrameImagePlaceSeq += fmt.Sprintf("\x1b[%d;1H%s", current.ScreenRow+1, place)
 		}
 	}
-	m.postFrameLastImages = clonePostFrameImageStates(m.postFrameCurrentImages)
-	m.postFrameCurrentImages = nil
 
 	legacyUploads := append([]string(nil), m.pendingImageUploads...)
 	legacySeq := strings.Join(legacyUploads, "")
@@ -338,11 +402,12 @@ func (m *Model) finishPostFrameImageComposition() {
 			Prefix:        prefix,
 			LegacyUploads: legacyUploads,
 			UploadedIDs:   uploadedIDs,
-			Images:        clonePostFrameImageStates(m.postFrameLastImages),
+			Images:        m.postFrameCurrentImages,
 		}
 	} else {
 		m.postFrameReceipt = nil
 	}
+	m.postFrameCurrentImages = nil
 	m.postFrameImageUploadSeq = ""
 	m.postFrameImagePlaceSeq = ""
 }
@@ -352,7 +417,9 @@ func samePostFramePlacement(a, b postFrameImageState) bool {
 		a.PlacementID == b.PlacementID &&
 		a.WidthCells == b.WidthCells &&
 		a.HeightCells == b.HeightCells &&
-		a.ScreenRow == b.ScreenRow
+		a.ScreenRow == b.ScreenRow &&
+		a.CropStartPx == b.CropStartPx &&
+		a.CropHeightPx == b.CropHeightPx
 }
 
 func clonePostFrameImageStates(src map[string]postFrameImageState) map[string]postFrameImageState {
@@ -487,7 +554,25 @@ func (m *Model) extractViewportImageBlocks(content string) (string, []viewportIm
 		return content, nil
 	}
 	lines := strings.Split(content, "\n")
-	blocks := make([]viewportImageBlock, 0)
+	m.viewportImageBlocks = m.stripViewportImageMarkers(lines)
+	return strings.Join(lines, "\n"), m.viewportImageBlocks
+}
+
+// A continuation on the final reserved row must be parsed with its marker.
+func (m *Model) extendsImageRow(lineCount int, delta string) bool {
+	if len(m.viewportImageBlocks) == 0 || delta == "" || delta[0] == '\n' {
+		return false
+	}
+	last := m.viewportImageBlocks[len(m.viewportImageBlocks)-1]
+	return last.StartLine+last.HeightCells >= lineCount
+}
+
+// Strip in place on newly built lines, including animation-only frames.
+func (m *Model) stripViewportImageMarkers(lines []string) []viewportImageBlock {
+	if len(m.viewportImageArtifacts) == 0 {
+		return nil
+	}
+	var blocks []viewportImageBlock
 	active := make(map[string]int)
 	for i, line := range lines {
 		idx := strings.Index(line, viewportImageMarkerPrefix)
@@ -515,11 +600,13 @@ func (m *Model) extractViewportImageBlocks(content string) (string, []viewportIm
 		} else if bi, ok := active[token]; ok {
 			blocks[bi].HeightCells = max(blocks[bi].HeightCells, row+1)
 		}
-		lines[i] = strings.Repeat(" ", max(1, art.WidthCells))
+		fill := " "
+		if art.ANSI {
+			fill = "▀"
+		}
+		lines[i] = strings.Repeat(fill, max(1, art.WidthCells))
 	}
-	m.viewportImageBlocks = blocks
-	termimage.Debugf(termimage.DefaultEnvironment(), "chat extracted viewport image blocks=%d", len(blocks))
-	return strings.Join(lines, "\n"), blocks
+	return blocks
 }
 
 func (m *Model) imageMaxCols() int {
@@ -540,11 +627,7 @@ func (m *Model) imageMaxRows() int {
 		if viewportRows <= 0 {
 			viewportRows = m.viewportRows
 		}
-		// Keep generated images within the visible chat viewport. Kitty resolves
-		// Unicode placeholders by their row/column coordinates, so if Bubble Tea
-		// scrolls away row 0 of a tall image the terminal can anchor the real image
-		// above the visible area. Reserve a few rows for the caption, surrounding
-		// spacing, and streaming status line.
+		// Reserve room for the caption, spacing and streaming status line.
 		if limit := viewportRows - 4; limit > 0 && limit < rows {
 			rows = limit
 		}
@@ -686,6 +769,7 @@ func (m *Model) resetImageUploadState() {
 	m.postFrameKnownImages = make(map[string]postFrameImageState)
 	m.postFrameUploadedImages = make(map[uint32]struct{})
 	m.postFrameRenderCache = make(map[string]postFrameImageState)
+	m.imageSourceCache.Clear()
 	m.postFrameReceipt = nil
 	m.viewportImageArtifacts = make(map[string]viewportImageArtifact)
 	m.viewportImageBlocks = nil
