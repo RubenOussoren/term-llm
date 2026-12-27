@@ -20,6 +20,7 @@ import (
 // can emit a duplicate, self-referential wire name after its declaration moves.
 var Registry = []string{
 	"internal/app/serve/sessionactivity.SessionActivityResponse", "internal/app/serve/sessionactivity.ActivityJobRun", "internal/app/serve/sessionactivity.ActivityJobDetail",
+	"internal/swarm.SwarmBoardDetail", "internal/swarm.SwarmBoardPost", "internal/swarm.SwarmBoardSummary",
 	"internal/app/serve/wire.PathNotesStatus", "internal/app/serve/wire.PathNotesCancellation", "internal/app/serve/wire.PreparePathNotesResponse", "internal/app/serve/sessionactivity.ChildRunProjection", "internal/app/serve.webSessionEntry", "internal/app/serve.webSelectedSessionEntry", "internal/app/serve.createWebSessionRequest", "internal/app/serve.serveEvent", "internal/app/serve/jobs.RunEvent", "internal/app/serve/hubhost.hubNodeView", "internal/app/serve/sessionactivity.WebSessionMetrics",
 	"internal/app/serve/mentionsearch.Response",
 	"internal/app/serve/sharing.sessionShareResponse", "internal/app/serve/sharing.CapabilitiesResponse",
@@ -153,6 +154,9 @@ var wireNames = map[string]string{
 	"internal/linkeddevices.RequestStatus":                       "LinkedDevicesRequestStatus",
 	"internal/linkeddevices.State":                               "LinkedDevicesState",
 	"internal/linkeddevices.Status":                              "LinkedDevicesStatus",
+	"internal/swarm.SwarmBoardDetail":                            "SwarmBoardDetail",
+	"internal/swarm.SwarmBoardPost":                              "SwarmBoardPost",
+	"internal/swarm.SwarmBoardSummary":                           "SwarmBoardSummary",
 }
 
 func tsName(key string) string {

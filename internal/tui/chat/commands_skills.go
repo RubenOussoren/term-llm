@@ -22,26 +22,41 @@ func (m *Model) cmdSkills(args []string, rawArgs string) (tea.Model, tea.Cmd) {
 	return m.executeSkillsCommand(args, rawArgs)
 }
 
-func (m *Model) openInspector() {
-	var toolSpecs []core.ToolSpec
-	sessionID, running := m.SessionID(), m.engine
+func (m *Model) inspectorEngine(sessionID string) *engine.Engine {
 	// A model that returned to a run has an engine of its own.
 	if run := m.mainRunManager.Status(sessionID); run.Active && run.engine != nil {
-		running = run.engine
+		return run.engine
 	}
-	if m.engine != nil {
-		toolSpecs = append(toolSpecs, m.engine.ToolDiscoveryActiveSpecs(sessionID)...)
-		for _, specName := range m.localTools {
-			if tool, ok := m.engine.Tools().Get(specName); ok {
-				toolSpecs = append(toolSpecs, tool.Spec())
-			}
-		}
-	}
-	toolSpecs = tools.FilterToolSpecsForApprovalMode(toolSpecs, m.approvalMgr)
+	return m.engine
+}
 
+func (m *Model) inspectorDefinitions(sessionID string, running *engine.Engine) *inspect.Definitions {
+	if running == nil {
+		return nil
+	}
+	specs := running.Tools().AllSpecs()
+	catalogue := running.InspectCatalogue(sessionID)
+	if catalogue == nil {
+		// Preserve legacy active definitions without guessing discovery state.
+		specs = append(specs, running.ToolDiscoveryActiveSpecs(sessionID)...)
+	}
+	specs = filterSearchToolSpecs(running.FilterAllowedToolSpecs(specs), m.searchEnabled)
+	specs = tools.FilterToolSpecsForApprovalMode(specs, m.approvalMgr)
+	return inspect.BuildDefinitions(sessionID, specs, catalogue)
+}
+
+func (m *Model) openInspector() {
+	sessionID := m.SessionID()
+	running := m.inspectorEngine(sessionID)
 	cfg := &inspector.Config{
-		ModelInfo:               m.inspectedModel(),
-		ToolSpecs:               toolSpecs,
+		ModelInfo:   m.inspectedModel(),
+		Definitions: m.inspectorDefinitions(sessionID, running),
+		RefreshDefinitions: func() *inspect.Definitions {
+			if m.SessionID() != sessionID {
+				return nil
+			}
+			return m.inspectorDefinitions(sessionID, m.inspectorEngine(sessionID))
+		},
 		Keepalive:               inspect.CacheKeepalive(m.store, running, sessionID),
 		ReasoningConfig:         m.effectiveReasoningConfig(),
 		HasCompactionBoundary:   m.compactionIdx > 0 || session.HasCompactionBoundary(m.sess),
@@ -55,22 +70,12 @@ func (m *Model) openInspector() {
 		cfg.CompactionBoundarySeq = m.sess.CompactionSeq
 		cfg.CompactionCount = m.sess.CompactionCount
 	}
-	if m.engine != nil {
-		if diagnostics, ok := m.engine.ToolDiscoveryDiagnostics(sessionID); ok {
-			cfg.ToolDiscovery = &diagnostics
-		}
-	}
 	m.inspectorMode = true
 	m.inspectorModel = inspector.NewWithConfig(m.messages, m.width, m.height, m.styles, m.store, cfg)
 }
 
 func (m *Model) cmdInspect() (tea.Model, tea.Cmd) {
 	m.setTextareaValue("")
-
-	if len(m.messages) == 0 {
-		return m.showSystemMessage("No messages to inspect. Send a message first.")
-	}
-
 	m.openInspector()
 	return m, nil
 }

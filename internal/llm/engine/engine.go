@@ -474,6 +474,16 @@ func (e *Engine) ToolDiscoveryDiagnostics(sessionID string) (core.ToolDiscoveryD
 	return diagnoser.Diagnostics(sessionID), true
 }
 
+// InspectCatalogue reads the planner's cached, authorized definitions, if supported.
+func (e *Engine) InspectCatalogue(sessionID string) *core.ToolCatalogue {
+	planner, ok := e.currentToolPlanner().(core.ToolCatalogueInspector)
+	if !ok {
+		return nil
+	}
+	catalogue := planner.InspectCatalogue(sessionID)
+	return &catalogue
+}
+
 // ToolDiscoveryActiveSpecs returns the currently active MCP schemas for a
 // session. It excludes catalogue entries that remain deferred.
 func (e *Engine) ToolDiscoveryActiveSpecs(sessionID string) []core.ToolSpec {

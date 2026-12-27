@@ -9,6 +9,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/codemode"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
 )
 
 const swarmInstructionHeading = "/swarm — for the following user request only"
@@ -46,6 +47,7 @@ type Turn struct {
 	trailing    int
 	prompt      int
 	projectedID string
+	reported    bool
 }
 
 // Count backwards from the end: provider projection may remove metadata-only
@@ -74,6 +76,15 @@ func (t *Turn) Start(messages []core.Message, limit int, selector string) {
 }
 
 var errMissingInvocation = errors.New("/swarm needs the original user request. Please resend the command. No workers started.")
+
+// Report emits a display receipt once the provider has opened the request.
+// Transport retries and subsequent tool turns reuse the same instruction.
+func (t *Turn) Report(send corestream.Sender) {
+	if t.projectedID != "" && !t.reported {
+		t.reported = true
+		_ = send.Send(core.Event{Type: core.EventSwarmInstructions})
+	}
+}
 
 // Anchor accounts for compaction moving the invocation before launch, including
 // a retry after context overflow. Never launch on a paraphrase of the task.

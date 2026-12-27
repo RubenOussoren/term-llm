@@ -299,7 +299,7 @@ func (d *Document) addRuntime(messages []session.Message, opts RuntimeOptions) {
 		d.Header.Runtime = rt
 		return
 	}
-	rt.ToolDiscovery = opts.ToolDiscovery
+	rt.ToolDiscovery, rt.Definitions = opts.ToolDiscovery, opts.Definitions
 	if opts.SystemPrompt != "" {
 		rt.SystemPromptBlockID = "runtime.system_prompt"
 		matches := persistedSystemPrompt(messages) == opts.SystemPrompt

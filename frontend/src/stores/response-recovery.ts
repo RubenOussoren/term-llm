@@ -6,6 +6,7 @@ import {
   initialProjection,
   projectModelSwapProgress,
   responseSubagentProgress,
+  withUserReceipt,
   type ResponseProjection,
 } from '../domain/response';
 import { parsePendingToolCalls } from '../domain/client-tools';
@@ -21,7 +22,11 @@ import { rebaseHubAssetURL, type AppConfig } from '../app/config';
 import { approvalPrompt, askUserPrompt, listFrom, recordValue } from './store-utils';
 import type { InteractionStore } from './interaction-store';
 
-function retainInitiatingMessages(existing: Message[], incoming: Message[]): Message[] {
+function retainInitiatingMessages(
+  existing: Message[],
+  incoming: Message[],
+  swarmClientMessageId: unknown,
+): Message[] {
   const incomingIDs = new Set(incoming.map((message) => message.id));
   const incomingClientIDs = new Set(
     incoming.map((message) => message.clientMessageId).filter(Boolean),
@@ -34,7 +39,9 @@ function retainInitiatingMessages(existing: Message[], incoming: Message[]): Mes
       !incomingIDs.has(message.id) &&
       !incomingClientIDs.has(message.clientMessageId),
   );
-  return [...initiating, ...incoming];
+  return withUserReceipt([...initiating, ...incoming], swarmClientMessageId, {
+    swarmInstructions: true,
+  });
 }
 
 // Recovery snapshots have a different wire format from live response events.
@@ -202,7 +209,11 @@ export function projectSnapshot(
     // The snapshot is authoritative for response output. Keep the initiating
     // user row until transcript bodies contain the matching client id; the
     // response recovery payload may legitimately omit that input row.
-    messages: retainInitiatingMessages(existing.messages, projected),
+    messages: retainInitiatingMessages(
+      existing.messages,
+      projected,
+      snapshot.swarm_instructions === true ? snapshot.client_message_id : undefined,
+    ),
     usage: Object.keys(snapshotUsage || {}).length
       ? (snapshotUsage as ResponseProjection['usage'])
       : null,

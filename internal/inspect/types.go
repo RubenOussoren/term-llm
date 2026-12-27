@@ -24,6 +24,7 @@ type RuntimeOptions struct {
 	SystemPrompt      string
 	Tools             []core.ToolSpec
 	ToolDiscovery     *core.ToolDiscoveryDiagnostics
+	Definitions       *Definitions
 }
 
 type Document struct {
@@ -78,6 +79,7 @@ type Runtime struct {
 	SystemPromptMatchesPersisted *bool                          `json:"system_prompt_matches_persisted,omitempty"`
 	ToolDiscovery                *core.ToolDiscoveryDiagnostics `json:"tool_discovery,omitempty"`
 	Tools                        []RuntimeTool                  `json:"tools,omitempty"`
+	Definitions                  *Definitions                   `json:"definitions,omitempty"`
 }
 
 type RuntimeTool struct {

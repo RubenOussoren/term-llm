@@ -68,9 +68,9 @@ export type SessionActivityLiveActiveTime = { "active_ms": number; "active_as_of
 
 export type SessionActivityMetrics = { "input_tokens": number; "output_tokens": number; "cached_input_tokens": number; "cache_write_tokens": number; "tool_calls": number; "llm_turns": number; };
 
-export type SessionActivityResponse = { "active"?: SessionActivityActiveTime; "cells"?: (CoreCodeModeCellSummary)[]; "session_id": string; "metrics"?: SessionActivityMetrics; "agents": (ChildRunProjection)[] | null; "jobs": (ActivityJobRun)[] | null; "agents_availability": string; "jobs_availability": string; "agents_partial": boolean; "jobs_partial": boolean; };
+export type SessionActivityResponse = { "active"?: SessionActivityActiveTime; "cells"?: (CoreCodeModeCellSummary)[]; "swarm_boards"?: (SwarmBoardSummary)[]; "session_id": string; "metrics"?: SessionActivityMetrics; "agents": (ChildRunProjection)[] | null; "jobs": (ActivityJobRun)[] | null; "agents_availability": string; "jobs_availability": string; "agents_partial": boolean; "jobs_partial": boolean; };
 
-export type SessionMessageEntry = { "voice_input"?: CoreVoiceInput; "author"?: SessionAuthor; "id": number; "sequence": number; "role": string; "parts": (SessionMessagePartEntry)[] | null; "created_at": number; "compaction_tail"?: boolean; "client_message_id"?: string; "response_id"?: string; "assistant_segment_ordinal"?: number; "segment_start_sequence"?: number; "segment_end_sequence"?: number; };
+export type SessionMessageEntry = { "swarm_instructions"?: boolean; "voice_input"?: CoreVoiceInput; "author"?: SessionAuthor; "id": number; "sequence": number; "role": string; "parts": (SessionMessagePartEntry)[] | null; "created_at": number; "compaction_tail"?: boolean; "client_message_id"?: string; "response_id"?: string; "assistant_segment_ordinal"?: number; "segment_start_sequence"?: number; "segment_end_sequence"?: number; };
 
 export type SessionMessagePartEntry = { "child_calls"?: (CoreCodeModeCallOutcome)[]; "reasoning_kind"?: string; "reasoning_title"?: string; "created_at"?: number; "type": string; "text"?: string; "skill_activation"?: CoreSkillActivationProvenance; "path_note"?: CorePathNoteProvenance; "job_notification"?: CoreJobNotificationProvenance; "diff_comment"?: CoreDiffComment; "model_swap"?: CoreModelSwapMarker; "compaction"?: CoreCompactionInfo; "tool_name"?: string; "tool_info"?: string; "tool_arguments"?: string; "tool_call_id"?: string; "tool_status"?: string; "duration_ms"?: number; "ask_user_summary"?: string; "image_url"?: string; "images"?: (string)[]; "media"?: (WebMediaEntry)[]; "tool_error"?: boolean; "guardian_reviews"?: (CoreGuardianReview)[]; "spawn_agent"?: ToolsSpawnAgentResult; "spawn_agent_tool_calls"?: number; "agent_session_ids"?: (string)[]; "agent_targets"?: (SessionactivityAgentTarget)[]; "mime_type"?: string; "file_url"?: string; "size_bytes"?: number; "kind"?: string; "width"?: number; "height"?: number; "content_parts"?: (Record<string, unknown> | null)[]; "parent_tool_call_id"?: string; };
 
@@ -79,6 +79,12 @@ export type SessionMessagesResponse = { "lastResponseId"?: string; "messages": (
 export type SessionShareResponse = { "provider": ShareProviderID; "id": string; "url": string; "source_url"?: string; "visibility": ShareVisibility; "ready": boolean; "scope": SessionShareScope; "gist_id"?: string; "gist_url"?: string; "preview_url"?: string; "public"?: boolean; };
 
 export type SharingCapabilitiesResponse = { "enabled": boolean; "provider": ShareProvider; "operations": (ShareOperation)[] | null; "visibilities": (ShareVisibility)[] | null; "default_visibility": ShareVisibility; "help"?: string; "notes"?: (string)[]; "limits"?: Record<string, unknown>; "asset_media_types"?: (string)[]; };
+
+export type SwarmBoardDetail = SwarmBoardSummary & { "posts": (SwarmBoardPost)[] | null; };
+
+export type SwarmBoardPost = { "id": number; "from": string; "agent": string; "message": string; "created_at": number; };
+
+export type SwarmBoardSummary = { "id": string; "label": string; "workers": number; "post_count": number; "started_at": number; "ended_at"?: number; };
 
 export type WebFileChangeSummary = { "file_count": number; "adds": number; "dels": number; "git": boolean; };
 

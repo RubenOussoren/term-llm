@@ -233,6 +233,7 @@ export interface Message {
   swapStrategy?: string;
   diffComments?: DiffComment[];
   voiceInput?: CoreVoiceInput;
+  swarmInstructions?: boolean;
   [key: string]: unknown;
 }
 

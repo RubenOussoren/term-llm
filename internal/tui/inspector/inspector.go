@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	appconfig "github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/inspect"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -25,6 +26,11 @@ type Config struct {
 	ToolSpecs     []core.ToolSpec
 	ToolDiscovery *core.ToolDiscoveryDiagnostics
 	Keepalive     []inspect.StatRow
+
+	// Definitions replaces the legacy inline ToolSpecs section when supplied.
+	Definitions *inspect.Definitions
+	// RefreshDefinitions rereads the cached snapshot; it must not start discovery.
+	RefreshDefinitions func() *inspect.Definitions
 
 	// Compaction boundary metadata lets the inspector mark where the active
 	// compacted context begins while still showing the full preserved scrollback.
@@ -71,6 +77,12 @@ type Model struct {
 	keepalive       []inspect.StatRow
 	reasoningConfig appconfig.ReasoningConfig
 
+	// Tool definitions have their own viewport; history remains intact underneath.
+	definitions        *inspect.Definitions
+	refreshDefinitions func() *inspect.Definitions
+	browser            *toolBrowser
+	savedBrowser       *toolBrowser
+
 	// Compaction boundary metadata for rendering debug markers in Ctrl+O.
 	hasCompactionBoundary   bool
 	compactionBoundaryIndex int
@@ -102,6 +114,8 @@ func NewWithConfig(messages []session.Message, width, height int, styles *ui.Sty
 		m.modelName = cfg.ModelName
 		m.modelInfo = cfg.ModelInfo
 		m.toolSpecs = cfg.ToolSpecs
+		m.definitions = cfg.Definitions
+		m.refreshDefinitions = cfg.RefreshDefinitions
 		m.keepalive = cfg.Keepalive
 		if cfg.ToolDiscovery != nil {
 			diagnostics := *cfg.ToolDiscovery
@@ -128,7 +142,11 @@ func NewWithConfig(messages []session.Message, width, height int, styles *ui.Sty
 
 // renderContent renders all messages and splits into lines
 func (m *Model) renderContent() {
-	renderer := NewContentRenderer(m.width-2, m.styles, m.expandedItems, m.store, m.providerName, m.modelName, m.toolSpecs, m.reasoningConfig) // -2 for padding
+	legacySpecs := m.toolSpecs
+	if m.hasToolBrowser() {
+		legacySpecs = nil
+	}
+	renderer := NewContentRenderer(max(1, m.width-2), m.styles, m.expandedItems, m.store, m.providerName, m.modelName, legacySpecs, m.reasoningConfig)
 	renderer.applyModelInfo(m.modelInfo)
 	renderer.SetToolDiscovery(m.toolDiscovery)
 	renderer.keepalive = m.keepalive
@@ -159,6 +177,32 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
+		if m.browser != nil {
+			return m.handleToolKey(msg.String())
+		}
+		if m.hasToolBrowser() {
+			switch msg.String() {
+			case "t":
+				if m.savedBrowser == nil {
+					m.savedBrowser = newToolBrowser(m.definitions)
+				}
+				m.browser = m.savedBrowser
+				return m, nil
+			case "enter":
+				if name, ok := m.visibleCall(); ok {
+					b := newToolBrowser(m.definitions)
+					for i, row := range b.rows {
+						if row.Name == name {
+							b.selected = i
+							break
+						}
+					}
+					b.detail = true
+					m.browser = b
+				}
+				return m, nil
+			}
+		}
 		return m.handleKeyMsg(msg)
 
 	case tea.MouseMsg:
@@ -175,7 +219,61 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) hasToolBrowser() bool {
+	return m.definitions != nil || m.refreshDefinitions != nil
+}
+
+// visibleCall resolves only an unambiguous runtime name. History can contain
+// tools that have since disappeared, or belong to a different server.
+func (m *Model) visibleCall() (string, bool) {
+	if !m.hasToolBrowser() {
+		return "", false
+	}
+	for _, item := range m.items {
+		if item.ToolName == "" || item.EndLine < m.scrollY || item.StartLine >= m.scrollY+m.viewportHeight() {
+			continue
+		}
+		matches := 0
+		if m.definitions != nil {
+			for _, row := range m.definitions.Rows {
+				if row.Name == item.ToolName {
+					matches++
+				}
+			}
+		}
+		return item.ToolName, matches == 1
+	}
+	return "", false
+}
+
+func (m *Model) handleToolKey(input string) (*Model, tea.Cmd) {
+	switch m.browser.key(input, m.width, m.height) {
+	case "close":
+		m.browser = nil
+	case "quit":
+		return m, func() tea.Msg { return CloseMsg{} }
+	case "refresh":
+		if m.refreshDefinitions != nil {
+			m.definitions = m.refreshDefinitions()
+			m.browser.replace(m.definitions)
+			if m.savedBrowser != nil && m.savedBrowser != m.browser {
+				m.savedBrowser.replace(m.definitions)
+			}
+		}
+	}
+	return m, nil
+}
+
 func (m *Model) handleMouseMsg(msg tea.MouseMsg) (*Model, tea.Cmd) {
+	if m.browser != nil {
+		switch msg.Mouse().Button {
+		case tea.MouseWheelUp:
+			return m.handleToolKey("up")
+		case tea.MouseWheelDown:
+			return m.handleToolKey("down")
+		}
+		return m, nil
+	}
 	switch msg.Mouse().Button {
 	case tea.MouseWheelUp:
 		m.scrollY -= 3
@@ -287,8 +385,38 @@ func (m *Model) clampScroll() {
 	}
 }
 
+func (m *Model) historyTitle() string {
+	const title = "Conversation Inspector"
+	msgCount := len(m.messages)
+	label := fmt.Sprintf("%s (%d messages)", title, msgCount)
+	if msgCount == 1 {
+		label = title + " (1 message)"
+	}
+	if !m.hasToolBrowser() {
+		return label
+	}
+
+	count := "—"
+	if m.definitions != nil {
+		count = fmt.Sprint(len(m.definitions.Rows))
+	}
+	hint := "t:tools · " + count
+	width := max(0, m.width-2) // header's horizontal padding
+	titleWidth := width - ansi.StringWidth(hint) - 2
+	if titleWidth <= 0 {
+		return ansi.Truncate(hint, width, "")
+	}
+	if ansi.StringWidth(label) > titleWidth {
+		label = ansi.Truncate(title, titleWidth, "…")
+	}
+	return label + "  " + hint
+}
+
 // View renders the model
 func (m *Model) View() tea.View {
+	if m.browser != nil {
+		return ui.NewAltScreenMouseView(m.browser.view(m.width, m.height, m.styles))
+	}
 	theme := m.styles.Theme()
 	var b strings.Builder
 
@@ -300,15 +428,7 @@ func (m *Model) View() tea.View {
 		Padding(0, 1).
 		Width(m.width)
 
-	title := "Conversation Inspector"
-	msgCount := len(m.messages)
-	if msgCount == 1 {
-		title += " (1 message)"
-	} else {
-		title += fmt.Sprintf(" (%d messages)", msgCount)
-	}
-
-	b.WriteString(headerStyle.Render(title))
+	b.WriteString(headerStyle.Render(m.historyTitle()))
 	b.WriteString("\n")
 
 	// Content viewport
@@ -357,7 +477,15 @@ func (m *Model) View() tea.View {
 	help := "q:close  j/k:scroll  g/G:top/bottom  e/ctrl+e:expand all"
 
 	// Combine footer with manual padding
-	padding := m.width - len(scrollInfo) - len(help)
+	if name, ok := m.visibleCall(); name != "" {
+		if ok {
+			help = "enter:current definition · " + toolOneLine(name) + "  q:close"
+		} else {
+			help = "No matching current definition · " + toolOneLine(name) + "  q:close"
+		}
+		help = toolClip(help, max(1, m.width-len(scrollInfo)-1))
+	}
+	padding := m.width - len(scrollInfo) - ansi.StringWidth(help)
 	if padding < 1 {
 		padding = 1
 	}

@@ -55,6 +55,7 @@ export type IconName =
   | 'markdown'
   | 'menu'
   | 'message-circle-question'
+  | 'message-square-text'
   | 'microphone'
   | 'minus'
   | 'more'

@@ -172,7 +172,12 @@ describe('web inspect', () => {
       expect(divider).toHaveTextContent(
         'Model changed (handover): openai:gpt-5 · Thinking: high → claude-bin:opus · Thinking: max',
       );
-      for (const name of ['System & developer', 'Reasoning', 'Tools', 'Compaction']) {
+      for (const name of [
+        'System & developer',
+        'Reasoning',
+        'Tool calls & results',
+        'Compaction',
+      ]) {
         fireEvent.click(screen.getByRole('button', { name }));
         expect(divider).toBeVisible();
       }
@@ -237,7 +242,7 @@ describe('web inspect', () => {
     expect(screen.getByText('Preview m2.p0.user')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'System & developer' }));
     expect(screen.queryByText('Preview m1.p0.system')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tool calls & results' }));
     expect(screen.queryByText('Preview m4.p0.tool_call')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Compaction' }));
     expect(screen.getByText('1 of 8 blocks')).toBeVisible();
@@ -377,8 +382,12 @@ describe('web inspect', () => {
     expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
   });
 
-  it('shows current runtime schemas, prompt comparison and discovery diagnostics honestly', async () => {
-    const data = snapshot();
+  it('opens legacy definitions separately and restores the historical call', async () => {
+    const data = snapshot('s1', [
+      block('m1.p0.tool_call', 'tool_call', { tool: { name: 'shell' } }),
+      block('m2.p0.tool_call', 'tool_call', { tool: { name: 'removed' } }),
+      block('m3.p0.reasoning', 'reasoning'),
+    ]);
     data.scope = 'runtime_history';
     data.header.runtime = {
       loaded: true,
@@ -402,13 +411,44 @@ describe('web inspect', () => {
     expect(screen.getByText(/Runtime history \(not persisted\)/)).toBeVisible();
     const diagnostics = screen.getByRole('region', { name: 'Tool discovery diagnostics' });
     expect(within(diagnostics).getByText('dynamic')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Tool definitions · 1' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(screen.getByText('No matching current definition.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /shell.*120 schema bytes/ })).toBeNull();
+    expect(store.endpoints.sessionInspectBodies).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getByRole('button', { name: /Current system prompt/ }));
-    fireEvent.click(screen.getByRole('button', { name: /shell.*120 schema bytes/ }));
-    await screen.findByText('Full runtime.tool.0');
+    await screen.findByText('Full runtime.system_prompt');
     expect(store.endpoints.sessionInspectBodies).toHaveBeenCalledWith(
       's1',
-      ['runtime.system_prompt', 'runtime.tool.0'],
+      ['runtime.system_prompt'],
       expect.any(AbortSignal),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reasoning' }));
+    const history = screen.getByRole('region', { name: 'Session inspection' });
+    history.scrollTop = 125;
+    const opener = screen.getByRole('button', { name: 'View current definition' });
+    fireEvent.click(opener);
+    const details = await screen.findByRole('region', { name: 'Selected tool definition' });
+    expect(within(details).getByText('Run commands')).toBeVisible();
+    await waitFor(() =>
+      expect(store.endpoints.sessionInspectBodies).toHaveBeenCalledWith(
+        's1',
+        ['runtime.tool.0'],
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(screen.queryByRole('region', { name: 'Session inspection' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to call' }));
+    expect(opener).toHaveFocus();
+    expect(history.scrollTop).toBe(125);
+    expect(screen.getByText('Full runtime.system_prompt')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Reasoning' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
     );
   });
 
@@ -417,6 +457,7 @@ describe('web inspect', () => {
     data.header.runtime = { loaded: true, unavailable_reason: 'runtime_busy' };
     fixture(data);
     expect(await screen.findByText('Tool definitions unavailable: runtime busy.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Tool definitions · —' })).toBeVisible();
     expect(screen.queryByText('No current tool definitions.')).toBeNull();
     expect(screen.queryByText(/Current runtime definitions/)).toBeNull();
   });
@@ -471,8 +512,9 @@ describe('web inspect', () => {
       .mockResolvedValue(snapshot());
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Inspection failed');
+    expect(screen.queryByRole('region', { name: 'Transcript blocks' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(await screen.findByText('Transcript blocks')).toBeVisible();
+    expect(await screen.findByRole('region', { name: 'Transcript blocks' })).toBeVisible();
   });
 });
 

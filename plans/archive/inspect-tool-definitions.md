@@ -1,5 +1,7 @@
 # Inspect tool definitions and MCP discovery in Web and chat TUI
-Status: proposed
+Status: implemented
+
+`Planner.InspectCatalogue` supplies cached, authorized rows to `inspect.BuildDefinitions`. Both `InspectTools` in Web and `toolBrowser` in chat consume that index. The chat history footer offers Enter for the first visible call with a unique runtime name; `m` and `f` cycle filters rather than opening menus. Local tools without explicit provenance are labelled Local, not guessed to be built-ins or skills. Status-only servers are omitted under an explicit allowlist unless at least one authorized row establishes visibility. The two JSON formats are normalized views, not captures of historical requests.
 
 ## The user question
 

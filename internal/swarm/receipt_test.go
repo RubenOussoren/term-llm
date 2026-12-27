@@ -176,7 +176,7 @@ func TestExecuteCodeModeBoardPosts(t *testing.T) {
 			raw := `{"agents":[{"agent":"developer","prompt":"work","count":2}]` + tc.options + `}`
 			plan, _, err := ParseCodeMode(t.Context(), json.RawMessage(raw))
 			must.NoErr(t, err)
-			receipt, err := ExecuteCodeMode(t.Context(), plan, 0, func(ctx context.Context, _ Member, _ string, tools []core.Tool) Result {
+			receipt, err := ExecuteCodeMode(t.Context(), plan, 0, NewBoard(), func(ctx context.Context, _ Member, _ string, tools []core.Tool) Result {
 				if tc.post {
 					return callExecuteTestTool(ctx, tools, "board_post", `{"message":"private handoff"}`)
 				}

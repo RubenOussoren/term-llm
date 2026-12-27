@@ -38,6 +38,9 @@ SessionMessagePartEntry
 SessionMessagesResponse
 SessionShareResponse
 SharingCapabilitiesResponse
+SwarmBoardDetail
+SwarmBoardPost
+SwarmBoardSummary
 WebFileChangeSummary
 WebMediaEntry
 WebPlanSummary

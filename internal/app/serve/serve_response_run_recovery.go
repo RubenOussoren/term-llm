@@ -137,6 +137,8 @@ func (r *responseRun) applyRecoveryEventLocked(event string, payload map[string]
 		r.foldActiveLocked(r.activeTimeNow())
 	case "response.guardian.review":
 		r.applyRecoveryResponseGuardianReview(event, payload)
+	case "response.swarm_instructions":
+		r.swarmInstructions = true
 	case "response.steering":
 		r.applyRecoveryResponseSteering(event, payload)
 	case "response.attempt.discard":
@@ -312,6 +314,9 @@ func (r *responseRun) snapshot() map[string]any {
 		// Recovery checkpoints past earlier SSE frames; include outstanding inline
 		// calls so the offering page can answer one missed during reconnection.
 		payload["pending_inline_client_tools"] = r.typedClientTools.pendingSnapshot()
+	}
+	if r.swarmInstructions {
+		payload["swarm_instructions"] = true
 	}
 	if r.clientMessageID != "" {
 		payload["client_message_id"] = r.clientMessageID

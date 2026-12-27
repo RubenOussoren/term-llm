@@ -1,0 +1,170 @@
+/* Let the receipt use the transcript width without stretching the user bubble. */
+.message.user:has(.swarm-instructions-toggle) {
+  width: 100%;
+  max-width: 100%;
+  align-items: flex-end;
+}
+
+.message.user:has(.swarm-instructions-toggle) > .message-body {
+  max-width: 80%;
+}
+
+.message.user:has(.swarm-instructions-toggle) > .message-meta {
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.swarm-instructions-toggle ~ time {
+  margin-inline-start: 0.25rem;
+  border-inline-start: 1px solid var(--border-strong);
+  padding-inline-start: 0.6rem;
+  white-space: nowrap;
+}
+
+.swarm-instructions-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 20px;
+  padding: 3px 6px;
+  min-height: var(--action-btn-size);
+  text-align: start;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .swarm-instructions-toggle:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+}
+
+.swarm-instructions-toggle[aria-expanded='true'] {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.swarm-instructions-toggle:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+.swarm-instructions-toggle svg {
+  flex: none;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.swarm-instructions-toggle svg:last-child {
+  width: 13px;
+  height: 13px;
+  margin-inline-start: -2px;
+}
+
+.swarm-instructions-toggle[aria-expanded='true'] svg:last-child {
+  transform: rotate(180deg);
+}
+
+/* Keep actions on the timestamp line and put the card on its own row. */
+.swarm-instructions-panel {
+  flex-basis: 100%;
+  order: 1;
+}
+
+.swarm-instructions-card {
+  width: min(100%, 565px);
+  margin: 0 0 3px auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.swarm-instructions-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 11px 15px;
+  border-bottom: 1px solid var(--border);
+}
+
+.swarm-instructions-heading h3 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+
+.swarm-instructions-heading span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.swarm-instructions-body {
+  padding: 12px 15px 14px;
+}
+
+.swarm-instructions-body p {
+  margin: 0;
+}
+
+.swarm-instructions-body p + p {
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.swarm-instructions-body strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.swarm-instructions-body code {
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--code-inline-bg);
+  color: var(--code-inline-text);
+  font-size: 0.91em;
+}
+
+@media (width <= 767px) {
+  .message.user:has(.swarm-instructions-toggle) > .message-body {
+    max-width: 85%;
+  }
+}
+
+@media (width <= 710px) {
+  .swarm-instructions-card {
+    font-size: 0.8125rem;
+  }
+
+  .swarm-instructions-heading span {
+    font-size: 0.6875rem;
+  }
+}
+
+@media (width <= 365px) {
+  .swarm-instructions-toggle ~ time {
+    margin-inline-start: 0;
+    padding-inline-start: 5px;
+  }
+
+  .swarm-instructions-toggle {
+    gap: 4px;
+    font-size: 0.75rem;
+  }
+}

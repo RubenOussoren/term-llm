@@ -572,10 +572,8 @@ func (m *Model) handleKeyMsg(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Handle inspector view (Ctrl+O) - works even during streaming
 	if key.Matches(msg, m.keyMap.Inspector) {
-		// Only open inspector if we have messages
-		if len(m.messages) > 0 {
-			m.openInspector()
-		}
+		// Runtime definitions are useful even before the first message.
+		m.openInspector()
 		return m, nil
 	}
 

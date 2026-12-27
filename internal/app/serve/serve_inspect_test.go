@@ -170,8 +170,12 @@ func TestServeInspectWarmAndBusyRuntime(t *testing.T) {
 	rt := &serveRuntime{systemPrompt: "new prompt", engine: engine.NewEngine(nil, nil)}
 	rt.Touch()
 	lastUsed := rt.LastUsed()
+	turnRunning := false
 	checkUnlocked := func() {
 		t.Helper()
+		if turnRunning {
+			return // The test owns the turn lock, not the inspector.
+		}
 		if !rt.mu.TryLock() {
 			t.Fatal("runtime lock held across engine access")
 		}
@@ -207,11 +211,11 @@ func TestServeInspectWarmAndBusyRuntime(t *testing.T) {
 	if body.Code != 200 || !strings.Contains(body.Body.String(), "new prompt") || !strings.Contains(body.Body.String(), `\"schema\"`) {
 		t.Fatalf("runtime body: %d %s", body.Code, body.Body.String())
 	}
+	turnRunning = true
 	rt.mu.Lock()
-	busy := inspectRequest(srv, "GET", path)
-	rt.mu.Unlock()
-	got := decodeInspect(t, busy)
-	if !got.Header.Runtime.Loaded || got.Header.Runtime.UnavailableReason != "runtime_busy" || len(got.Header.Runtime.Tools) != 0 {
+	defer rt.mu.Unlock()
+	got := decodeInspect(t, inspectRequest(srv, "GET", path))
+	if r := got.Header.Runtime; !r.Loaded || r.UnavailableReason != "" || r.SystemPromptBlockID != "" || !reflect.DeepEqual(r.Tools, runtime.Tools) || r.ToolDiscovery == nil {
 		t.Fatalf("busy runtime = %+v", got.Header.Runtime)
 	}
 	if len(got.Blocks) != 1 || got.Blocks[0].Preview != "old prompt" {

@@ -86,7 +86,7 @@ const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;
 
-function formatDuration(ms: number): string {
+export function formatDuration(ms: number): string {
   const seconds = Math.floor(ms / 1000);
   const hours = Math.floor(seconds / 3600),
     minutes = Math.floor(seconds / 60) % 60;
@@ -97,7 +97,7 @@ function formatDuration(ms: number): string {
       : `${seconds}s`;
 }
 
-function plural(value: number, unit: string): string {
+export function plural(value: number, unit: string): string {
   return `${value} ${unit}${value === 1 ? '' : 's'}`;
 }
 

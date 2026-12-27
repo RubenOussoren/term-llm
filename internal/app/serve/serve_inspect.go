@@ -21,7 +21,7 @@ const (
 	inspectBodiesMaxQueryBytes = 8 * 1024
 )
 
-var inspectBlockIDPattern = regexp.MustCompile(`^(?:(?:m\d+|i\d+)(?:\.p\d+)?\.[a-z_]+|runtime\.(?:system_prompt|tool\.\d+))$`)
+var inspectBlockIDPattern = regexp.MustCompile(`^(?:(?:m\d+|i\d+)(?:\.p\d+)?\.[a-z_]+|runtime\.(?:system_prompt|tool\.\d+|definition\.[0-9a-f]{64}))$`)
 
 func parseInspectBodyIDs(raw string) ([]string, error) {
 	if len(raw) > inspectBodiesMaxQueryBytes {
@@ -118,31 +118,50 @@ func inspectRuntimeSnapshot(rt *serveRuntime, sessionID string) inspect.RuntimeO
 	if rt == nil {
 		return inspect.RuntimeOptions{UnavailableReason: "runtime_not_loaded"}
 	}
-	if !rt.mu.TryLock() {
-		return inspect.RuntimeOptions{Loaded: true, UnavailableReason: "runtime_busy"}
+	// A turn holds mu while streaming. Only the mutable prompt needs it;
+	// the registry, approval mode and discovery planner synchronize their reads.
+	out := inspect.RuntimeOptions{Loaded: true}
+	if rt.mu.TryLock() {
+		out.SystemPrompt = rt.systemPrompt
+		rt.mu.Unlock()
+	} else if rt.engine == nil {
+		out.UnavailableReason = "runtime_busy"
 	}
-	out := inspect.RuntimeOptions{Loaded: true, SystemPrompt: rt.systemPrompt}
 	engine := rt.engine
+	if engine == nil {
+		return out
+	}
 	var approval *tools.ApprovalManager
 	if rt.toolMgr != nil {
 		approval = rt.toolMgr.ApprovalMgr
 	}
-	rt.mu.Unlock()
-	// Engine's registry and discovery planner synchronize their own snapshots.
-	// In particular Tool.Spec() and planner access occur after releasing rt.mu:
-	// implementations may do work beyond simple field reads.
-	if engine != nil {
-		out.Tools = inspectRuntimeTools(engine, sessionID, approval)
+	local := tools.FilterToolSpecsForApprovalMode(engine.FilterAllowedToolSpecs(engine.Tools().AllSpecs()), approval)
+	catalogue := engine.InspectCatalogue(sessionID)
+	legacy := local
+	if catalogue != nil {
+		// Keep the legacy list active-only, using the same authorized snapshot.
+		// The catalogue carries sanitized diagnostics rather than raw reasons.
+		out.ToolDiscovery = catalogue.Diagnostics
+		for _, entry := range catalogue.Entries {
+			if entry.State == "pinned" || entry.State == "active" {
+				legacy = append(legacy, entry.Spec)
+			}
+		}
+	} else {
+		legacy = append(legacy, engine.FilterAllowedToolSpecs(engine.ToolDiscoveryActiveSpecs(sessionID))...)
 		if diagnostics, ok := engine.ToolDiscoveryDiagnostics(sessionID); ok {
 			out.ToolDiscovery = &diagnostics
 		}
 	}
+	out.Tools = inspectRuntimeTools(legacy, approval)
+	if catalogue == nil {
+		local = out.Tools // Preserve legacy active definitions without guessing state.
+	}
+	out.Definitions = inspect.BuildDefinitions(sessionID, local, catalogue)
 	return out
 }
 
-func inspectRuntimeTools(engine *engine.Engine, sessionID string, approval *tools.ApprovalManager) []core.ToolSpec {
-	specs := engine.Tools().AllSpecs()
-	specs = append(specs, engine.ToolDiscoveryActiveSpecs(sessionID)...)
+func inspectRuntimeTools(specs []core.ToolSpec, approval *tools.ApprovalManager) []core.ToolSpec {
 	specs = tools.FilterToolSpecsForApprovalMode(specs, approval)
 	byName := make(map[string]core.ToolSpec, len(specs))
 	for _, spec := range specs {

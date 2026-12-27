@@ -82,6 +82,66 @@ describe('response projection', () => {
     expect(merged.map((row) => row.content)).toEqual(['Lunch', 'Dinner', 'Typed']);
   });
 
+  it('marks only the server-confirmed /swarm user row through reconciliation and reload', () => {
+    const initial = initialProjection(run);
+    const swarm = {
+      id: 'pending_m1',
+      clientMessageId: 'm1',
+      role: 'user' as const,
+      content: '/swarm',
+      created: 1,
+    };
+    const other = { ...swarm, id: 'pending_m2', clientMessageId: 'm2' };
+    const assistant = { ...swarm, id: 'assistant', role: 'assistant' as const };
+    initial.messages = [swarm, other, assistant];
+    const unconfirmed = reduceResponse(
+      initial,
+      event('response.created', 1, { response: { id: 'r1', client_message_id: 'm1' } }),
+    );
+    const unmatched = reduceResponse(
+      unconfirmed,
+      event('response.swarm_instructions', 2, { client_message_id: 'missing' }),
+    );
+    expect(unmatched.messages).toEqual(initial.messages);
+    expect(unmatched.messages.every((message) => message.swarmInstructions === undefined)).toBe(
+      true,
+    );
+
+    const confirmed = reduceResponse(
+      unmatched,
+      event('response.swarm_instructions', 3, { client_message_id: 'm1' }),
+    );
+    expect(confirmed.messages).toEqual([{ ...swarm, swarmInstructions: true }, other, assistant]);
+    const savedUser = {
+      id: 1,
+      role: 'user',
+      client_message_id: 'm1',
+      parts: [{ type: 'text', text: '/swarm' }],
+    };
+    for (const rows of [[swarm], convertServerMessages([savedUser])]) {
+      const visibleUsers = mergeDurableProjection(rows, confirmed.messages).filter(
+        (row) => row.role === 'user',
+      );
+      expect(visibleUsers.map((row) => [row.clientMessageId, row.swarmInstructions])).toEqual([
+        ['m1', true],
+        ['m2', undefined],
+      ]);
+    }
+
+    const reloaded = convertServerMessages([
+      { ...savedUser, swarm_instructions: true },
+      { ...savedUser, id: 2, client_message_id: 'm2' },
+      { ...savedUser, id: 3, role: 'assistant', swarm_instructions: true },
+      { ...savedUser, id: 4, swarm_instructions: 'true' },
+    ]);
+    expect(reloaded.map((row) => row.swarmInstructions)).toEqual([
+      true,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('captures the completed cursor without changing ownership or accepting stale cursors', () => {
     const completed = reduceResponse(
       initialProjection(run),

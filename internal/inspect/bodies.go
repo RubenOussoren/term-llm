@@ -66,6 +66,9 @@ func (d *Document) ResolveBodies(ids []string) BodiesResponse {
 		}
 		seen[id] = true
 		body, ok := d.bodies[id]
+		if strings.HasPrefix(id, definitionBodyPrefix) {
+			body, ok = d.Header.Runtime.Definitions.Body(id)
+		}
 		if !ok {
 			out.Missing = append(out.Missing, id)
 			continue

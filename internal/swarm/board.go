@@ -15,13 +15,28 @@ const (
 	boardWaitLimit    = 5 * time.Second
 )
 
+// SwarmBoardPost is a worker message in the read-only activity view.
+type SwarmBoardPost struct {
+	ID        int    `json:"id"`
+	From      string `json:"from"`
+	Agent     string `json:"agent"`
+	Message   string `json:"message"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type workerPostRef struct {
+	id        int
+	createdAt int64
+}
+
 // Board is the in-memory post history and per-member read cursors for one run.
 // Construct it with NewBoard.
 type Board struct {
-	mu      sync.Mutex
-	posts   []Post
-	cursors map[string]int
-	changed chan struct{}
+	mu          sync.Mutex
+	posts       []Post
+	workerPosts []workerPostRef
+	cursors     map[string]int
+	changed     chan struct{}
 }
 
 func NewBoard() *Board {
@@ -44,6 +59,9 @@ func (b *Board) Post(from, message string) (int, error) {
 	defer b.mu.Unlock()
 	id := len(b.posts) + 1
 	b.posts = append(b.posts, Post{ID: id, From: from, Message: message})
+	if from != "system" {
+		b.workerPosts = append(b.workerPosts, workerPostRef{id: id, createdAt: time.Now().UnixMilli()})
+	}
 	close(b.changed)
 	b.changed = make(chan struct{})
 	return id, nil
@@ -53,13 +71,22 @@ func (b *Board) Post(from, message string) (int, error) {
 func (b *Board) memberPostCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var count int
-	for _, post := range b.posts {
-		if post.From != "system" {
-			count++
-		}
+	return len(b.workerPosts)
+}
+
+// workerSnapshot copies up to limit of the newest worker posts in board order
+// without advancing any read cursor. A nonpositive limit only returns the count.
+func (b *Board) workerSnapshot(limit int) ([]SwarmBoardPost, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	total := len(b.workerPosts)
+	n := min(max(limit, 0), total)
+	posts := make([]SwarmBoardPost, n)
+	for i, ref := range b.workerPosts[total-n:] {
+		post := b.posts[ref.id-1]
+		posts[i] = SwarmBoardPost{ID: post.ID, From: post.From, Message: post.Message, CreatedAt: ref.createdAt}
 	}
-	return count
+	return posts, total
 }
 
 // Read returns posts after the explicit ID or the member's implicit cursor.

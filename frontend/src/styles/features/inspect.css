@@ -278,3 +278,295 @@
     --speed-ink: var(--speed-ultrafast-color, #6d28d9);
   }
 }
+
+/* History keeps the browser mounted but the host must still honor [hidden]. */
+.inspect-tools-host:not([hidden]),
+.inspect-tools {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.inspect-tools {
+  gap: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.inspect-tools-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 0.75fr)) minmax(0, 1.5fr) auto;
+  align-items: end;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.inspect-tools-filters select,
+.inspect-modal .inspect-tools-filters input:not([type='radio'], [type='checkbox']) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+}
+
+.inspect-tools-count {
+  align-self: center;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.inspect-tools-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0.65rem;
+}
+
+.inspect-tools-list,
+.inspect-tools-detail {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.65rem;
+}
+
+.inspect-tools :is(button, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.inspect-tools :is(.inspect-tools-list, .inspect-tools-detail):focus-visible {
+  outline-offset: -2px;
+}
+
+.inspect-tools-group + .inspect-tools-group {
+  border-top: 1px solid var(--border);
+  margin-top: 0.7rem;
+  padding-top: 0.7rem;
+}
+
+.inspect-tools-group-heading {
+  margin: 0 0 0.35rem;
+}
+
+.inspect-modal :is(.inspect-tools-server-status, .inspect-tools-notice, .inspect-tools-empty) {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.inspect-modal button.inspect-tools-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  margin-block: 0.25rem;
+  border-color: transparent;
+  background: transparent;
+}
+
+.inspect-modal button.inspect-tools-row:hover {
+  background: var(--surface-2);
+}
+
+.inspect-modal button.inspect-tools-row[aria-current='true'] {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+
+.inspect-tools-row-name {
+  min-width: 0;
+}
+
+.inspect-tools-row-state {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.inspect-tools-jump-back {
+  align-self: flex-start;
+}
+
+.inspect-tools [data-state='active'] {
+  color: var(--accent-green);
+}
+
+.inspect-tools [data-state='pinned'] {
+  color: var(--accent-blue);
+}
+
+.inspect-tools :is([data-state='deferred'], [data-state='client_deferred']) {
+  color: var(--accent-amber);
+}
+
+.inspect-tools-detail-back {
+  display: none;
+}
+
+.inspect-tool-summary {
+  max-height: 24dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  padding: 0.55rem 0.65rem;
+}
+
+.inspect-modal .inspect-tool-summary p {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.inspect-modal p.inspect-tool-summary-basis {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.inspect-tool-summary-servers {
+  margin: 0.35rem 0 0;
+  padding-inline-start: 1.1rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.inspect-tool-summary-details {
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
+}
+
+.inspect-tool-summary-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.inspect-tool-summary-details dl {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0.55rem 0 0;
+}
+
+.inspect-tool-summary-details dt {
+  color: var(--text-muted);
+}
+
+.inspect-tool-summary-details dd {
+  margin: 0.1rem 0 0;
+}
+
+.inspect-tool-detail-header h3 {
+  margin: 0 0 0.3rem;
+}
+
+.inspect-modal
+  :is(.inspect-tool-detail-identity, .inspect-tool-detail-reason, .inspect-tool-detail-status) {
+  margin: 0.25rem 0 0.65rem;
+  font-size: 0.78rem;
+}
+
+.inspect-tool-detail-identity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.75rem;
+  color: var(--text-muted);
+}
+
+.inspect-tool-detail-badges,
+.inspect-tool-detail-formats,
+.inspect-tool-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-block: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.inspect-tool-detail-badges > span {
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 0.1rem 0.35rem;
+}
+
+.inspect-modal .inspect-tool-detail-description {
+  color: var(--text);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+}
+
+.inspect-tool-detail-formats button[aria-pressed='true'] {
+  border-color: var(--text);
+  font-weight: 600;
+}
+
+.inspect-tool-detail-body {
+  border-top: 1px solid var(--border);
+  padding-top: 0.55rem;
+}
+
+.inspect-tool-detail-json {
+  margin: 0;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  padding: 0.55rem;
+}
+
+.inspect-tool-detail-parameters {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inspect-tool-detail-parameter {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.55rem;
+  font-size: 0.78rem;
+}
+
+.inspect-tool-detail-parameter-meta {
+  color: var(--text-muted);
+}
+
+@media (width <= 640px) {
+  .inspect-tools-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .inspect-tools-filters select,
+  .inspect-modal .inspect-tools-filters input:not([type='radio'], [type='checkbox']) {
+    font-size: 1rem;
+  }
+
+  .inspect-tools-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .inspect-tools-layout[data-detail='true'] .inspect-tools-list,
+  .inspect-tools-layout[data-detail='false'] .inspect-tools-detail,
+  .inspect-tools:has(.inspect-tools-layout[data-detail='true'])
+    > :is(.inspect-tool-summary, .inspect-tools-filters) {
+    display: none;
+  }
+
+  .inspect-tools-detail-back {
+    display: inline-block;
+    margin-bottom: 0.65rem;
+  }
+}

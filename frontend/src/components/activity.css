@@ -483,6 +483,74 @@ h4.activity-section-title {
   overflow-wrap: anywhere;
 }
 
+.activity-swarm-boards {
+  border-bottom: 1px solid var(--border);
+}
+
+.activity-swarm-boards .activity-swarm-board-icon {
+  color: var(--accent-blue);
+}
+
+.swarm-board-detail h3 {
+  margin: 10px 0 6px;
+}
+
+.swarm-board-posts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.swarm-board-post {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding-block: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.swarm-board-worker,
+.swarm-board-agent {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.swarm-board-worker {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, currentcolor 10%, var(--surface));
+  color: var(--link);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.swarm-board-worker[data-tone='2'] {
+  color: var(--syntax-entity);
+}
+
+.swarm-board-worker[data-tone='3'] {
+  color: var(--syntax-tag);
+}
+
+.swarm-board-worker[data-tone='0'] {
+  color: var(--text-muted);
+}
+
+.swarm-board-post time {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm-board-message {
+  grid-column: 2 / -1;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .script-cells-heading {
   display: flex;
   align-items: center;

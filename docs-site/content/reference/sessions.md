@@ -233,6 +233,14 @@ While in `chat` or `ask`, press `Ctrl+O` to open the conversation inspector. The
 | `e` | Expand all hidden inspector details |
 | `q` | Close inspector |
 
+### Inspect tool definitions
+
+In chat, open `/inspect` and press `t`, or select **Tool definitions** in the web inspector. The list includes local tools and authorized tools from the cached [MCP catalogue](/guides/mcp-servers/). Search by server or tool name to distinguish tools that share a name. Select a tool to read its parameters, normalized definition JSON or MCP catalogue entry. Looking at a deferred definition does not activate it or reconnect to a server.
+
+The list describes the **current runtime**, not the exact request that produced a historical tool call. Pinned and active tools can have different delivery paths: a schema may be included directly or loaded through native discovery. For client-deferred tools, the provider's client decides what to load. You can browse and refresh definitions while a response is streaming. If the runtime has been unloaded, the saved conversation still shows history, but it does not store a copy of the tool definitions.
+
+In the chat TUI, use `/` to search, `m` to change source, `f` to filter by state and `j`/`k` to select a tool. Press Enter for details on a narrow terminal. `s` switches to definition JSON, `r` to the MCP catalogue entry, and `R` rereads the runtime snapshot. Press `i` for discovery details and `t` to return to the conversation. When the conversation footer names a tool call, Enter opens its current definition.
+
 ## What sessions are for
 
 Use sessions when you want:

@@ -573,6 +573,10 @@ func TestViewWithToolDefinitions(t *testing.T) {
 	if !contains(view, "write_file") {
 		t.Error("View() should contain tool name 'write_file'")
 	}
+	m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	if m.browser != nil || m.View().Content != view {
+		t.Error("legacy ToolSpecs callers should remain in the original history view")
+	}
 }
 
 func TestViewWithReasoningSummary(t *testing.T) {

@@ -66,6 +66,7 @@ type webRunView struct {
 	SessionID               string
 	PreviousResponseID      string
 	ClientMessageID         string
+	SwarmInstructions       bool
 	IdempotencyKey          string
 	IdempotencyScope        string
 	RequestFingerprint      string
@@ -138,6 +139,7 @@ func snapshotWebRun(run *responseRun, stream *responseRunStreamState, engine *co
 			SessionID:               run.sessionID,
 			PreviousResponseID:      run.previousResponseID,
 			ClientMessageID:         run.clientMessageID,
+			SwarmInstructions:       run.swarmInstructions,
 			IdempotencyKey:          run.idempotencyKey,
 			IdempotencyScope:        run.idempotencyScope,
 			RequestFingerprint:      run.requestFingerprint,
@@ -204,6 +206,7 @@ func restoreWebRun(saved *webRunContinuation, cancel context.CancelFunc) *respon
 	run.sessionID = saved.View.SessionID
 	run.previousResponseID = saved.View.PreviousResponseID
 	run.clientMessageID = saved.View.ClientMessageID
+	run.swarmInstructions = saved.View.SwarmInstructions
 	run.idempotencyKey = saved.View.IdempotencyKey
 	run.idempotencyScope = saved.View.IdempotencyScope
 	run.requestFingerprint = saved.View.RequestFingerprint

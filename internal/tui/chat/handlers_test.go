@@ -278,6 +278,15 @@ func TestCtrlCFirstCancelsStreamingThenRequiresConfirmation(t *testing.T) {
 	assertQuitCommand(t, cmd)
 }
 
+func TestInspectorShortcutBeforeFirstMessage(t *testing.T) {
+	m := newTestChatModel(false)
+	m.messages = nil
+	m.handleKeyMsg(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if !m.inspectorMode || m.inspectorModel == nil {
+		t.Fatal("Ctrl+O should open the inspector before the first message")
+	}
+}
+
 func TestStreamDoneWhileInspectorOpenSettlesChatAndRestoresComposer(t *testing.T) {
 	m := newTestChatModel(true)
 	m.messages = append(m.messages, session.Message{Role: core.RoleUser, TextContent: "inspect me"})

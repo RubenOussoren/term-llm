@@ -17,6 +17,8 @@ import { Overlay } from './Overlay';
 import { ActivityJobDetailView } from './ActivityJobDetailView';
 import { activityCount, ActivitySectionTitle, ActivityStateIcon } from './ActivityRowParts';
 import { ActivityScriptDetailView } from './ActivityScriptDetailView';
+import { ActivitySwarmBoardDetailView } from './ActivitySwarmBoardDetailView';
+import { ActivitySwarmBoards, nextSwarmBoardEndRefresh } from './ActivitySwarmBoards';
 import { ScriptCells } from './ScriptCells';
 import './activity.css';
 
@@ -169,6 +171,7 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
   const scopedSnapshot = snapshot?.session_id === scope ? snapshot : null;
   const chat = scopedSnapshot?.active;
   const scriptRoster = scopedSnapshot?.cells;
+  const boards = scopedSnapshot?.swarm_boards ?? [];
   const session = store.activeSession.value;
   const showRoot = session?.id === scope && !store.draftActive.value;
   const anchor = chat?.turn_started_at;
@@ -179,16 +182,20 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
     scope: string;
     key: string;
     runId?: string;
+    boardId?: string;
     script?: { cell: ScriptCell; roster?: ScriptCell[] };
   } | null>(null);
   const detail = selected?.scope === scope ? selected : null;
   const [expanded, setExpanded] = useState<Partial<Record<ActivityRow['kind'], string>>>({});
   const expansionKey = `${scope}:${anchor}`;
   const focusRows = useRef(new Map<string, HTMLElement>());
+  const listRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef('');
   useLayoutEffect(() => {
     if (!detail && pendingFocus.current) {
-      focusRows.current.get(pendingFocus.current)?.focus();
+      const opener = focusRows.current.get(pendingFocus.current);
+      if (opener) opener.focus();
+      else if (pendingFocus.current.startsWith('board:')) listRef.current?.focus();
       pendingFocus.current = '';
     }
   });
@@ -216,11 +223,16 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
     !detail &&
     (chatTime?.advancing === true ||
       displayedAgents.some((row) => row.time?.advancing) ||
-      displayedJobs.some((row) => row.time?.advancing));
+      displayedJobs.some((row) => row.time?.advancing) ||
+      boards.some((board) => board.ended_at === undefined));
   const refreshAt =
     detail || ticking
       ? Infinity
-      : Math.min(nextEndRefresh(displayedAgents, now), nextEndRefresh(displayedJobs, now));
+      : Math.min(
+          nextEndRefresh(displayedAgents, now),
+          nextEndRefresh(displayedJobs, now),
+          nextSwarmBoardEndRefresh(boards, now),
+        );
   useEffect(() => {
     if (!ticking && refreshAt === Infinity) return;
     let cancelTimer: (() => void) | undefined;
@@ -295,6 +307,7 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
     setSelected(null);
   };
   const script = detail?.script;
+  const boardId = detail?.boardId;
   return (
     <Overlay title="Activity" className="activity-panel" onClose={onClose} focusContent={false}>
       {detail?.runId ? (
@@ -304,6 +317,13 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
           runId={detail.runId}
           onBack={back}
           openSession={openSession}
+        />
+      ) : boardId !== undefined ? (
+        <ActivitySwarmBoardDetailView
+          key={`${scope}:board:${boardId}`}
+          scope={scope}
+          board={boards.find((board) => board.id === boardId)}
+          onBack={back}
         />
       ) : script ? (
         <ActivityScriptDetailView
@@ -321,7 +341,13 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
           {showRoot && (
             <ActivityRoot session={session} metrics={scopedSnapshot?.metrics} time={chatTime} />
           )}
-          <div class="activity-list">
+          <div class="activity-list" ref={listRef} tabIndex={-1}>
+            <ActivitySwarmBoards
+              boards={boards}
+              now={now}
+              onOpen={(id) => setSelected({ scope, key: `board:${id}`, boardId: id })}
+              openerRef={(id, element) => bindFocus(`board:${id}`, element)}
+            />
             <ActivityGroup
               title={anchor === undefined ? 'Subagents' : turnLabel}
               rows={agents.turn}
@@ -381,7 +407,7 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
               />
             )}
           </div>
-          {!rows.length && !scriptRoster?.length && (
+          {!rows.length && !scriptRoster?.length && !boards.length && (
             <p class="activity-notice">
               {uncertain
                 ? 'Related activity could not be fully determined.'

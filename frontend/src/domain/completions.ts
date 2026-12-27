@@ -43,7 +43,7 @@ export const SLASH_COMMANDS = [
   slash('/effort', 'Choose reasoning effort'),
   slash('/fork', 'Create a parallel continuation from the last safe point', true),
   slash('/goal', 'Set or manage a session goal'),
-  slash('/inspect', 'Inspect the full conversation and current runtime definitions', true),
+  slash('/inspect', 'Inspect messages and tools', true),
   slash('/mcp', 'Manage MCP servers'),
   slash('/model', 'Choose a model'),
   slash('/new', 'Start a new chat'),

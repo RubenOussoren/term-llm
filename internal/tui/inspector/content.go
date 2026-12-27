@@ -19,6 +19,7 @@ const maxContentLines = 40
 
 // ContentItem tracks a truncatable content block in the rendered output
 type ContentItem struct {
+	ToolName    string // exact runtime name for call-to-definition navigation
 	ID          string // e.g., "msg-0", "tool-call_123"
 	ItemType    string // e.g., "message", "tool_call", "tool_result", "tool_definition", "compaction"
 	StartLine   int    // Start line in rendered content
@@ -1064,6 +1065,7 @@ func (r *ContentRenderer) renderToolCallWithLabel(tc *core.ToolCall, itemID stri
 		item = &ContentItem{
 			ID:          itemID,
 			ItemType:    "tool_call",
+			ToolName:    tc.Name,
 			StartLine:   startLine,
 			EndLine:     startLine + lineCount,
 			IsTruncated: isTruncated,

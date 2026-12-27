@@ -138,6 +138,7 @@ type responseRun struct {
 	sessionID               string
 	previousResponseID      string
 	clientMessageID         string
+	swarmInstructions       bool
 	recoverUnsent           bool
 	idempotencyKey          string
 	idempotencyScope        string

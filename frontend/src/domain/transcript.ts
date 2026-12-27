@@ -296,6 +296,7 @@ function withSource(entry: Message, message: ServerMessage): Message {
   if (entry.role === 'user') {
     entry.author = authorFrom(message.author);
     if (message.voice_input) entry.voiceInput = voiceInputFrom(message.voice_input);
+    if (message.swarm_instructions === true) entry.swarmInstructions = true;
   }
   entry.durableSourceHead = laterSourceHead(entry.durableSourceHead, sourceHead(message), true);
   const responseID = message.response_id ?? message.responseId;
@@ -1360,14 +1361,17 @@ export function mergeDurableProjection(durable: Message[], projected: Message[])
   // servers also coalesced tools across model changes. Use the live stream to
   // recover both boundaries before adopting durable rows.
   const durableRows = [...durable];
-  // A matching optimistic row is already in the session before it has been
-  // saved. Let the server's creation event annotate it during the stream.
-  for (const { clientMessageId, voiceInput } of projected) {
-    if (!voiceInput || !clientMessageId) continue;
+  // Overlay live metadata by client identity. The swarm receipt can arrive
+  // after a partial save of the user row but before the marked row is hydrated.
+  for (const { clientMessageId, voiceInput, swarmInstructions } of projected) {
+    if ((!voiceInput && !swarmInstructions) || !clientMessageId) continue;
     const index = durableRows.findIndex(
-      (row) => row.role === 'user' && !row.durableRowId && row.clientMessageId === clientMessageId,
+      (row) => row.role === 'user' && row.clientMessageId === clientMessageId,
     );
-    if (index >= 0) durableRows[index] = { ...durableRows[index], voiceInput };
+    if (index < 0) continue;
+    const row = durableRows[index];
+    if (voiceInput && !row.durableRowId) durableRows[index] = { ...row, voiceInput };
+    if (swarmInstructions) durableRows[index] = { ...durableRows[index], swarmInstructions };
   }
   for (let markerIndex = 0; markerIndex < projected.length; markerIndex += 1) {
     if (!['model-swap', 'reasoning'].includes(projected[markerIndex].role)) continue;

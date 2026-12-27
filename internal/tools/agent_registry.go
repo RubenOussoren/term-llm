@@ -19,6 +19,7 @@ import (
 	"github.com/term-llm/term-llm/internal/restart"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 	"github.com/term-llm/term-llm/internal/session"
+	"github.com/term-llm/term-llm/internal/swarm"
 	"github.com/term-llm/term-llm/internal/tools/agentpolicy"
 	"github.com/term-llm/term-llm/internal/tools/agentrun"
 	"github.com/term-llm/term-llm/internal/tools/agentwait"
@@ -74,6 +75,7 @@ type agentManager struct {
 	slots          chan struct{} // Shared by every generation, including all simultaneous swarms.
 	ordinarySlots  chan struct{}
 	swarmSlots     chan struct{}
+	swarmBoards    swarm.BoardHistory
 	store          session.AgentRunStore
 	owner          string
 	draining       bool
@@ -132,14 +134,9 @@ func (m *agentManager) startWithMember(ctx context.Context, name, prompt, reques
 	if id == "" {
 		id = session.NewID()
 	}
-	parent := core.SessionIDFromContext(ctx)
-	if parent == "" {
-		if provider, ok := runner.(interface{ ParentAgentSessionID() string }); ok {
-			parent = provider.ParentAgentSessionID()
-		}
-	}
-	if resume {
-		parent = existing.ParentSessionID
+	parent := existing.ParentSessionID
+	if !resume {
+		parent = resolveAgentParent(ctx, runner)
 	}
 	if parent != "" {
 		ctx = core.ContextWithSessionID(ctx, parent)
@@ -627,6 +624,16 @@ func marshalAgentResult(result SpawnAgentResult) string {
 }
 
 func agentParent(ctx context.Context) string { return core.SessionIDFromContext(ctx) }
+
+func resolveAgentParent(ctx context.Context, runner SpawnAgentRunner) string {
+	if parent := agentParent(ctx); parent != "" {
+		return parent
+	}
+	if provider, ok := runner.(interface{ ParentAgentSessionID() string }); ok {
+		return provider.ParentAgentSessionID()
+	}
+	return ""
+}
 
 // releaseCollected drops process-wide references after the terminal record is
 // durable. Without a store the entry must remain discoverable for list/continue.

@@ -53,6 +53,33 @@ export interface InspectBlock {
   child_session_ids?: string[];
 }
 
+export interface InspectDefinitions {
+  snapshot_id: string;
+  basis: 'local' | 'no_plan' | 'last_plan' | 'stale';
+  servers?: Array<{ name: string; status: string }>;
+  rows: InspectDefinition[];
+  native_search?: boolean;
+  details?: StatRow[];
+}
+
+export interface InspectDefinition {
+  id: string;
+  name: string;
+  source: 'local' | 'mcp' | 'helper';
+  server?: string;
+  original_name?: string;
+  namespace?: string;
+  child_name?: string;
+  description?: string;
+  state?: 'pinned' | 'active' | 'deferred' | 'client_deferred' | 'pending_reload' | 'unknown';
+  delivery?: 'direct' | 'discovery' | 'catalogue' | 'client' | 'unknown';
+  reason?: string;
+  estimated_tokens?: number;
+  schema_bytes?: number;
+  block_id?: string;
+  catalogue_id?: string;
+}
+
 export interface InspectRuntime {
   loaded: boolean;
   unavailable_reason?: '' | 'runtime_not_loaded' | 'runtime_busy';
@@ -61,6 +88,7 @@ export interface InspectRuntime {
   // The engine's diagnostics are an extensible, provider-neutral JSON object.
   tool_discovery?: Record<string, unknown>;
   tools?: Array<{ block_id: string; name: string; description?: string; schema_bytes?: number }>;
+  definitions?: InspectDefinitions;
 }
 
 /** One line of statistics, worded by the server except for its time. */
@@ -109,7 +137,7 @@ export interface SessionInspectBodies {
 export const INSPECT_CATEGORIES = [
   { id: 'system', label: 'System & developer' },
   { id: 'reasoning', label: 'Reasoning' },
-  { id: 'tools', label: 'Tools' },
+  { id: 'tools', label: 'Tool calls & results' },
   { id: 'compaction', label: 'Compaction' },
 ] as const;
 export type InspectCategory = (typeof INSPECT_CATEGORIES)[number]['id'];

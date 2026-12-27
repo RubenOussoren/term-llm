@@ -31,9 +31,8 @@ func (s *serveServer) routeSessionCore(w http.ResponseWriter, r *http.Request, s
 		return true
 	}
 
-	if suffix == "activity" || strings.HasPrefix(suffix, "activity/runs/") {
-		s.handleSessionActivity(w, r, sessionID, suffix)
-		return true
+	if strings.HasPrefix(suffix, "activity") {
+		return s.handleSessionActivity(w, r, sessionID, suffix)
 	}
 
 	if suffix == "children" {

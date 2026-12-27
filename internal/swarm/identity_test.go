@@ -42,7 +42,8 @@ func TestMemberSuffix(t *testing.T) {
 			if strings.Contains(got, "board_read") != tt.read || strings.Contains(got, "board_post") != tt.post {
 				t.Errorf("suffix gives incorrect board hints: %q", got)
 			}
-			if tt.post && !strings.Contains(got, "not secrets or final answers") {
+			if tt.post && (!strings.Contains(got, "not secrets or final answers") ||
+				!strings.Contains(got, "session owner has read-only access to worker posts in web Activity while the runtime retains them")) {
 				t.Errorf("board posting hint omits privacy guidance: %q", got)
 			}
 			for _, marker := range []string{member.Prompt, plan.Members[1].Prompt, plan.Source, "private tool description"} {

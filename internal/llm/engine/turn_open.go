@@ -179,6 +179,7 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 		return nil, err
 	}
 
+	swarm.Report(send)
 	e.rememberTurnRequest(providerReq)
 	return stream, nil
 }

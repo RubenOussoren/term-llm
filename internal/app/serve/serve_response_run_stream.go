@@ -142,6 +142,12 @@ func (s *serveServer) appendResponseRunEvent(runtime *serveRuntime, run *respons
 		return s.appendResponseCompaction(runtime, run, state, ev)
 	case core.EventRetry:
 		return s.appendResponseRetry(runtime, run, state, ev)
+	case core.EventSwarmInstructions:
+		if run.clientMessageID == "" {
+			return nil
+		}
+		wire.RecordSwarmInstructions(s.store, run.sessionID, run.clientMessageID)
+		return run.appendEvent("response.swarm_instructions", map[string]any{"client_message_id": run.clientMessageID})
 	case core.EventSteering:
 		return s.appendResponseSteering(runtime, run, state, ev)
 	case core.EventModelSwitch:
@@ -689,7 +695,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 	if options.resume == nil {
 		run.idempotencyScope = strings.TrimSpace(options.idempotencyScope)
 		run.requestFingerprint = strings.TrimSpace(options.requestFingerprint)
-		run.clientMessageID = lastClientMessageID(inputMessages)
+		run.clientMessageID = wire.LastClientMessageID(inputMessages)
 	}
 	runCtx = withResponseRunContext(withRunApprovalTiming(runCtx, options.parentContext, run), run)
 	if options.resume == nil {
@@ -810,18 +816,6 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 
 	launched = true
 	return run, nil
-}
-
-// lastClientMessageID returns the ID of the message that a run answers. The web
-// UI waits for a message from the user with that ID, which a job notice isn't.
-func lastClientMessageID(input []core.Message) string {
-	for i := len(input) - 1; i >= 0; i-- {
-		id := strings.TrimSpace(input[i].ClientMessageID)
-		if id != "" && input[i].Role == core.RoleUser && !core.HasPartType(input[i].Parts, core.PartJobNotification) {
-			return id
-		}
-	}
-	return ""
 }
 
 // configureResponseRunLifecycle binds callbacks to an existing owner/fence. It

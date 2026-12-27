@@ -132,6 +132,18 @@ func PrepareResponseClientMessageIDs(messages []core.Message, requestID string, 
 	return true, nil
 }
 
+// LastClientMessageID returns the ID of the message that a run answers. The web
+// UI waits for a message from the user with that ID, which a job notice isn't.
+func LastClientMessageID(input []core.Message) string {
+	for i := len(input) - 1; i >= 0; i-- {
+		id := strings.TrimSpace(input[i].ClientMessageID)
+		if id != "" && input[i].Role == core.RoleUser && !core.HasPartType(input[i].Parts, core.PartJobNotification) {
+			return id
+		}
+	}
+	return ""
+}
+
 // ResponseClientMessageIDs returns the user-message IDs used by response admission.
 func ResponseClientMessageIDs(messages []core.Message) []string {
 	ids := make([]string, 0, len(messages))

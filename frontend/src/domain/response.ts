@@ -476,6 +476,20 @@ export function projectModelSwapProgress(
   };
 }
 
+// Attach server confirmations by submission ID, never by message text or position.
+export function withUserReceipt(
+  messages: Message[],
+  id: unknown,
+  receipt: Partial<Message>,
+): Message[] {
+  if (!id) return messages;
+  return messages.map((message) =>
+    message.role === 'user' && message.clientMessageId === id
+      ? { ...message, ...receipt }
+      : message,
+  );
+}
+
 export function reduceResponse(
   projection: ResponseProjection,
   event: ResponseEvent,
@@ -495,14 +509,9 @@ export function reduceResponse(
   switch (event.type) {
     case 'response.created': {
       const response = event.response as Record<string, unknown> | undefined;
-      const id = text(response?.client_message_id);
       const voiceInput = voiceInputFrom(response?.voice_input);
-      if (id && voiceInput)
-        messages = messages.map((message) =>
-          message.role === 'user' && message.clientMessageId === id
-            ? { ...message, voiceInput }
-            : message,
-        );
+      if (voiceInput)
+        messages = withUserReceipt(messages, response?.client_message_id, { voiceInput });
       return {
         ...next,
         messages,
@@ -514,6 +523,11 @@ export function reduceResponse(
         },
       };
     }
+    case 'response.swarm_instructions':
+      return {
+        ...next,
+        messages: withUserReceipt(messages, event.client_message_id, { swarmInstructions: true }),
+      };
     case 'response.output_text.new_segment': {
       messages = closeToolGroups(messages);
       [messages] = assistant(

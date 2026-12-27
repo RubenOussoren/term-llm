@@ -266,6 +266,8 @@ const (
 	EventProviderReplay   EventType = "provider_replay"  // Internal-only opaque Responses output item.
 	EventDiscoveryCall    EventType = "discovery_call"   // Provider-neutral native client-executed discovery request.
 	EventDiscoveryOutput  EventType = "discovery_output" // Planner-selected schemas returned to native discovery.
+	// EventSwarmInstructions confirms the coordinator request included /swarm instructions, not a worker launch.
+	EventSwarmInstructions EventType = "swarm_instructions"
 	// EventContextUsage reports how full the provider's context window is, as
 	// observed by a provider that manages its own context (Context is set). It
 	// is display-only: it never drives compaction or billing.

@@ -15,6 +15,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
+	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/testutil/must"
 	"github.com/term-llm/term-llm/internal/testutil/webtest"
 )
@@ -125,6 +126,18 @@ func TestResponsesAdmitSwarmBitOnOneNewUserTurn(t *testing.T) {
 	swarm := appendTo(map[string]any{"input": invocation, "swarm": true, "stream": true, "model": "selected-model", "client_message_id": "swarm"}, plain)
 	appendTo(map[string]any{"input": "Implement the second suggestion.", "client_message_id": "next"}, swarm)
 
+	body := swarm.Body.String()
+	const receipt = "event: response.swarm_instructions\ndata: "
+	_, payload, _ := strings.Cut(body, receipt)
+	data, _, _ := strings.Cut(payload, "\n")
+	if strings.Count(body, receipt) != 1 || !strings.Contains(data, `"client_message_id":"swarm"`) || strings.Contains(body, "# swarm.run") {
+		t.Fatalf("expected a single confirmation without the launch prompt: %s", body)
+	}
+	run, ok := srv.responseRuns.get(swarm.Header().Get("x-response-id"))
+	if !ok || run.snapshot()["swarm_instructions"] != true {
+		t.Fatal("response recovery lost the swarm instruction receipt")
+	}
+
 	const heading = "/swarm — for the following user request only"
 	requests := provider.RecordedRequests()
 	if len(requests) != 3 {
@@ -157,7 +170,7 @@ func TestResponsesSwarmFailureDoesNotCallProvider(t *testing.T) {
 			srv, provider := newResponsesSwarmTestServer(t, tt.key, false)
 			w := postSwarmResponse(t, srv, true, map[string]any{"swarm": true, "input": "/swarm review"})
 			webtest.Status(t, w, http.StatusBadRequest)
-			if !strings.Contains(w.Body.String(), tt.want) || len(provider.RecordedRequests()) != 0 {
+			if strings.Contains(w.Body.String(), "swarm_instructions") || !strings.Contains(w.Body.String(), tt.want) || len(provider.RecordedRequests()) != 0 {
 				t.Fatalf("provider calls = %d, response = %s", len(provider.RecordedRequests()), w.Body)
 			}
 		})
@@ -178,5 +191,26 @@ func TestResponsesSwarmModelRetainsOnlySelectedSuffix(t *testing.T) {
 		if want := "claude-bin:" + tt.want; got != want {
 			t.Errorf("original=%q model=%q effort=%q: selector=%q, want %q", tt.original, tt.model, tt.effort, got, want)
 		}
+	}
+}
+
+func TestSwarmReceiptRestoredOnlyOnConfirmedUserMessage(t *testing.T) {
+	srv, store, sess := newTranscriptHandlerServer(t)
+	for _, id := range []string{"plain", "first", "second"} {
+		msg := session.NewMessage(sess.ID, core.UserText("/swarm inspect"), -1)
+		msg.ClientMessageID = id
+		must.NoErr(t, store.AddMessage(t.Context(), sess.ID, msg))
+		if id != "plain" {
+			run := newResponseRun("resp-"+id, sess.ID, "", "mock", 1, nil)
+			run.clientMessageID = id
+			must.NoErr(t, srv.appendResponseRunEvent(nil, run, &responseRunStreamState{}, core.Event{Type: core.EventSwarmInstructions}))
+		}
+	}
+	messages, err := store.GetMessages(t.Context(), sess.ID, 0, 0)
+	must.NoErr(t, err)
+	restored := &serveServer{store: store}
+	entries := restored.sessionMessageEntries(messages)
+	if len(entries) != 3 || entries[0].SwarmInstructions || !entries[1].SwarmInstructions || !entries[2].SwarmInstructions {
+		t.Fatalf("restored receipts: %+v", entries)
 	}
 }

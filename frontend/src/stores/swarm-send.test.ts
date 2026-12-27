@@ -55,6 +55,45 @@ describe('explicit swarm sends', () => {
     }
   });
 
+  it('shows the receipt on the live submission only after the confirmation frame', async () => {
+    const { store, post } = setup();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    post.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+          },
+        }),
+        { headers: { 'x-response-id': 'r1', 'x-session-id': 's1' } },
+      ),
+    );
+    const send = store.send({ fromComposer: true, swarm: true });
+    try {
+      await vi.waitFor(() => expect(post).toHaveBeenCalled());
+      const { client_message_id } = post.mock.calls[0][0] as { client_message_id: string };
+      const frame = (type: string, sequence_number: number) => {
+        const event = { type, sequence_number, response_id: 'r1', run_epoch: 1, client_message_id };
+        stream.enqueue(
+          new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify(event)}\n\n`),
+        );
+      };
+      frame('response.created', 1);
+      expect(store.visibleMessages.value[0].swarmInstructions).toBeUndefined();
+      frame('response.swarm_instructions', 2);
+      await vi.waitFor(() =>
+        expect(store.visibleMessages.value[0]).toMatchObject({
+          clientMessageId: client_message_id,
+          swarmInstructions: true,
+        }),
+      );
+    } finally {
+      stream.close();
+      store.dispose();
+      await send;
+    }
+  });
+
   it('clears the submitted draft on success even with trailing whitespace', async () => {
     const { store, post } = setup();
     try {

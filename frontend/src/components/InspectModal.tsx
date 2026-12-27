@@ -1,6 +1,6 @@
 import { Icon } from './Icon';
 import '../styles/features/inspect.css';
-import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useStore } from '../app/context';
 import {
   activeInspectModel,
@@ -19,35 +19,30 @@ import {
   type ModelInfo,
   type SessionInspect,
 } from '../domain/inspect';
+import { definitionForCall, definitionsFor } from '../domain/inspect-tools';
 import { errorMessage } from '../domain/text';
 import { copyText } from '../platform/clipboard';
 import { InspectKeepalive } from './InspectKeepalive';
+import { InspectTools } from './InspectTools';
 import { Overlay } from './Overlay';
 
 type BodyState = { body: InspectBody } | { error: string };
+type DefinitionTarget = { name: string; serial: number };
+type InspectSnapshot = { data: SessionInspect; loadedAt: number };
+type InspectRead =
+  | { refresh: number; snapshot: InspectSnapshot }
+  | { refresh: number; snapshot?: InspectSnapshot; error: string };
 
-function runtimeBlocks(data: SessionInspect): InspectBlock[] {
+function runtimePrompt(data: SessionInspect): InspectBlock[] {
   const runtime = data.header.runtime;
-  if (!runtime.loaded || runtime.unavailable_reason) return [];
+  if (!runtime.loaded || runtime.unavailable_reason || !runtime.system_prompt_block_id) return [];
   return [
-    ...(runtime.system_prompt_block_id
-      ? [
-          {
-            id: runtime.system_prompt_block_id,
-            kind: 'system' as const,
-            title: 'Current system prompt',
-            has_body: true,
-          },
-        ]
-      : []),
-    ...(runtime.tools ?? []).map((tool) => ({
-      id: tool.block_id,
-      kind: 'tool_call' as const,
-      title: tool.name,
-      preview: tool.description,
-      total_bytes: tool.schema_bytes,
+    {
+      id: runtime.system_prompt_block_id,
+      kind: 'system',
+      title: 'Current system prompt',
       has_body: true,
-    })),
+    },
   ];
 }
 
@@ -55,19 +50,14 @@ function runtimeBlocks(data: SessionInspect): InspectBlock[] {
 // session/snapshot, never in persistent browser storage or the shared transcript.
 function useInspectBodies(data: SessionInspect | undefined, expanded: ReadonlySet<string>) {
   const store = useStore();
-  const cache = useRef(new Map<string, BodyState>());
+  const cache = useMemo(() => (data ? new Map<string, BodyState>() : undefined), [data]);
   const [, redraw] = useState(0);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    cache.current.clear();
-    redraw((value) => value + 1);
-  }, [data]);
-  useEffect(() => {
-    if (!data) return;
+    if (!data || !cache) return;
     const controller = new AbortController();
-    const candidates = [...data.blocks, ...runtimeBlocks(data)].filter(
-      (block) =>
-        block.has_body && expanded.has(block.id) && !cache.current.has(inspectBodyKey(block)),
+    const candidates = [...data.blocks, ...runtimePrompt(data)].filter(
+      (block) => block.has_body && expanded.has(block.id) && !cache.has(inspectBodyKey(block)),
     );
     if (!candidates.length) return;
     const timer = setTimeout(() => {
@@ -78,7 +68,7 @@ function useInspectBodies(data: SessionInspect | undefined, expanded: ReadonlySe
         let batchSize = 64;
         const save = (id: string, state: BodyState) => {
           const block = byId.get(id);
-          if (block) cache.current.set(inspectBodyKey(block), state);
+          if (block) cache.set(inspectBodyKey(block), state);
         };
         try {
           while (remaining.length && !controller.signal.aborted) {
@@ -111,8 +101,8 @@ function useInspectBodies(data: SessionInspect | undefined, expanded: ReadonlySe
         } catch (reason: unknown) {
           if (controller.signal.aborted) return;
           for (const block of candidates)
-            if (!cache.current.has(inspectBodyKey(block)))
-              cache.current.set(inspectBodyKey(block), { error: errorMessage(reason) });
+            if (!cache.has(inspectBodyKey(block)))
+              cache.set(inspectBodyKey(block), { error: errorMessage(reason) });
           redraw((value) => value + 1);
         }
       })();
@@ -121,11 +111,11 @@ function useInspectBodies(data: SessionInspect | undefined, expanded: ReadonlySe
       clearTimeout(timer);
       controller.abort();
     };
-  }, [data, expanded, retry, store]);
+  }, [cache, data, expanded, retry, store]);
   return {
-    get: (block: InspectBlock) => cache.current.get(inspectBodyKey(block)),
+    get: (block: InspectBlock) => cache?.get(inspectBodyKey(block)),
     retry: (block: InspectBlock) => {
-      cache.current.delete(inspectBodyKey(block));
+      cache?.delete(inspectBodyKey(block));
       setRetry((value) => value + 1);
     },
   };
@@ -204,6 +194,7 @@ function InspectItem({
   state,
   retry,
   onChild,
+  onViewDefinition,
 }: {
   block: InspectBlock;
   expanded: boolean;
@@ -211,6 +202,7 @@ function InspectItem({
   state?: BodyState;
   retry: () => void;
   onChild: (id: string) => void;
+  onViewDefinition?: (opener: HTMLButtonElement) => void;
 }) {
   const store = useStore();
   const regionId = useId();
@@ -224,8 +216,7 @@ function InspectItem({
     block.sequence !== undefined && `seq ${block.sequence}`,
     block.id === 'runtime.system_prompt'
       ? 'Size available on expansion'
-      : block.has_body &&
-        `${block.total_bytes ?? 0} ${block.id.startsWith('runtime.tool.') ? 'schema bytes' : 'bytes'}`,
+      : block.has_body && `${block.total_bytes ?? 0} bytes`,
     block.has_body &&
       block.total_lines !== undefined &&
       `${block.total_lines} ${block.total_lines === 1 ? 'line' : 'lines'}`,
@@ -310,6 +301,17 @@ function InspectItem({
           )}
         </div>
       )}
+      {block.kind === 'tool_call' && block.tool?.name && (
+        <p class="inspect-note">
+          {onViewDefinition ? (
+            <button type="button" onClick={(event) => onViewDefinition(event.currentTarget)}>
+              View current definition
+            </button>
+          ) : (
+            'No matching current definition.'
+          )}
+        </p>
+      )}
       {!!block.child_session_ids?.length && (
         <div class="inspect-children">
           {block.child_session_ids.map((id) => (
@@ -341,9 +343,25 @@ function InspectContent({
 }) {
   const store = useStore();
   const [refresh, setRefresh] = useState(0);
-  const [data, setData] = useState<SessionInspect>();
-  const [loadedAt, setLoadedAt] = useState(0);
-  const [error, setError] = useState('');
+  const [read, setRead] = useState<InspectRead>();
+  const [view, setView] = useState<'history' | 'tools'>('history');
+  const [target, setTarget] = useState<DefinitionTarget>();
+  const jumpSerial = useRef(0);
+  const jumpOpener = useRef<HTMLButtonElement | null>(null);
+  const toolsButton = useRef<HTMLButtonElement>(null);
+  const conversationButton = useRef<HTMLButtonElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const scrollTop = useRef<number | undefined>(undefined);
+  const historyId = useId();
+  const toolsId = useId();
+  // Retain the DOM across same-session refreshes, but don't expose or use an old
+  // snapshot while a newer read is pending or has failed.
+  const snapshot = read?.snapshot;
+  const retained = snapshot?.data;
+  const currentRead = read?.refresh === refresh ? read : undefined;
+  const data = currentRead && !('error' in currentRead) ? currentRead.snapshot.data : undefined;
+  const runtime = retained?.header.runtime;
+  const definitions = useMemo(() => runtime && definitionsFor(runtime), [runtime]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [hidden, setHidden] = useState<ReadonlySet<InspectCategory>>(new Set());
   const [limit, setLimit] = useState(200);
@@ -352,22 +370,24 @@ function InspectContent({
   const opened = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
-    setData(undefined);
-    setError('');
     store.endpoints
       .sessionInspect(sessionId, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
-        setLoadedAt(Date.now());
-        setData(result);
+        setRead({ refresh, snapshot: { data: result, loadedAt: Date.now() } });
       })
       .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(errorMessage(reason));
+        if (!controller.signal.aborted)
+          setRead((previous) => ({
+            refresh,
+            snapshot: previous?.snapshot,
+            error: errorMessage(reason),
+          }));
       });
     return () => controller.abort();
   }, [sessionId, refresh, store]);
   useEffect(() => {
-    if (!data || opened.current) return;
+    if (view !== 'history' || !data || opened.current) return;
     const frame = requestAnimationFrame(() => {
       if (store.modal.peek() === 'inspect-cache' && keepalive.current) {
         keepalive.current.scrollIntoView?.({ block: 'start' });
@@ -378,7 +398,33 @@ function InspectContent({
       opened.current = true;
     });
     return () => cancelAnimationFrame(frame);
-  }, [data, store]);
+  }, [data, store, view]);
+  useLayoutEffect(() => {
+    if (view !== 'history' || !data || !scroller.current) return;
+    if (scrollTop.current !== undefined) {
+      scroller.current.scrollTop = scrollTop.current;
+      scrollTop.current = undefined;
+    }
+    if (jumpOpener.current) {
+      const opener = jumpOpener.current;
+      jumpOpener.current = null;
+      (scroller.current.contains(opener) ? opener : conversationButton.current)?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [view, data]);
+  const showConversation = () => {
+    setTarget(undefined);
+    setView('history');
+    if (!jumpOpener.current || !data) conversationButton.current?.focus();
+  };
+  const saveHistoryScroll = () => {
+    if (view === 'history' && data) scrollTop.current = scroller.current?.scrollTop;
+  };
+  const showTools = () => {
+    saveHistoryScroll();
+    setView('tools');
+  };
   const bodies = useInspectBodies(data, expanded);
   const toggle = (id: string) =>
     setExpanded((current) => {
@@ -387,8 +433,10 @@ function InspectContent({
       else next.add(id);
       return next;
     });
-  const item = (block: InspectBlock) =>
-    block.kind === 'model_change' ? (
+  const item = (block: InspectBlock) => {
+    const name = block.kind === 'tool_call' ? block.tool?.name : undefined;
+    const match = name && definitionForCall(definitions?.rows ?? [], name);
+    return block.kind === 'model_change' ? (
       <InspectModelChange key={block.id} block={block} />
     ) : (
       <InspectItem
@@ -399,70 +447,120 @@ function InspectContent({
         state={bodies.get(block)}
         retry={() => bodies.retry(block)}
         onChild={onChild}
+        onViewDefinition={
+          name && match
+            ? (opener) => {
+                if (!data) return;
+                jumpOpener.current = opener;
+                toolsButton.current?.focus({ preventScroll: true });
+                setTarget({ name, serial: ++jumpSerial.current });
+                showTools();
+              }
+            : undefined
+        }
       />
     );
-  const filtered = filterInspectBlocks(data?.blocks ?? [], hidden);
+  };
+  const filtered = filterInspectBlocks(retained?.blocks ?? [], hidden);
   const window = inspectWindow(filtered, limit);
-  const turnStarts = inspectTurnStarts(data?.blocks ?? []);
+  const turnStarts = inspectTurnStarts(retained?.blocks ?? []);
   const tailStarts = inspectTailStarts(window.blocks);
-  const runtime = data?.header.runtime;
-  const liveBlocks = data ? runtimeBlocks(data) : [];
+  const liveBlocks = retained ? runtimePrompt(retained) : [];
   return (
     <>
-      {data && <InspectModelPanel data={data} />}
+      {data && view === 'history' && <InspectModelPanel data={data} />}
       <div class="inspect-toolbar" role="group" aria-label="Inspect controls">
-        <button type="button" onClick={() => setRefresh((value) => value + 1)}>
+        <button
+          ref={conversationButton}
+          type="button"
+          aria-pressed={view === 'history'}
+          aria-controls={historyId}
+          onClick={showConversation}
+        >
+          Conversation
+        </button>
+        <button
+          ref={toolsButton}
+          type="button"
+          aria-pressed={view === 'tools'}
+          aria-controls={toolsId}
+          onClick={showTools}
+        >
+          Tool definitions · {(data && definitions?.rows.length) ?? '—'}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            saveHistoryScroll();
+            setRefresh((value) => value + 1);
+          }}
+        >
           Refresh
         </button>
-        {INSPECT_CATEGORIES.map((category) => (
-          <button
-            key={category.id}
-            type="button"
-            aria-pressed={!hidden.has(category.id)}
-            onClick={() =>
-              setHidden((current) => {
-                const next = new Set(current);
-                if (next.has(category.id)) next.delete(category.id);
-                else next.add(category.id);
-                return next;
-              })
-            }
-          >
-            {category.label}
-          </button>
-        ))}
-        <span role="status">
-          {filtered.length} of {data?.blocks.length ?? 0} blocks
-        </span>
+        {view === 'history' && (
+          <>
+            {INSPECT_CATEGORIES.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                aria-pressed={!hidden.has(category.id)}
+                onClick={() =>
+                  setHidden((current) => {
+                    const next = new Set(current);
+                    if (next.has(category.id)) next.delete(category.id);
+                    else next.add(category.id);
+                    return next;
+                  })
+                }
+              >
+                {category.id === 'tools' ? 'Tool calls & results' : category.label}
+              </button>
+            ))}
+            {data && (
+              <span role="status">
+                {filtered.length} of {data.blocks.length} blocks
+              </span>
+            )}
+          </>
+        )}
       </div>
-      <div class="inspect-scroll" role="region" aria-label="Session inspection" tabIndex={0}>
+      {!currentRead ? (
+        <p role="status">Loading inspection…</p>
+      ) : 'error' in currentRead ? (
+        <p class="inspect-notice" role="alert">
+          {currentRead.error}
+        </p>
+      ) : null}
+      <div
+        ref={scroller}
+        id={historyId}
+        class="inspect-scroll"
+        role="region"
+        aria-label="Session inspection"
+        tabIndex={0}
+        hidden={view !== 'history' || !data}
+      >
         <p class="inspect-note">
           Session: {sessionId} · Read-only snapshot; use Refresh for updates.
         </p>
-        {error ? (
-          <p class="inspect-notice" role="alert">
-            {error}
-          </p>
-        ) : !data ? (
-          <p role="status">Loading inspection…</p>
-        ) : (
+        {snapshot && retained && (
           <>
             <section aria-label="Inspection provenance" class="inspect-header">
               <p>
-                {data.scope === 'persisted_history'
+                {retained.scope === 'persisted_history'
                   ? 'Persisted history'
                   : 'Runtime history (not persisted)'}
               </p>
               <p>
-                Compactions: {data.header.compaction_count ?? 0} · Boundary sequence:{' '}
-                {data.header.compaction_seq ?? 'none'} · Transcript revision:{' '}
-                {data.transcript_rev < 0 ? 'unavailable' : data.transcript_rev}
+                Compactions: {retained.header.compaction_count ?? 0} · Boundary sequence:{' '}
+                {retained.header.compaction_seq ?? 'none'} · Transcript revision:{' '}
+                {retained.transcript_rev < 0 ? 'unavailable' : retained.transcript_rev}
               </p>
             </section>
-            {data.header.cache_keepalive && (
+            {retained.header.cache_keepalive && (
               <InspectKeepalive
-                rows={data.header.cache_keepalive}
-                loadedAt={loadedAt}
+                rows={retained.header.cache_keepalive}
+                loadedAt={snapshot.loadedAt}
                 section={keepalive}
               />
             )}
@@ -484,10 +582,10 @@ function InspectContent({
                     </p>
                   )}
                   {liveBlocks.map(item)}
-                  {!runtime.tools?.length && (
+                  {definitions?.rows.length === 0 && (
                     <p class="inspect-note">No current tool definitions.</p>
                   )}
-                  {runtime.tool_discovery && (
+                  {!runtime.definitions && runtime.tool_discovery && (
                     <section aria-label="Tool discovery diagnostics">
                       <h4>Tool discovery diagnostics</h4>
                       <dl class="inspect-diagnostics">
@@ -525,8 +623,8 @@ function InspectContent({
                   Active model here:{' '}
                   <InspectModelLabel
                     info={activeInspectModel(
-                      data.header.initial_model ?? {},
-                      data.blocks,
+                      retained.header.initial_model ?? {},
+                      retained.blocks,
                       window.blocks[0]?.id,
                     )}
                   />
@@ -553,6 +651,16 @@ function InspectContent({
           </>
         )}
         <div ref={bottom} />
+      </div>
+      <div id={toolsId} class="inspect-tools-host" hidden={view !== 'tools' || !data}>
+        {retained && (
+          <InspectTools
+            data={retained}
+            active={view === 'tools' && !!data}
+            target={target}
+            onBack={showConversation}
+          />
+        )}
       </div>
     </>
   );

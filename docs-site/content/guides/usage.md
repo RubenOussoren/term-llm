@@ -219,6 +219,10 @@ The divider stays where older messages were replaced and shows the estimated siz
 
 Start a message with `/swarm <task>` in terminal chat or the built-in web composer. Send `/swarm` on its own for local help without a model request. A task needs a fresh turn: if chat is busy, the draft stays unsent instead of being queued as steering. The command applies only to that turn; it is not a persistent mode or the `term-llm swarm` CLI command.
 
+In the web UI, expand **Swarm instructions added** beside your message’s timestamp to see what the coordinator was asked to do for this turn. The label confirms that the request included the instructions, not that workers have started.
+
+Open **Activity → Swarm boards** to read worker posts while a swarm runs or after it finishes. A board appears only if posting is enabled, and workers may not post. The session owner can see the latest 200 posts per board, excluding automatic roster and exit messages. The runtime keeps active boards and the eight most recently finished boards in memory. They disappear when the runtime is evicted or the server restarts.
+
 Describe the task and any worker count, models, or stages in plain language:
 
 ```text

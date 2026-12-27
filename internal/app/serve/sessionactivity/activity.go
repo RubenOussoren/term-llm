@@ -12,6 +12,7 @@ import (
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session"
+	"github.com/term-llm/term-llm/internal/swarm"
 )
 
 const (
@@ -24,9 +25,10 @@ const (
 // SessionActivityResponse is a bounded conversation snapshot. Availability is
 // independent for each source: an optional jobs outage cannot hide agents.
 type SessionActivityResponse struct {
-	Active    *ActiveTime                `json:"active,omitempty"`
-	Cells     []core.CodeModeCellSummary `json:"cells,omitempty"`
-	SessionID string                     `json:"session_id"`
+	Active      *ActiveTime                `json:"active,omitempty"`
+	Cells       []core.CodeModeCellSummary `json:"cells,omitempty"`
+	SwarmBoards []swarm.SwarmBoardSummary  `json:"swarm_boards,omitempty"`
+	SessionID   string                     `json:"session_id"`
 	// Metrics are the scoped session's own durable counters; descendants report theirs per row.
 	Metrics            *WebSessionMetrics   `json:"metrics,omitempty"`
 	Agents             []ChildRunProjection `json:"agents"`
@@ -56,6 +58,7 @@ type Handler struct {
 	Active     func(*session.Session) *ActiveTime
 	Store      session.Store
 	Cells      func(string) []core.CodeModeCellSummary
+	Boards     func(string) *swarm.BoardHistory // Looks up existing history without creating a runtime.
 	Children   func(context.Context, string) ([]ChildRunProjection, bool, error)
 	Jobs       *servejobs.Manager
 	JobsServer string
@@ -87,11 +90,14 @@ func (s Handler) ServeSession(w http.ResponseWriter, r *http.Request, sessionID 
 		snapshot.Cells = s.Cells(sessionID)
 	}
 	scope := s.collectActivityAgents(ctx, sessionID, &snapshot)
-	// Linked devices can read delegated agents, but cannot read owner jobs. Check
-	// before provenance discovery and before constructing/contacting any backend.
+	// Linked devices can read delegated agents, but cannot read owner jobs or
+	// swarm boards. Check before consulting either source.
 	if _, device := linkeddevices.DeviceFromRequest(r); device {
 		snapshot.JobsAvailability = "restricted"
 	} else {
+		if history := s.boardHistory(sessionID); history != nil {
+			snapshot.SwarmBoards = history.Summaries(sessionID)
+		}
 		refs, partial := s.collectActivityJobReferences(ctx, scope)
 		snapshot.JobsPartial = partial || snapshot.AgentsPartial
 		s.collectActivityJobs(ctx, refs, &snapshot)

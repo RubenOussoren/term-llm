@@ -26,6 +26,14 @@ func (t *SpawnAgentTool) SwarmLimit(ctx context.Context) int {
 	return t.config.swarmLimit()
 }
 
+// SwarmBoards returns the read-only activity history shared by this tool's cell bindings.
+func (t *SpawnAgentTool) SwarmBoards() *swarm.BoardHistory {
+	if t == nil || t.manager == nil {
+		return nil
+	}
+	return &t.manager.swarmBoards
+}
+
 func (t *SpawnAgentTool) swarmAvailability() error {
 	if t == nil || t.manager == nil {
 		return errors.New("swarm requires a configured spawn_agent manager")
@@ -75,7 +83,11 @@ func (t *SpawnAgentTool) RunSwarm(ctx context.Context, raw json.RawMessage, stag
 			mu.Unlock()
 		}
 	}
-	receipt, err := swarm.ExecuteCodeMode(ctx, plan, opts.Concurrency, t.swarmWorker(opts, stageResult))
+	board := swarm.NewBoard()
+	parent := resolveAgentParent(ctx, t.snapshotLocalSpawnPolicy().runner)
+	finish := t.SwarmBoards().Start(parent, opts.Label, plan, board)
+	defer finish()
+	receipt, err := swarm.ExecuteCodeMode(ctx, plan, opts.Concurrency, board, t.swarmWorker(opts, stageResult))
 	if err != nil {
 		return core.ToolOutput{}, err
 	}

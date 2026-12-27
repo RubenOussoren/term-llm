@@ -2995,3 +2995,85 @@ test('web fork shows the stepper and opens durable path notes on a narrow screen
     release();
   }
 });
+
+test('Inspect browses a deferred MCP definition without loading it into history', async ({
+  page,
+}) => {
+  await open(page);
+  const id = 'runtime.definition.' + 'a'.repeat(64);
+  const row = {
+    id: 'issues',
+    name: 'github__search_issues',
+    original_name: 'search_issues',
+    server: 'github',
+    source: 'mcp',
+    state: 'deferred',
+    delivery: 'catalogue',
+    block_id: id,
+    description: 'Find open issues by label.',
+  };
+  const body = JSON.stringify({
+    name: row.name,
+    description: row.description,
+    schema: {
+      type: 'object',
+      properties: { label: { type: 'string', description: 'Label to match.' } },
+      required: ['label'],
+    },
+  });
+  const fetched: string[] = [];
+  await page.route('**/v1/sessions/*/inspect**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/bodies')) {
+      fetched.push(url.searchParams.get('ids') || '');
+      return route.fulfill({
+        json: {
+          transcript_rev: 1,
+          bodies: [{ id, format: 'json', text: body, total_bytes: body.length }],
+          missing: [],
+          deferred: [],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        schema_version: 1,
+        session_id: url.pathname.split('/').at(-2),
+        transcript_rev: 1,
+        scope: 'persisted_history',
+        blocks: [],
+        header: {
+          runtime: {
+            loaded: true,
+            definitions: {
+              basis: 'last_plan',
+              snapshot_id: 'current',
+              rows: [row],
+              servers: [{ name: 'github', status: 'Ready' }],
+            },
+          },
+        },
+      },
+    });
+  });
+  await page.keyboard.press(
+    (await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform)))
+      ? 'Meta+o'
+      : 'Control+o',
+  );
+  const dialog = page.getByRole('dialog', { name: 'Inspect' });
+  const definitions = dialog.getByRole('button', { name: /Tool definitions/i });
+  await expect(definitions).toBeVisible();
+  expect(fetched).toEqual([]);
+  await definitions.click();
+  await dialog
+    .getByRole('button', { name: /search_issues/ })
+    .first()
+    .click();
+  await expect(dialog.getByText('Label to match.', { exact: true })).toBeVisible();
+  expect(fetched).toEqual([id]);
+  await expect(dialog.getByText('Find open issues by label.', { exact: true })).toBeVisible();
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog.getByRole('button', { name: /^Conversation/ }).click();
+  await expect(dialog.getByText('Label to match.', { exact: true })).not.toBeVisible();
+});

@@ -762,6 +762,7 @@ const (
 )
 
 type sessionMessageEntry struct {
+	SwarmInstructions       bool                      `json:"swarm_instructions,omitempty"`
 	VoiceInput              *core.VoiceInput          `json:"voice_input,omitempty"`
 	Author                  *session.Author           `json:"author,omitempty"`
 	ID                      int64                     `json:"id"`
@@ -1444,6 +1445,7 @@ func (index *sessionMessageProjectionIndex) recordSessionMessagePart(responseID 
 func (s *serveServer) sessionMessageEntries(msgs []session.Message) []sessionMessageEntry {
 	authors := s.authors.MessageAuthors(s.store, msgs)
 	index := buildSessionMessageProjectionIndex(msgs)
+	swarm := wire.SwarmInstructionReceipts(s.store, index.parentSessionID)
 	cfg := s.cfgRef.ResolveReasoning("serve")
 	index.reasoningConfig = &cfg
 	result := make([]sessionMessageEntry, 0, len(msgs))
@@ -1454,6 +1456,7 @@ func (s *serveServer) sessionMessageEntries(msgs []session.Message) []sessionMes
 		}
 		if msgs[i].Role == core.RoleUser {
 			entry.Author = authors[msgs[i].AuthorID]
+			entry.SwarmInstructions = swarm[entry.ClientMessageID]
 		}
 		result = append(result, entry)
 	}

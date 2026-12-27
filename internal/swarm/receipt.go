@@ -26,9 +26,8 @@ type codeReceipt struct {
 }
 
 // ExecuteCodeMode runs a validated swarm and returns its receipt. Only the
-// number of worker posts leaves the board, not their contents or read cursors.
-func ExecuteCodeMode(ctx context.Context, plan Plan, concurrency int, worker Worker) (json.RawMessage, error) {
-	board := NewBoard()
+// number of worker posts goes into the receipt, not their contents or read cursors.
+func ExecuteCodeMode(ctx context.Context, plan Plan, concurrency int, board *Board, worker Worker) (json.RawMessage, error) {
 	results := make([]Result, 0, len(plan.Members))
 	err := execute(ctx, plan, concurrency, board, worker, func(result Result) error {
 		results = append(results, result)
@@ -42,12 +41,9 @@ func ExecuteCodeMode(ctx context.Context, plan Plan, concurrency int, worker Wor
 		return nil, err
 	}
 	var posts *int
-	for _, tool := range plan.Tools {
-		if tool.Name == "board_post" {
-			count := board.memberPostCount()
-			posts = &count
-			break
-		}
+	if plan.postingEnabled() {
+		count := board.memberPostCount()
+		posts = &count
 	}
 	return encodeCodeReceipt(core.NewSyntheticToolCallID(), plan, results, posts)
 }

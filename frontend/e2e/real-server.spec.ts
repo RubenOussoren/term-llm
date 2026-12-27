@@ -581,6 +581,35 @@ test('a suspended tab resumes through authoritative reconciliation', async ({
   await secondaryContext.close();
 });
 
+test('Inspect lists and refreshes tool definitions during a running turn', async ({
+  page,
+  responseGate,
+}) => {
+  await page.goto('./?new=1');
+  await page.getByRole('textbox', { name: 'Message' }).fill(responseGate.prompt);
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await responseGate.waitStarted();
+
+  await page.keyboard.press(
+    (await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform)))
+      ? 'Meta+o'
+      : 'Control+o',
+  );
+  const dialog = page.getByRole('dialog', { name: 'Inspect' });
+  const definitions = dialog.getByRole('button', { name: /Tool definitions · [1-9]/ });
+  await definitions.click();
+  const refreshed = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith('/inspect'),
+  );
+  await dialog.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await (await refreshed).finished();
+  await expect(definitions).toBeVisible();
+  await dialog.locator('.inspect-tools-row').first().click();
+  await dialog.getByRole('button', { name: 'Definition JSON', exact: true }).click();
+  await expect(dialog.locator('.inspect-tool-detail-json')).toContainText('"schema"');
+  await responseGate.release();
+});
+
 test('a newly sent plain HTTPS response keeps its owned stream', async ({
   page,
   responseGate,

@@ -70,6 +70,7 @@ type sessionState struct {
 	fallbackCount   int
 	fallbackReason  string
 	lastDiagnostics core.ToolDiscoveryDiagnostics
+	inspection      planInspection
 	recent          []core.ToolActivationDiagnostic
 	evictionCount   int
 	recentEvictions []core.ToolEvictionDiagnostic
@@ -399,6 +400,9 @@ func (p *Planner) PrepareTurn(_ context.Context, provider core.Provider, req *co
 	p.mu.Lock()
 	if p.runs[runID] == key {
 		p.searchAllowed[runID] = searchVisible
+		if state := p.sessions[key]; state != nil && !searchVisible {
+			state.inspection.search = false
+		}
 	}
 	p.mu.Unlock()
 	return resetReason, nil
@@ -702,6 +706,7 @@ func (p *Planner) selectSurface(provider core.Provider, req *core.Request, key, 
 		}
 	}
 	state.catalogueHash = snapshot.Hash
+	state.inspection = capturePlan(snapshot, authorized, state, selection, req)
 	reason := p.selectionReason(resolved, delegatedDeferral, len(authorized))
 	state.lastDiagnostics = core.ToolDiscoveryDiagnostics{
 		ConfiguredMode:     string(p.mode),
@@ -1085,20 +1090,6 @@ func (p *Planner) ActiveToolSpecs(sessionID string) []core.ToolSpec {
 	}
 	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
 	return specs
-}
-
-func (p *Planner) Diagnostics(sessionID string) core.ToolDiscoveryDiagnostics {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	state := p.sessions[p.stateKey(sessionID, "")]
-	if state == nil {
-		return core.ToolDiscoveryDiagnostics{ConfiguredMode: string(p.mode), ConfiguredStrategy: string(p.strategy), DynamicLimit: p.maxActiveTools}
-	}
-	diagnostics := state.lastDiagnostics
-	diagnostics.Recent = append([]core.ToolActivationDiagnostic(nil), diagnostics.Recent...)
-	diagnostics.RecentEvictions = append([]core.ToolEvictionDiagnostic(nil), diagnostics.RecentEvictions...)
-	diagnostics.Servers = append([]core.ToolDiscoveryServerDiagnostic(nil), diagnostics.Servers...)
-	return diagnostics
 }
 
 func (p *Planner) alwaysLoadSet(snapshot *mcp.CatalogueSnapshot) map[string]bool {
