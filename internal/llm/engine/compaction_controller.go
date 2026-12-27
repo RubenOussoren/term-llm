@@ -269,7 +269,7 @@ func (c *runCompactionController) beforeTurn() error {
 	softReached := !c.softInjected && !core.HasEphemeralAudio(c.req.Messages) && !pendingStallGuardNudge(c.req.Messages) && len(c.req.Tools) > 0 && c.softReached(c.req.Messages)
 	// Providers that execute tools inside their stream must use the isolated
 	// helper, even at the soft threshold, rather than a tool-enabled brief.
-	if c.hardReached(c.req.Messages) || (softReached && (c.req.Persistent != nil || c.engine.provider.Capabilities().InlineToolLoop)) {
+	if c.hardReached(c.req.Messages) || (softReached && (c.req.Persistent != nil || c.req.SwarmModel != "" || c.engine.provider.Capabilities().InlineToolLoop)) {
 		c.lifecycle.begin()
 		if err := c.send.Send(core.Event{Type: core.EventPhase, Text: PhaseCompactingSummarizeHistory}); err != nil {
 			c.lifecycle.end(err)

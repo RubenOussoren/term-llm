@@ -33,7 +33,7 @@ func TestPersistentRunnerRequestIsNotSticky(t *testing.T) {
 	runner := &capturingChatRunner{requests: make(chan runpkg.Request, 1)}
 	m.SetRunner(runner)
 	for _, optIn := range []*core.PersistentTurn{core.NewPersistentTurn(), nil} {
-		cmd := m.startStreamTurn("hello", nil, optIn)
+		cmd := m.startStreamTurn("hello", nil, userTurnIntent{persistent: optIn})
 		done := make(chan struct{})
 		go func() { defer close(done); cmd() }()
 		select {

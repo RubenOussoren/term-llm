@@ -24,7 +24,7 @@ func (c *runCompactionController) compactCached(messages []core.Message) (*Compa
 func (c *runCompactionController) compactInlineOr(messages []core.Message, fallback func() (*CompactionResult, error)) (*CompactionResult, error) {
 	// CLI providers can wait for local tool execution inside Stream. The
 	// isolated summary does not expose the main turn's tools or resume state.
-	if c.req.Persistent != nil || c.engine.provider.Capabilities().InlineToolLoop {
+	if c.req.Persistent != nil || c.req.SwarmModel != "" || c.engine.provider.Capabilities().InlineToolLoop {
 		return fallback()
 	}
 	result, inlineUsage, err := c.compactInline(messages)

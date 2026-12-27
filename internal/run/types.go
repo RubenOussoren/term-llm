@@ -62,6 +62,7 @@ func (c ContextEstimate) Restore(e *engine.Engine) {
 // implementations owned by each platform.
 type Request struct {
 	Persistent   *core.PersistentTurn `json:"-"` // Only an explicit root submission enables this run.
+	SwarmModel   string               `json:"-"` // Qualified worker default for an explicit /swarm turn only.
 	Continuation *core.Continuation   // Resume the same execution, without injecting user input.
 	Platform     string
 

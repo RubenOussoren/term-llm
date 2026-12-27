@@ -23,7 +23,7 @@ var wasm []byte
 var prelude string
 
 //go:embed swarm_help.js
-var swarmHelp string
+var swarmHelpFactory string
 
 var compilationCache = wazero.NewCompilationCache()
 
@@ -555,7 +555,8 @@ func (m *machine) setup(in Input, names []string, swarmLimit int) error {
 	// Construct and capture closure handles before executing any guest source.
 	help := "null"
 	if swarmLimit > 0 {
-		help = fmt.Sprintf("(%s\n)(%d)", swarmHelp, swarmLimit)
+		overviewJSON, _ := json.Marshal(SwarmHelp(swarmLimit))
+		help = fmt.Sprintf("(%s\n)(%s)", swarmHelpFactory, overviewJSON)
 	}
 	apiValue, err := m.eval("("+prelude+")(__bridge,"+string(namesJSON)+","+string(stateJSON)+","+fmt.Sprint(m.policy.rejectImageState)+","+help+")", "prelude.js")
 	if err != nil {

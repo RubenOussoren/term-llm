@@ -3,9 +3,11 @@ package wire
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/tools"
 )
 
 // MaxResponseClientMessageIDLength bounds first-party request/message identifiers.
@@ -142,4 +144,11 @@ func ResponseClientMessageIDs(messages []core.Message) []string {
 		}
 	}
 	return ids
+}
+
+// ValidResponseUIContext bounds viewport and extension diagnostics from UI requests.
+func ValidResponseUIContext(c *tools.UIBrowserContext, firstParty bool) bool {
+	return c == nil || (firstParty && len(c.AssetVersion) <= 64 && len(c.Generation) <= 64 && len(c.Loaded) <= 64 &&
+		c.Width >= 0 && c.Width <= 20000 && c.Height >= 0 && c.Height <= 20000 &&
+		!slices.ContainsFunc(c.Loaded, func(id string) bool { return len(id) > 64 }))
 }

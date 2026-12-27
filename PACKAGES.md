@@ -197,6 +197,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/llm/core/stream` — provides import-cycle-free event stream, SSE decoding, and typed stream error helpers shared by provider implementations.
 - `internal/llm/debug` — provides the scripted debug provider, structured logs and diagnostics sinks.
 - `internal/llm/engine` — runs the LLM turn loop: steering, compaction, tool execution and turn limits.
+- `internal/llm/engine/swarmcommand` — owns the one-off launch instruction and its placement in the private /swarm conversation.
 - `internal/llm/excerpt` — shortens conversation history to a size budget without a model.
 - `internal/llm/factory` — concrete inference constructors.
 - `internal/llm/filemime` — canonicalizes upload media types and defines accepted file MIME types.

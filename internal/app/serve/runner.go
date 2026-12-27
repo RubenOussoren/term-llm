@@ -88,6 +88,9 @@ func (env *cmdRunEnvironment) Close() {
 }
 
 func (r *cmdRunner) Run(ctx context.Context, req runpkg.Request, sink runpkg.EventSink) (runpkg.Result, error) {
+	if req.SwarmModel != "" && (req.Platform != runpkg.PlatformChat || req.IsSubagent || req.Progressive != nil || req.Continuation != nil || req.Persistent != nil) {
+		return runpkg.Result{}, fmt.Errorf("/swarm requires a new root chat turn")
+	}
 	if req.Persistent != nil && (req.IsSubagent || req.Progressive != nil || req.Continuation != nil || (req.Platform != runpkg.PlatformConsole && req.Platform != runpkg.PlatformChat)) {
 		return runpkg.Result{}, fmt.Errorf("persistent reasoning requires a new root ask or chat turn")
 	}
@@ -534,6 +537,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 
 	mcpDiscovery := (borrowedEngine && strings.TrimSpace(settings.MCP) != "") || runtime.mcpManager != nil
 	llmReq := core.Request{
+		SwarmModel:               req.SwarmModel,
 		Model:                    modelName,
 		SessionID:                req.SessionID,
 		CacheRoutingID:           runnerCacheRoutingID(sess, req.CacheRoutingID),

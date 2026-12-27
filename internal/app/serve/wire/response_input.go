@@ -177,6 +177,33 @@ func ParseRequestedTools(raw []json.RawMessage) (bool, bool, map[string]bool, []
 	return search, ptc, toolNames, passthrough
 }
 
+// ResponsesFinalOutput renders the assistant message and any client-side calls.
+func ResponsesFinalOutput(text string, toolCalls []core.ToolCall) []map[string]any {
+	output := []map[string]any{}
+	if text != "" {
+		output = append(output, map[string]any{
+			"id":   "msg_" + RandomSuffix(),
+			"type": "message",
+			"role": "assistant",
+			"content": []map[string]any{{
+				"type": "output_text",
+				"text": text,
+			}},
+		})
+	}
+	for _, call := range toolCalls {
+		output = append(output, map[string]any{
+			"id":        "fc_" + call.ID,
+			"type":      "function_call",
+			"call_id":   call.ID,
+			"name":      call.Name,
+			"arguments": string(call.Arguments),
+		})
+	}
+
+	return output
+}
+
 func ResponsesUsagePayload(usage core.Usage) map[string]any {
 	inputTokens := usage.ProviderRawInputTokens
 	if inputTokens <= 0 {

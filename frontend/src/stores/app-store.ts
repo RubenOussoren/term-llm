@@ -72,6 +72,7 @@ import { SessionStore, type SidebarView } from './session-store';
 import { SkillStore } from './skill-store';
 import { StatusReconciler } from './status-reconciler';
 import { RunEngine } from './run-engine';
+import { SWARM_NEW_TURN_REQUIRED } from '../domain/swarm';
 import { SelectionStore } from './selection-store';
 import { CommitStore } from './commit-store';
 import { ShellStore } from './shell-store';
@@ -1909,6 +1910,18 @@ export class AppStore {
   }
 
   async send(options: SendOptions = {}): Promise<void> {
+    if (
+      options.swarm &&
+      (this.branchStore.busy.peek() ||
+        this.branchStore.pending(this.activeSessionId.peek()) ||
+        this.liveStore.active.peek() ||
+        this.runActive.peek() ||
+        this.sendBlocked.peek() ||
+        options.recoveredSteeringId)
+    ) {
+      this.toast(SWARM_NEW_TURN_REQUIRED, 'error');
+      return;
+    }
     if (this.warnIfPathNotesPending()) return;
     if (this.sendBlocked.peek() && !this.runEngine.sendBlocked.peek()) return;
     // Always cancel any pending jump fetch and exit an active jump window on send.

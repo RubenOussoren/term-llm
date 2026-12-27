@@ -162,3 +162,25 @@ func (m *Model) refuseUnsavedUserTurn(err error, cmds []tea.Cmd) (tea.Model, tea
 	_, footer := m.showFooterError(fmt.Sprintf("Message not sent: could not save it to the session: %v", err))
 	return m, tea.Batch(append(cmds, footer)...)
 }
+
+type userTurnIntent struct {
+	persistent *core.PersistentTurn
+	swarmModel string
+}
+
+func (m *Model) sendMessage(content string) (tea.Model, tea.Cmd) {
+	return m.sendUserTurn(content, userTurnIntent{})
+}
+
+func (m *Model) sendSwarmTurn(content string) (tea.Model, tea.Cmd) {
+	provider, model := m.currentProviderAndModel()
+	// The normal model lookup can fall back to a display name, which is not a worker selector.
+	if strings.TrimSpace(m.providerKey) == "" && (m.sess == nil || strings.TrimSpace(m.sess.ProviderKey) == "") {
+		provider = ""
+	}
+	selector, err := core.SwarmSelector(provider, model)
+	if err != nil {
+		return m.showFooterWarning(err.Error())
+	}
+	return m.sendUserTurn(content, userTurnIntent{swarmModel: selector})
+}

@@ -124,6 +124,8 @@ export interface SendOptions {
   recoveredSteeringId?: string;
   /** One explicit root message only; never stored in runtime preferences. */
   persistent?: boolean;
+  /** Opt in to coordinator instructions for this explicit new user turn only. */
+  swarm?: boolean;
   inputText?: string;
   displayContent?: string;
   preserveComposer?: boolean;

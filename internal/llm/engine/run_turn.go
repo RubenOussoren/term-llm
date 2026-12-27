@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/term-llm/term-llm/internal/llm/core"
-	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
 	"io"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/cachewarm"
+	"github.com/term-llm/term-llm/internal/llm/core"
+	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
 	internalreasoning "github.com/term-llm/term-llm/internal/reasoning"
 	"github.com/term-llm/term-llm/internal/restart"
 )
@@ -263,6 +264,7 @@ func (h *providerTurnToolEvents) handleAsync(event core.Event) error {
 // engineRunTurnContext borrows run-loop state for exactly one provider turn;
 // runProviderTurn writes every mutable value back before it returns.
 type engineRunTurnContext struct {
+	swarm                          *swarmcommand.Turn
 	ctx                            context.Context
 	req                            *core.Request
 	send                           corestream.Sender
@@ -353,7 +355,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 			},
 		})
 	}
-	stream, err := e.openProviderTurnStream(warm.Capture(ctx), &run.req, send, task, checkpointErr, baseMessageCount, maxTurns, planner, runID, &run.modelSwitchOrdinal, originalToolChoice, &run.forcedChoice, &originalTools, compaction, requestNativeFallback, attempt, &run.providerInFlight)
+	stream, err := e.openProviderTurnStream(warm.Capture(ctx), &run.req, send, task, checkpointErr, baseMessageCount, maxTurns, planner, runID, &run.modelSwitchOrdinal, originalToolChoice, &run.forcedChoice, &originalTools, compaction, requestNativeFallback, attempt, &run.providerInFlight, state.swarm)
 	if err != nil {
 		return err
 	}

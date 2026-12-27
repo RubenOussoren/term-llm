@@ -5,6 +5,7 @@ import type { ComponentType, RefObject } from 'preact';
 import { rushActive } from '../domain/steering';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useStore } from '../app/context';
+import { SWARM_NEW_TURN_REQUIRED, SWARM_HELP } from '../domain/swarm';
 import {
   activeInlineSlashAtCursor,
   activeMentionAtCursor,
@@ -766,22 +767,31 @@ function ConversationComposer() {
     setHighlight(null);
     setDismissed('');
   };
-  const liveSkill = (value: string) => {
-    const match = value.match(/^\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:\s+([\s\S]*))?$/);
-    if (!match) return null;
-    const skill = store.skills.value.find(
-      (entry) => String(entry.name || '') === match[1] && !entry.collides_with_builtin,
-    );
-    return skill ? { skill, name: match[1], args: match[2] || '' } : null;
-  };
+
   const pathNotesPending = store.branchStore.pending(store.activeSessionId.value);
+  const swarm = /^\s*\/swarm(?:\s|$)/i.test(prompt);
   const sendOrCommand = () => {
+    const value = store.prompt.peek().trim();
+    // Only slash commands need parsing; leave the original task untouched.
+    const [token, args = ''] = value.startsWith('/') ? value.split(/\s+(.*)/s, 2) : [''];
+    const name = token.toLowerCase();
+    const command = args ? '' : name;
+    if (name === '/swarm') {
+      if (!args) {
+        store.prompt.value = '';
+        store.toast(SWARM_HELP);
+      } else if (voiceBusy || transitioning || liveTextPending) {
+        store.toast(SWARM_NEW_TURN_REQUIRED, 'error');
+      } else {
+        requestTranscriptScrollToTail();
+        void store.send({ fromComposer: true, swarm: true });
+      }
+      return;
+    }
     if (store.warnIfPathNotesPending()) return;
-    const value = store.prompt.value.trim();
     if (voiceBusy || (store.workspaceShown.peek() && !store.startupDone.peek())) return;
-    const thinkingCommand = value.match(/^\/(thinking|reasoning)(?:\s+([\s\S]*))?$/i);
-    if (thinkingCommand) {
-      const result = store.thinking.command(thinkingCommand[2]);
+    if (name === '/thinking' || name === '/reasoning') {
+      const result = store.thinking.command(args);
       // As in the TUI, a rejected command stays in the composer to be corrected.
       if (result.kind === 'success') store.prompt.value = '';
       store.toast(result.message, result.kind);
@@ -790,44 +800,33 @@ function ConversationComposer() {
     // Compaction can accept queued guidance, not commands that mutate the session.
     if (store.runEngine.compacting.peek() && (!store.canSteer.peek() || value.startsWith('/')))
       return;
-    const command = value.toLowerCase();
     if (!commandAllowed(command)) {
       store.toast(`${command} is unavailable on this linked device.`, 'error');
       return;
     }
-    if (command === '/agents') {
+    if (command === '/agents' || command === '/stats' || command === '/inspect') {
       store.prompt.value = '';
-      store.modal.value = 'agents';
+      store.modal.value = command.slice(1) as 'agents' | 'inspect' | 'stats';
       return;
     }
-    if (command === '/stats' || command === '/inspect') {
-      store.prompt.value = '';
-      store.modal.value = command === '/inspect' ? 'inspect' : 'stats';
-      return;
-    }
-    if (/^\/commit(?:\s|$)/i.test(value)) {
-      const intent = value.replace(/^\/commit\b/i, '').trim();
-      void store.commitStore.open(intent).then((started) => {
+    if (name === '/commit') {
+      void store.commitStore.open(args).then((started) => {
         if (started && store.prompt.peek().trim() === value) store.prompt.value = '';
       });
       return;
     }
-    if (/^\/side(?:\s|$)/i.test(value)) {
-      const question = value.replace(/^\/side\b/i, '').trim();
-      if (store.openSideQuestion(question)) store.prompt.value = '';
+    if (name === '/side') {
+      if (store.openSideQuestion(args)) store.prompt.value = '';
       return;
     }
-    if (/^\/(?:fork|thread)(?:\s|$)/i.test(value)) {
-      const match = value.match(/^\/(fork|thread)(?:\s+([\s\S]*))?$/i)!;
-      void store.branchCommand(match[1].toLowerCase() as 'fork' | 'thread', match[2] || '');
+    if (name === '/fork' || name === '/thread') {
+      void store.branchCommand(name.slice(1) as 'fork' | 'thread', args);
       return;
     }
     if (command === '/new') return store.newChat();
-    const sessionCommand = value.match(/^\/(archive|pin|rename)(?:\s+([\s\S]*))?$/i);
-    if (sessionCommand) {
-      const command = `/${sessionCommand[1].toLowerCase()}`;
-      if (sessionCommand[2]?.trim()) {
-        store.toast(`${command} does not accept arguments.`, 'error');
+    if (name === '/archive' || name === '/pin' || name === '/rename') {
+      if (args) {
+        store.toast(`${name} does not accept arguments.`, 'error');
         return;
       }
       store.prompt.value = '';
@@ -852,9 +851,8 @@ function ConversationComposer() {
       store.openShell();
       return;
     }
-    const cacheCommand = value.match(/^\/cache(?:\s+([\s\S]*))?$/i);
-    if (cacheCommand) {
-      const mode = (cacheCommand[1] || '').trim().toLowerCase();
+    if (name === '/cache') {
+      const mode = args.toLowerCase();
       if (!commandAllowed('/cache')) {
         store.toast('/cache is unavailable on this linked device.', 'error');
       } else if (mode && !/^(?:auto|5m|1h|stats)$/.test(mode)) {
@@ -884,14 +882,13 @@ function ConversationComposer() {
       }
       return;
     }
-    const persistent = value.match(/^\/persistent(?:\s+([\s\S]*))?$/i);
-    if (persistent) {
-      if (runActive || liveActive || canSteer || !persistent[1]) {
+    if (name === '/persistent') {
+      if (runActive || liveActive || canSteer || !args) {
         store.toast('Use /persistent <prompt> on a new Astra 6.3 turn.', 'error');
         return;
       }
       requestTranscriptScrollToTail();
-      void store.send({ persistent: true, inputText: persistent[1] });
+      void store.send({ persistent: true, inputText: args });
       return;
     }
     if (command === '/goal') {
@@ -932,14 +929,18 @@ function ConversationComposer() {
       void store.selectionStore.compactSession();
       return;
     }
-    const skill = liveSkill(value);
+    const skill =
+      /^\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(token) &&
+      store.skills.value.find(
+        (entry) => entry.name === token.slice(1) && !entry.collides_with_builtin,
+      );
     if (skill) {
-      if (runActive && skill.skill.execution !== 'isolated') {
+      if (runActive && skill.execution !== 'isolated') {
         store.toast('This main-conversation skill cannot run while a response is active.', 'error');
         return;
       }
       store.prompt.value = '';
-      void store.invokeSkill(skill.name, skill.args);
+      void store.invokeSkill(token.slice(1), args);
       return;
     }
     if (pendingLiveOwners.peek().has(composerOwner)) return;
@@ -1031,6 +1032,7 @@ function ConversationComposer() {
     store.liveStore.phase.value === 'failed' ? 'Retry live voice' : 'Start live voice';
   const liveLaunchProvisional = !sessionId || sessionId.startsWith('draft_');
   const liveTextMode =
+    !swarm &&
     liveActive &&
     !canSteer &&
     Boolean(store.prompt.value.trim()) &&
@@ -1057,7 +1059,7 @@ function ConversationComposer() {
   const attachmentBlocked = store.attachments.value.some(
     (attachment) => attachment.status === 'preparing' || attachment.status === 'error',
   );
-  const steering = !liveTextMode && canSteer && hasDraft;
+  const steering = !swarm && !liveTextMode && canSteer && hasDraft;
   const loading = !liveButton && !liveTextMode && runActive && !hasDraft;
   // With nothing to send, a stoppable run turns the send slot into a plain Stop
   // square. The transcript status dot is what shows that work is running.
@@ -1067,7 +1069,7 @@ function ConversationComposer() {
     else sendOrCommand();
   };
   const compacting = store.runEngine.compacting.value;
-  const sendLabel = stopInSend
+  const ordinarySendLabel = stopInSend
     ? 'Stop'
     : pathNotesPending
       ? 'Waiting for path notes…'
@@ -1078,9 +1080,7 @@ function ConversationComposer() {
           : liveButton
             ? liveActive
               ? 'Stop live voice'
-              : store.liveStore.phase.value === 'failed'
-                ? 'Retry live voice'
-                : 'Start live voice'
+              : liveLaunchLabel
             : liveTextMode
               ? 'Send text to live voice'
               : bindingBlocked
@@ -1096,6 +1096,7 @@ function ConversationComposer() {
                       : steering
                         ? 'Steer'
                         : 'Send message';
+  const sendLabel = swarm ? 'Send message' : ordinarySendLabel;
   const inspectDraggedFiles = (files: FileList | null): string => {
     let count = store.attachments.peek().length;
     for (const candidate of Array.from(files || [])) {
@@ -1566,21 +1567,23 @@ function ConversationComposer() {
               aria-label={sendLabel}
               aria-pressed={liveButton ? liveActive : undefined}
               disabled={
-                !stopInSend &&
-                (pathNotesPending ||
-                  (voiceBusy && thinkingCommandReady) ||
-                  connecting ||
-                  (!thinkingCommandReady &&
-                    ((compacting && !canSteer && !(liveButton && liveActive)) ||
-                      (liveButton
-                        ? !liveActive && (voiceBusy || bindingBlocked)
-                        : liveTextMode
-                          ? liveTextPending
-                          : (sendBlocked && !loading) ||
-                            voiceBusy ||
-                            bindingBlocked ||
-                            attachmentBlocked ||
-                            (!hasDraft && !loading)))))
+                swarm
+                  ? connecting || bindingBlocked || attachmentBlocked
+                  : !stopInSend &&
+                    (pathNotesPending ||
+                      (voiceBusy && thinkingCommandReady) ||
+                      connecting ||
+                      (!thinkingCommandReady &&
+                        ((compacting && !canSteer && !(liveButton && liveActive)) ||
+                          (liveButton
+                            ? !liveActive && (voiceBusy || bindingBlocked)
+                            : liveTextMode
+                              ? liveTextPending
+                              : (sendBlocked && !loading) ||
+                                voiceBusy ||
+                                bindingBlocked ||
+                                attachmentBlocked ||
+                                (!hasDraft && !loading)))))
               }
               onClick={liveButton ? toggleLiveCall : clickSend}
             >

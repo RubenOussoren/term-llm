@@ -109,6 +109,9 @@ func (m *Model) handleStreamingSend() (tea.Model, tea.Cmd) {
 		m.setTextareaValue(strings.TrimSuffix(raw, "\\") + "\n")
 		return m, nil
 	}
+	if isSwarmInvocation(raw) {
+		return m.cmdSwarm(raw)
+	}
 	if isChatStopCommand(raw) {
 		return m.executeChatStop(raw)
 	}
@@ -278,6 +281,9 @@ func (m *Model) handleIdleSend() (tea.Model, tea.Cmd) {
 		return m.executeChatStop(content)
 	}
 	if m.chatTransitionBusy() {
+		if !m.directShellComposerActive() && isSwarmInvocation(content) {
+			return m.cmdSwarm(rawInput)
+		}
 		return m.showFooterWarning("Wait for the interruption to settle before sending.")
 	}
 
@@ -299,6 +305,9 @@ func (m *Model) handleIdleSend() (tea.Model, tea.Cmd) {
 	// command prefix, treat the text as a normal chat message so pasted absolute
 	// paths like /tmp/foo do not trap the composer behind command handling.
 	if strings.HasPrefix(content, "/") && m.isSlashCommandLike(content) {
+		if isSwarmInvocation(content) {
+			return m.cmdSwarm(rawInput)
+		}
 		return m.handleSlashCommand(content)
 	}
 	hasInput := content != "" || len(m.images) > 0 || len(m.files) > 0

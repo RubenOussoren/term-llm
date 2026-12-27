@@ -9,6 +9,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
 
+	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
 	internalreasoning "github.com/term-llm/term-llm/internal/reasoning"
 	"github.com/term-llm/term-llm/internal/restart"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
@@ -198,6 +199,7 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 		activeSyncTools.abort(cause)
 	}()
 
+	var swarm swarmcommand.Turn
 	// Only consecutive replay-only completions share the follow-up allowance.
 	// A transport retry repeats the same turn; advancing for real work resets it.
 	var replayFollowup bool
@@ -212,8 +214,8 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 			planner: planner, runID: runID, modelSwitchOrdinal: &modelSwitchOrdinal,
 			originalToolChoice: originalToolChoice, originalTools: &originalTools, forcedChoice: &forcedChoice,
 			turnCallback: turnCallback, responseCallback: responseCallback, snapshotCallback: snapshotCallback,
-			usageCheckpoint: usageCheckpoint,
-			compaction:      compaction, recoveredToolWork: &recoveredToolWork, recoveredToolCalls: &recoveredToolCalls,
+			usageCheckpoint: usageCheckpoint, swarm: &swarm,
+			compaction: compaction, recoveredToolWork: &recoveredToolWork, recoveredToolCalls: &recoveredToolCalls,
 			recoveredAtMessageCount: &recoveredAtMessageCount, recoveryPriorErr: &recoveryPriorErr,
 			uncommittedStreamRetries: &uncommittedStreamRetries, uncommittedPriorErr: &uncommittedPriorErr,
 			activeSyncTools: &activeSyncTools, nextTurn: &nextTurn, providerInFlight: &providerInFlight,
@@ -225,6 +227,7 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 			continue
 		}
 		if errors.Is(turnErr, errEngineTurnAdvance) {
+			req.SwarmModel = "" // Only uncommitted retries can still launch.
 			replayFollowup = errors.Is(turnErr, errEngineReplayFollowup)
 			continue
 		}

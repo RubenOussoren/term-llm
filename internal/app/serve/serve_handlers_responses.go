@@ -175,30 +175,18 @@ type resolvedResponsesSession struct {
 func (s *serveServer) validateResponsesAdmissionRequest(w http.ResponseWriter, r *http.Request, ctx context.Context, req *responsesCreateRequest, inputMessages []core.Message, replaceHistory *bool) (bool, bool, bool) {
 	clientMessageID := strings.TrimSpace(req.ClientMessageID)
 	firstParty := isFirstPartyUIResponseRequest(r)
-	if _, supported := session.AsUnsentSteeringStore(s.store); req.RecoverUnsent && (!supported || !firstParty || !req.Stream || req.Branch || strings.TrimSpace(req.PreviousResponseID) == "" || len(inputMessages) != 1 || inputMessages[0].Role != core.RoleUser) {
-		writeOpenAIError(w, 400, "invalid_request_error", "recover_unsent requires one streaming Web UI message in an existing conversation")
-		return false, false, true
-	}
-	if req.Persistent && (len(inputMessages) != 1 || inputMessages[0].Role != core.RoleUser || req.Branch || req.Reasoning != nil || strings.TrimSpace(req.ReasoningEffort) != "" || req.MultiAgent != nil || len(req.Truncation) > 0) {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "persistent requires one new user message without branching, fixed reasoning, multi-agent or truncation options")
+	_, supportsUnsent := session.AsUnsentSteeringStore(s.store)
+	if err := req.validateTurnOptions(inputMessages, firstParty, *replaceHistory, supportsUnsent); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return false, false, true
 	}
 	if r.Header.Get(requestPushSubscriptionHeader) != "" && (!firstParty || !req.Stream) {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "completion notification target is only valid for first-party streaming responses")
 		return false, false, true
 	}
-	if req.UIContext != nil {
-		c := req.UIContext
-		if !firstParty || len(c.AssetVersion) > 64 || len(c.Generation) > 64 || len(c.Loaded) > 64 || c.Width < 0 || c.Width > 20000 || c.Height < 0 || c.Height > 20000 {
-			writeOpenAIError(w, 400, "invalid_request_error", "invalid UI context")
-			return false, false, true
-		}
-		for _, id := range c.Loaded {
-			if len(id) > 64 {
-				writeOpenAIError(w, 400, "invalid_request_error", "invalid UI context")
-				return false, false, true
-			}
-		}
+	if !wire.ValidResponseUIContext(req.UIContext, firstParty) {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid UI context")
+		return false, false, true
 	}
 	req.Agent = strings.TrimSpace(req.Agent)
 	if req.Agent != "" && !firstParty {
@@ -670,16 +658,8 @@ func (s *serveServer) handleResolvedResponses(w http.ResponseWriter, r *http.Req
 	if effectiveModel == "" {
 		effectiveModel = strings.TrimSpace(runtime.defaultModel)
 	}
-	modeRequestedExplicitly := requestedRuntime.reasoningMode != ""
-	reasoningMode := ""
-	if req.Reasoning != nil {
-		reasoningMode = req.Reasoning.Mode
-	}
-	reasoningMode, clearStaleReasoningMode, reasoningModeErr := validateResponseReasoningMode(effectiveProvider, effectiveModel, reasoningMode, modeRequestedExplicitly)
-	if req.Persistent && reasoningModeErr == nil {
-		reasoningModeErr = runtime.modelPolicy.CheckPersistent(runtime.modelPolicyConfig, runtime.agentName, effectiveProvider, effectiveModel)
-	}
-	if reasoningModeErr != nil {
+	reasoningMode, clearStaleReasoningMode, swarmModel, turnErr := req.resolveRuntimeTurnOptions(runtime, rr.req.Model, effectiveProvider, effectiveModel, requestedRuntime.reasoningMode != "")
+	if turnErr != nil {
 		if modelSwapExec != nil {
 			modelSwapExec.markRolledBack()
 		}
@@ -687,7 +667,7 @@ func (s *serveServer) handleResolvedResponses(w http.ResponseWriter, r *http.Req
 			s.unregisterResponseIDs(runtime)
 			runtime.Close()
 		}
-		s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, reasoningModeErr)
+		s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, turnErr)
 		return
 	}
 	if req.Reasoning != nil {
@@ -781,6 +761,7 @@ func (s *serveServer) handleResolvedResponses(w http.ResponseWriter, r *http.Req
 	ctx = withServeRuntimeSetup(ctx, linkedMCPRunGuard(peer, runtime, serveRuntimeSetupFromContext(ctx)))
 	r = r.WithContext(ctx)
 	llmReq := s.buildResponsesLLMRequest(req, runtime, sessionID, isFirstPartyUIResponseRequest(r))
+	llmReq.SwarmModel = swarmModel
 	if !freshConversation && req.Reasoning != nil {
 		if clearStaleReasoningMode || ((reasoningMode == "standard" || reasoningMode == "pro") && llm.SupportsReasoningMode(effectiveProvider, effectiveModel)) {
 			s.syncPersistedSessionReasoningMode(ctx, sessionID, runtime, reasoningMode)

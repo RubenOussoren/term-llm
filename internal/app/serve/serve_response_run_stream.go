@@ -678,6 +678,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 	}
 	run.rushStateful = stateful && (options.firstParty || !replaceHistory)
 	run.rushRequest = llmReq
+	run.rushRequest.SwarmModel = "" // A replacement run carries steering, not the original opt-in.
 	run.recoverUnsent = options.recoverUnsent
 	if options.rush != nil {
 		runCtx = context.WithValue(runCtx, rushContextKey{}, options.rush)

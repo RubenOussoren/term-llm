@@ -29,82 +29,40 @@ export interface Completion {
 
 export type MentionSearchResponse = ServeMentionSearchResponse;
 
+function slash(command: string, description: string, streamingSafe = false) {
+  return { command, description, streamingSafe };
+}
+
 export const SLASH_COMMANDS = [
-  { command: '/agents', description: 'Browse available agents', streamingSafe: true },
-  { command: '/thinking', description: 'Toggle reasoning display', streamingSafe: true },
-  {
-    command: '/inspect',
-    description: 'Inspect the full conversation and current runtime definitions',
-    streamingSafe: true,
-  },
-  {
-    command: '/stats',
-    description: 'Show session and subagent usage statistics',
-    streamingSafe: true,
-  },
-  {
-    command: '/approvals',
-    description: 'Change tool approval mode',
-    streamingSafe: true,
-  },
-  {
-    command: '/archive',
-    description: 'Archive or restore this conversation',
-    streamingSafe: true,
-  },
-  {
-    command: '/cache',
-    description: "Show keepalive stats or set Claude's cache lifetime",
-    streamingSafe: true,
-  },
-  { command: '/compact', description: 'Compact conversation context' },
-  { command: '/commit', description: 'Review, stage, and create a Git commit' },
-  { command: '/effort', description: 'Choose reasoning effort' },
-  {
-    command: '/fork',
-    description: 'Create a parallel continuation from the last safe point',
-    streamingSafe: true,
-  },
-  { command: '/goal', description: 'Set or manage a session goal' },
-  { command: '/mcp', description: 'Manage MCP servers' },
-  { command: '/model', description: 'Choose a model' },
-  { command: '/new', description: 'Start a new chat' },
-  {
-    command: '/pin',
-    description: 'Pin or unpin this conversation',
-    streamingSafe: true,
-  },
-  {
-    command: '/persistent',
-    description: 'Astra 6.3: reason for one prompt, up to 24h within local limits',
-  },
-  { command: '/paths', description: 'Open conversation paths', streamingSafe: true },
-  { command: '/redo', description: 'Restore the last undone turn' },
-  {
-    command: '/rename',
-    description: 'Rename this conversation',
-    streamingSafe: true,
-  },
-  {
-    command: '/side',
-    description: 'Ask a side question without interrupting the main run',
-    streamingSafe: true,
-  },
-  {
-    command: '/shell',
-    description: 'Open an interactive terminal for this conversation',
-    streamingSafe: true,
-  },
-  { command: '/skills', description: 'Browse available skills' },
-  {
-    command: '/thread',
-    description: 'Start a related conversation with optional context',
-    streamingSafe: true,
-  },
-  { command: '/tree', description: 'Open conversation paths', streamingSafe: true },
-  { command: '/undo', description: 'Remove the latest turn and restore its prompt' },
-  { command: '/worktree', description: 'Choose a worktree' },
-].sort((left, right) => left.command.localeCompare(right.command));
+  slash('/agents', 'Browse available agents', true),
+  slash('/approvals', 'Change tool approval mode', true),
+  slash('/archive', 'Archive or restore this conversation', true),
+  slash('/cache', "Show keepalive stats or set Claude's cache lifetime", true),
+  slash('/commit', 'Review, stage, and create a Git commit'),
+  slash('/compact', 'Compact conversation context'),
+  slash('/effort', 'Choose reasoning effort'),
+  slash('/fork', 'Create a parallel continuation from the last safe point', true),
+  slash('/goal', 'Set or manage a session goal'),
+  slash('/inspect', 'Inspect the full conversation and current runtime definitions', true),
+  slash('/mcp', 'Manage MCP servers'),
+  slash('/model', 'Choose a model'),
+  slash('/new', 'Start a new chat'),
+  slash('/paths', 'Open conversation paths', true),
+  slash('/persistent', 'Astra 6.3: reason for one prompt, up to 24h within local limits'),
+  slash('/pin', 'Pin or unpin this conversation', true),
+  slash('/redo', 'Restore the last undone turn'),
+  slash('/rename', 'Rename this conversation', true),
+  slash('/shell', 'Open an interactive terminal for this conversation', true),
+  slash('/side', 'Ask a side question without interrupting the main run', true),
+  slash('/skills', 'Browse available skills'),
+  slash('/stats', 'Show session and subagent usage statistics', true),
+  slash('/swarm', '10 workers on your current model by default'),
+  slash('/thinking', 'Toggle reasoning display', true),
+  slash('/thread', 'Start a related conversation with optional context', true),
+  slash('/tree', 'Open conversation paths', true),
+  slash('/undo', 'Remove the latest turn and restore its prompt'),
+  slash('/worktree', 'Choose a worktree'),
+];
 
 const BUILTIN_NAMES = new Set(SLASH_COMMANDS.map((entry) => entry.command));
 

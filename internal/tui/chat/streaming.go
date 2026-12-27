@@ -508,11 +508,7 @@ func (m *Model) claimPendingTurnLease() error {
 	return nil
 }
 
-func (m *Model) sendMessage(content string) (tea.Model, tea.Cmd) {
-	return m.sendUserTurn(content, nil)
-}
-
-func (m *Model) sendUserTurn(content string, persistent *core.PersistentTurn) (tea.Model, tea.Cmd) {
+func (m *Model) sendUserTurn(content string, intent userTurnIntent) (tea.Model, tea.Cmd) {
 	if m.fileLoad != nil {
 		return m.showFooterWarning(attachmentBusy)
 	}
@@ -605,7 +601,7 @@ func (m *Model) sendUserTurn(content string, persistent *core.PersistentTurn) (t
 		userDisplay = m.formatInlineScrollbackUserTurn(content, m.images, fileNames)
 	}
 	// tea.Println adds newline, no need for extra
-	return m.beginResponse(content, userDisplay, preSendCmds, nil, persistent)
+	return m.beginResponse(content, userDisplay, preSendCmds, nil, intent)
 }
 
 type streamGoalElapsedMsg struct {
@@ -658,10 +654,10 @@ func (m *Model) refreshStreamGoalElapsed(streamStarted time.Time) tea.Cmd {
 // own structured, literal command result without re-running composer semantics
 // such as @ mentions, pasted placeholders, or attachment expansion.
 func (m *Model) beginUserResponse(content, userDisplay string, preSendCmds []tea.Cmd) (tea.Model, tea.Cmd) {
-	return m.beginResponse(content, userDisplay, preSendCmds, nil, nil)
+	return m.beginResponse(content, userDisplay, preSendCmds, nil, userTurnIntent{})
 }
 
-func (m *Model) beginResponse(content, userDisplay string, preSendCmds []tea.Cmd, barrier *agentBarrierTurn, persistent *core.PersistentTurn) (tea.Model, tea.Cmd) {
+func (m *Model) beginResponse(content, userDisplay string, preSendCmds []tea.Cmd, barrier *agentBarrierTurn, intent userTurnIntent) (tea.Model, tea.Cmd) {
 	if barrier == nil {
 		// Clear input and attachments
 		m.resetPromptHistory()
@@ -726,7 +722,7 @@ func (m *Model) beginResponse(content, userDisplay string, preSendCmds []tea.Cmd
 	m.smoothTickPending = false
 	m.streamRenderTickPending = false
 
-	start := m.startStreamTurn(content, barrier, persistent)
+	start := m.startStreamTurn(content, barrier, intent)
 	if barrier != nil && barrier.background {
 		return m, start
 	}
@@ -757,10 +753,10 @@ func (m *Model) beginResponse(content, userDisplay string, preSendCmds []tea.Cmd
 }
 
 func (m *Model) startStream(content string) tea.Cmd {
-	return m.startStreamTurn(content, nil, nil)
+	return m.startStreamTurn(content, nil, userTurnIntent{})
 }
 
-func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, persistent *core.PersistentTurn) tea.Cmd {
+func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, intent userTurnIntent) tea.Cmd {
 	continuation := m.reloadContinuation
 	if m.chatTurnStopped() {
 		continuation = nil
@@ -880,7 +876,8 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, persi
 		m.engine.ClearPendingRequestServiceTier()
 		serviceTier, serviceTierSet := m.currentServiceTier()
 		req := core.Request{
-			Persistent:              persistent,
+			Persistent:              intent.persistent,
+			SwarmModel:              intent.swarmModel,
 			Resume:                  continuation,
 			SessionID:               m.sess.ID,
 			CacheRoutingID:          m.sess.CacheRoutingID,
@@ -951,7 +948,8 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, persi
 				searchEnabled := m.searchEnabled
 				forceExternalSearch := m.forceExternalSearch
 				runReq := runpkg.Request{
-					Persistent:                persistent,
+					Persistent:                req.Persistent,
+					SwarmModel:                req.SwarmModel,
 					Continuation:              continuation,
 					Platform:                  runpkg.PlatformChat,
 					AgentName:                 m.agentName,

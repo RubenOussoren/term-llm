@@ -22,6 +22,7 @@ func (e *Engine) restoreStreamRequest(req core.Request) (core.Request, error) {
 	}
 	if resume := req.Resume; resume != nil {
 		req = resume.Request
+		req.SwarmModel = ""
 		req.Resume = resume
 		// ToolSpec capabilities are intentionally absent from serialized schemas.
 		// Rebind only to the current local implementation, not a client-supplied name.
@@ -54,6 +55,9 @@ func (e *Engine) restoreStreamRequest(req core.Request) (core.Request, error) {
 func (e *Engine) suspend(ctx context.Context, req core.Request, turn int, pending []core.ToolCall, interrupted bool, baseMessageCount int, metrics ...core.TurnMetrics) error {
 	if req.Persistent != nil {
 		return core.ErrPersistentRestart
+	}
+	if req.SwarmModel != "" {
+		return errors.New("cannot resume a /swarm launch after reload; check existing work before retrying")
 	}
 	req.Resume = nil
 	state := &core.Continuation{BaseMessageCount: baseMessageCount, Request: req, Turn: turn, Pending: pending, Interrupted: interrupted, PendingRecallTools: offeredPendingRecall(ctx, pending, req.ToolMap)}

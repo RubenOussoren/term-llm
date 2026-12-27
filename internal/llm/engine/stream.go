@@ -126,15 +126,7 @@ func (e *Engine) Stream(ctx context.Context, req core.Request) (_ core.Stream, s
 		env.debugRawRequest(req.DebugRaw, e.provider.Name(), e.provider.Credential(), debugReq, "Request")
 	}
 
-	// 2. Decide if we use the agentic loop
-	// We use it if request has tools, or this request opted into a discovery
-	// planner that may add authorised MCP tools, and the provider supports calls.
-	// Providers with a true mid-generation interrupt also need the loop when no
-	// tools are exposed: the next provider turn is where the queued steer is
-	// committed and delivered after the interrupted turn.
-	useLoop := req.Persistent != nil || restart.CurrentTask(ctx) != nil || req.Resume != nil || (caps.ToolCalls && (len(req.Tools) > 0 || planner != nil || e.providerSupportsImmediateInterruption()))
-
-	if useLoop {
+	if e.usesAgenticLoop(ctx, req, caps, planner) {
 		return e.startLoopStream(ctx, req, persistentProvider, done)
 	}
 
@@ -163,6 +155,13 @@ func (e *Engine) Stream(ctx context.Context, req core.Request) (_ core.Stream, s
 		e.endToolRun(runID)
 	}}
 	return stream, nil
+}
+
+// An explicit swarm needs the loop to check the actual first-turn surface,
+// including when the chosen provider cannot make tool calls.
+func (e *Engine) usesAgenticLoop(ctx context.Context, req core.Request, caps core.Capabilities, planner core.ToolSurfacePlanner) bool {
+	return req.SwarmModel != "" || req.Persistent != nil || restart.CurrentTask(ctx) != nil || req.Resume != nil ||
+		(caps.ToolCalls && (len(req.Tools) > 0 || planner != nil || e.providerSupportsImmediateInterruption()))
 }
 
 func (e *Engine) startLoopStream(ctx context.Context, req core.Request, provider core.PersistentProvider, done func()) (core.Stream, error) {

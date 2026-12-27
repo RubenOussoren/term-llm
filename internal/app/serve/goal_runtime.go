@@ -290,6 +290,7 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 		}
 
 		passReq := req
+		req.SwarmModel = "" // Only the initial user submission opted in, not automatic goal passes.
 		passReq.Tools = appendGoalToolSpecs(req.Tools, goalSpecs)
 		maxTurnsWarning := engine.MaxTurnsExceededWarning(passReq.MaxTurns)
 		passUsage := core.Usage{}

@@ -44,14 +44,18 @@ func (m *Model) handleCompletionKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 	}
 	switch {
 	case key.Matches(msg, key.NewBinding(key.WithKeys("enter"))):
-		// Enter executes the selected command; a partly typed skill that takes
-		// arguments is completed first so they can be added.
+		input := m.textarea.Value()
+		// Only the actual draft can opt in; completion may not synthesize a
+		// swarm invocation or rewrite its arguments.
+		if isSwarmInvocation(input) {
+			m.completions.Hide()
+			return m, nil, false // Let the normal idle or streaming send path handle Enter.
+		}
+		// Enter executes the selected command, except a partly typed skill
+		// that takes arguments or /swarm, which are only completed first.
 		selected := m.completions.Selected()
 		if selected != nil {
-			// Capture typed input before clearing. Worktree and undo/redo commands
-			// manage their own composer so failed commands remain editable.
-			input := m.textarea.Value()
-			if completesBeforeRunning(*selected, input) {
+			if selected.Name == swarmCommandName || completesBeforeRunning(*selected, input) {
 				m.setTextareaValue("/" + selected.Name + " ")
 				m.updateCompletions()
 				return m, nil, true

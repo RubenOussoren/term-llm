@@ -116,7 +116,10 @@ throw Error('unknown topic should throw');`)
 
 	var help string
 	must.NoErr(t, json.Unmarshal(value, &help))
-	if !strings.Contains(help, "Host concurrency: 50") {
+	if want := SwarmHelp(host.limit); help != want {
+		t.Fatalf("JS swarm help = %q; want the Go overview %q", help, want)
+	}
+	if !strings.Contains(help, "Host concurrency: 50 swarm members at most") {
 		t.Fatalf("swarm help omits concurrency: %s", help)
 	}
 	_, rest, found := strings.Cut(help, "```js\n")

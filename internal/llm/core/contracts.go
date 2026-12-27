@@ -275,6 +275,7 @@ func (o ResponsesOptions) IsZero() bool {
 type Request struct {
 	Resume     *Continuation   `json:"-"` // Internal same-invocation execution checkpoint.
 	Persistent *PersistentTurn `json:"-"` // Explicit, single-use root-turn opt-in.
+	SwarmModel string          `json:"-"` // Qualified worker default for an explicit /swarm turn only.
 	Model      string
 	SessionID  string // Optional session ID for provider-side continuity/caching hints
 	WorkingDir string // Optional working directory for local subprocess providers

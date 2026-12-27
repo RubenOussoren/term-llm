@@ -196,6 +196,7 @@ Set `TERM_LLM_AT_MENTIONS=0` to disable `@` autocomplete and submit-time textual
 | `/ultrafast` | Toggle the Ultrafast service tier when the current ChatGPT model advertises it |
 | `/mcp` | Manage MCP servers |
 | `/goal` | Set, edit, pause, resume, clear, or show the persistent session goal |
+| `/swarm <task>` | Ask the assistant to coordinate a swarm for one turn in terminal chat or the web UI |
 | `/cache [auto\|5m\|1h\|stats]` | Set [Claude's prompt cache lifetime](/reference/providers-and-models/#prompt-cache-lifetime), or show [keepalive](/reference/providers-and-models/#prompt-cache-keepalive) costs |
 | `/side <question>` | Ask a private question about the current conversation; the web overlay also offers explicit side actions |
 | `/commit [intent]` | Review, stage, draft, and create a Git commit in the active checkout |
@@ -213,6 +214,23 @@ With `claude-bin` and `agy-bin`, term-llm saves the token count and the context 
 Manual and automatic web compaction show their progress as a divider at the end of the conversation and block sending or steering into that conversation while compaction is active. You can keep editing your draft or use another conversation. An accepted manual compaction runs on the server independently of the initiating browser connection; session events and status polling reconcile progress after reconnecting or reloading. A lost acceptance reply is treated as an unknown outcome, not retried as another compaction. Activity snapshots are process-local; the rewritten conversation itself is persisted.
 
 The divider stays where older messages were replaced and shows the estimated size before and after. Open it to see what the model received: a summary with its goal, next steps and the recent steps kept word for word, or, when `claude-bin` had to [condense a very long conversation](/reference/provider-setup-details/), how much tool output each turn kept. Select a turn to jump to it. If `/compact` fails, the divider offers **Try again**. Native `/compact` on `claude-bin` leaves the saved conversation alone, so it shows a notification instead of a divider.
+
+### Coordinating a swarm
+
+Start a message with `/swarm <task>` in terminal chat or the built-in web composer. Send `/swarm` on its own for local help without a model request. A task needs a fresh turn: if chat is busy, the draft stays unsent instead of being queued as steering. The command applies only to that turn; it is not a persistent mode or the `term-llm swarm` CLI command.
+
+Describe the task and any worker count, models, or stages in plain language:
+
+```text
+/swarm review this diff
+/swarm review the last 20 commits
+/swarm use 20 neon workers to review the frontend
+/swarm use 6 workers to propose designs, then 2 to critique them
+```
+
+By default, the assistant is asked to use 10 workers in one wave on the current chat model, plus the coordinator. In the second example, 20 is the number of commits, not workers. You can mix worker models without changing the coordinator's model. Use a configured `provider:model` selector if a nickname like `neon` is ambiguous. The assistant is instructed to ask about unclear or unavailable models rather than substitute another model.
+
+The requested roster is an instruction to the assistant, not a guarantee that exactly that many workers will run or finish. The host caps each run at 128 workers and may queue workers rather than run them all at once. If you ask for more than the limit permits, the assistant is instructed to ask rather than silently trim the roster. Swarms require code mode, the agent lifecycle tools, and available swarm capacity; normal permissions and approvals still apply. Each worker uses tokens on top of the coordinator's usage, so larger rosters can cost substantially more than an ordinary turn.
 
 ### Native Git commits
 

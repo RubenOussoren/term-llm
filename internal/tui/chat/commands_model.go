@@ -288,19 +288,24 @@ func (m *Model) queuePendingStreamModelSwitch(provider, model string) error {
 	return nil
 }
 
+func (m *Model) foregroundTurnBusy() bool {
+	return m.streaming || m.branchContextInFlight() || m.pendingStreamModelSwitch != nil ||
+		m.reloadContinuation != nil || m.sessionTransition != nil || m.chatTransitionBusy()
+}
+
 func (m *Model) cmdPersistent(name, prompt string) (tea.Model, tea.Cmd) {
 	// A unique prefix, restart, pending switch or queued message is not an opt-in.
 	if name != "persistent" || prompt == "" {
 		return m.showFooterWarning("Usage: /persistent <prompt> (one turn, at most 24h; existing limits apply)")
 	}
-	if m.streaming || m.branchContextInFlight() || m.pendingStreamModelSwitch != nil || m.reloadContinuation != nil || m.steeringHandoff != "" {
+	if m.foregroundTurnBusy() {
 		return m.showFooterWarning("Wait for the current turn or model change to finish before using /persistent.")
 	}
 	provider, model := m.currentProviderAndModel()
 	if err := m.modelPolicy.CheckPersistent(m.config, m.agentName, provider, model); err != nil {
 		return m.showFooterWarning(err.Error())
 	}
-	return m.sendUserTurn(prompt, core.NewPersistentTurn())
+	return m.sendUserTurn(prompt, userTurnIntent{persistent: core.NewPersistentTurn()})
 }
 
 func (m *Model) cmdPro(args []string) (tea.Model, tea.Cmd) {

@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
-
+	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
 	"github.com/term-llm/term-llm/internal/restart"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
@@ -33,7 +34,7 @@ func (e *Engine) requestNativeToolFallback(req *core.Request, planner core.ToolS
 	return fallback, reason
 }
 
-func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, send corestream.Sender, task *restart.Task, checkpointErr error, baseMessageCount, maxTurns int, planner core.ToolSurfacePlanner, runID string, modelSwitchOrdinal *int, originalToolChoice core.ToolChoice, forcedChoice *forcedChoiceState, originalTools *[]core.ToolSpec, compaction *runCompactionController, requestNativeFallback func(error, bool) (bool, string), attempt int, providerInFlight *bool) (core.Stream, error) {
+func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, send corestream.Sender, task *restart.Task, checkpointErr error, baseMessageCount, maxTurns int, planner core.ToolSurfacePlanner, runID string, modelSwitchOrdinal *int, originalToolChoice core.ToolChoice, forcedChoice *forcedChoiceState, originalTools *[]core.ToolSpec, compaction *runCompactionController, requestNativeFallback func(error, bool) (bool, string), attempt int, providerInFlight *bool, swarm *swarmcommand.Turn) (core.Stream, error) {
 	if task.Pending() && checkpointErr == nil {
 		return nil, e.suspend(ctx, *req, attempt, nil, false, baseMessageCount)
 	}
@@ -84,7 +85,7 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 		}
 	}
 
-	if err := compaction.beforeTurn(); err != nil {
+	if err := e.prepareSwarmAndCompactTurn(ctx, req, compaction, swarm); err != nil {
 		return nil, err
 	}
 	// Warning when compaction is disabled but tracking detects high usage
@@ -119,6 +120,9 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 
 	e.applyPendingServiceTier(req)
 	providerReq := e.prepareRunProviderRequest(ctx, *req, compaction.recall, compaction.softActive)
+	if err := swarm.Project(&providerReq); err != nil {
+		return nil, err
+	}
 	e.addSwarmHint(ctx, &providerReq)
 	providerReq.ProviderConversation.CanCondense = compaction.canCondense()
 

@@ -2,10 +2,8 @@ package serve
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
-	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -58,6 +56,7 @@ type responsesCreateRequest struct {
 	ContextPolicy       json.RawMessage                `json:"context_policy,omitempty"`
 	RecoverUnsent       bool                           `json:"recover_unsent,omitempty"`
 	ClientMessageID     string                         `json:"client_message_id,omitempty"`
+	Swarm               bool                           `json:"swarm,omitempty"`
 	Persistent          bool                           `json:"persistent,omitempty"`
 	Truncation          json.RawMessage                `json:"truncation,omitempty"`
 	ReasoningEffort     string                         `json:"reasoning_effort,omitempty"`
@@ -88,81 +87,18 @@ func parseResponsesInput(input json.RawMessage) ([]core.Message, bool, error) {
 	return wire.ParseResponsesInput(input, parseUserMessageContent)
 }
 
-// normalizeReasoningEffort trims whitespace and folds the literal "default"
-// value (sent by older clients and stale localStorage entries) to an empty
-// string so that providers receive "" meaning "use the provider default"
-// rather than a bogus "default" value that would produce an upstream 400.
-func normalizeReasoningEffort(value string) string {
-	v := strings.TrimSpace(value)
-	if strings.EqualFold(v, "default") {
-		return ""
-	}
-	return v
-}
+var normalizeReasoningEffort = wire.NormalizeReasoningEffort
+var normalizeProviderModelEffort = wire.NormalizeProviderModelEffort
 
-// normalizeProviderModelEffort canonicalizes the web/API split between model
-// identity and reasoning effort. Older URLs, localStorage values, and CLI-style
-// model names may encode effort as a model suffix (for example
-// "gpt-5.5-medium"). The web UI has a separate effort selector, so the server
-// must not echo a suffixed model and a separate reasoning_effort at the same
-// time. Provider-aware parsing avoids false positives such as
-// "gpt-5.1-codex-max", where "max" is part of the model name for GPT-5
-// providers rather than a supported effort level.
-//
-// Precedence: an explicit reasoning_effort wins over a suffix. If no explicit
-// effort is present, a supported suffix is promoted into reasoning_effort.
-func normalizeProviderModelEffort(provider, model, effort string) (string, string) {
-	model = strings.TrimSpace(model)
-	effort = normalizeReasoningEffort(effort)
-	if model == "" {
-		return "", effort
-	}
-
-	base, suffixEffort := llm.BaseModelAndEffortForProvider(provider, model)
-	if base == "" {
-		return model, effort
-	}
-	if suffixEffort == "" {
-		return base, effort
-	}
-	if effort == "" {
-		effort = suffixEffort
-	}
-	return base, effort
-}
-
-var parseRequestedTools = wire.ParseRequestedTools
 var responsesUsagePayload = wire.ResponsesUsagePayload
 
 func responsesFinalResponse(result serveRunResult, model string, respID string, created int64) map[string]any {
-	output := []map[string]any{}
-	if result.Text.Len() > 0 {
-		output = append(output, map[string]any{
-			"id":   "msg_" + randomSuffix(),
-			"type": "message",
-			"role": "assistant",
-			"content": []map[string]any{{
-				"type": "output_text",
-				"text": result.Text.String(),
-			}},
-		})
-	}
-	for _, call := range result.ToolCalls {
-		output = append(output, map[string]any{
-			"id":        "fc_" + call.ID,
-			"type":      "function_call",
-			"call_id":   call.ID,
-			"name":      call.Name,
-			"arguments": string(call.Arguments),
-		})
-	}
-
 	response := map[string]any{
 		"id":            respID,
 		"object":        "response",
 		"created":       created,
 		"model":         model,
-		"output":        output,
+		"output":        wire.ResponsesFinalOutput(result.Text.String(), result.ToolCalls),
 		"usage":         responsesUsagePayload(result.Usage),
 		"session_usage": responsesUsagePayload(result.SessionUsage),
 		"context_usage": result.ContextUsage,

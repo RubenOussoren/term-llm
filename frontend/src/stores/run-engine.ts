@@ -1,3 +1,4 @@
+import { SWARM_NEW_TURN_REQUIRED } from '../domain/swarm';
 import { authorFrom } from '../domain/authors';
 import { admitResponse, assertResponseBudget } from '../api/response-admission';
 import {
@@ -701,7 +702,9 @@ export class RunEngine {
   }
 
   async send(options: SendOptions = {}): Promise<void> {
-    const promptContent = this.composer.prompt.value.trim();
+    const promptContent = options.swarm
+      ? this.composer.prompt.value
+      : this.composer.prompt.value.trim();
     const composerOwnerKey = this.composer.ownerKey();
     const composerDraftId = this.composer.storageId();
     const composerDraftRev = this.composer.draftRevision();
@@ -879,7 +882,8 @@ export class RunEngine {
       ],
     };
     // Only a human submission can opt in. Shared request defaults are also used
-    // for steering, so never put this on the session or in responseRequestBody.
+    // for steering, so never put these on the session or in responseRequestBody.
+    if (options.swarm) requestBody.swarm = true;
     if (options.persistent) {
       requestBody.persistent = true;
       delete requestBody.reasoning;
@@ -2383,6 +2387,10 @@ export class RunEngine {
   }
 
   async steer(content: string, options: SendOptions = {}): Promise<void> {
+    if (options.swarm) {
+      this.services.toast(SWARM_NEW_TURN_REQUIRED, 'error');
+      return;
+    }
     const sessionId = this.sessionStore.activeSessionId.peek();
     const draft = {
       text: this.composer.prompt.peek(),
