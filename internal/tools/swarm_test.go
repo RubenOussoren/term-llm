@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -87,7 +88,7 @@ func TestRunSwarmOrderedNativeReceiptAndStagedCollection(t *testing.T) {
 		return runSwarmOrderedTestChild(scoped, agent, prompt, depth, callID, cb, opts)
 	}}
 	tool := swarmTestTool(runner, swarmOrderedTestMembers)
-	if !tool.SwarmAvailable(t.Context()) {
+	if tool.SwarmLimit(t.Context()) != swarmOrderedTestMembers {
 		t.Fatal("native runner should support swarm")
 	}
 
@@ -302,5 +303,69 @@ func awaitSwarmTestSignal(t *testing.T, ctx context.Context, ch <-chan struct{},
 	case <-ch:
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for %s: %v", what, ctx.Err())
+	}
+}
+
+func TestRunSwarmSharedCeilingAcrossCells(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := core.ContextWithSessionID(t.Context(), "swarm-ceiling-parent")
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		runner := &swarmTestRunner{run: func(_ context.Context, _, prompt string, _ int, _ string, _ SubagentEventCallback, opts SpawnAgentRunOptions) (SpawnAgentRunResult, error) {
+			<-release
+			return SpawnAgentRunResult{SessionID: opts.ChildSessionID, Output: prompt}, nil
+		}}
+		spawn := NewSpawnAgentTool(SpawnConfig{MaxParallel: 5, MaxSwarmParallel: 50}, 0)
+		spawn.SetRunner(runner)
+		defer func() {
+			unblock()
+			synctest.Wait()
+			for id := range spawn.manager.agents {
+				processAgentEntries.Delete(id)
+			}
+		}()
+		checkStarts := func(want int32) {
+			t.Helper()
+			synctest.Wait()
+			if got := runner.starts.Load(); got != want {
+				t.Fatalf("started %d children, want %d", got, want)
+			}
+		}
+		for range 6 {
+			lifecycleCall(t, spawn, ctx, `{"agent_name":"developer","prompt":"ordinary","wait":0}`)
+		}
+		checkStarts(5)
+
+		done := make(chan error, 2)
+		launch := func(concurrency int) {
+			cell := spawn.bindCodeMode()
+			if limit := cell.SwarmLimit(ctx); limit != 50 {
+				t.Fatalf("cell swarm limit = %d, want 50", limit)
+			}
+			go func() {
+				args := fmt.Sprintf(`{"concurrency":%d,"agents":[{"agent":"developer","prompt":"work","count":30}]}`, concurrency)
+				_, err := cell.RunSwarm(ctx, json.RawMessage(args), nil)
+				done <- err
+			}()
+		}
+		launch(20)
+		checkStarts(25) // A smaller per-run limit is honored.
+		launch(128)
+		checkStarts(50) // Not 55, and the queued ordinary child holds no shared slot.
+		unblock()
+		for range 2 {
+			must.NoErr(t, <-done)
+		}
+		checkStarts(66)
+	})
+}
+
+func TestSwarmLimit(t *testing.T) {
+	for _, tc := range []struct{ configured, want int }{{0, 5}, {2, 2}, {50, 50}, {500, 128}} {
+		spawn := NewSpawnAgentTool(SpawnConfig{MaxParallel: 5, MaxSwarmParallel: tc.configured}, 0)
+		spawn.SetRunner(&swarmTestRunner{})
+		if got := spawn.SwarmLimit(t.Context()); got != tc.want {
+			t.Errorf("max_swarm_parallel=%d: got %d, want %d", tc.configured, got, tc.want)
+		}
 	}
 }

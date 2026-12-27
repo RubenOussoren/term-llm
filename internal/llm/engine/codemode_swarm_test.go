@@ -29,7 +29,12 @@ type codeSwarmSpawnTool struct {
 	runSwarm func(context.Context, json.RawMessage) (core.ToolOutput, error)
 }
 
-func (t codeSwarmSpawnTool) SwarmAvailable(context.Context) bool { return t.runSwarm != nil }
+func (t codeSwarmSpawnTool) SwarmLimit(context.Context) int {
+	if t.runSwarm == nil {
+		return 0
+	}
+	return 17
+}
 func (t codeSwarmSpawnTool) RunSwarm(ctx context.Context, args json.RawMessage, _ func(func() error)) (core.ToolOutput, error) {
 	return t.runSwarm(ctx, args)
 }
@@ -87,6 +92,7 @@ func TestCodeModeSwarmUsesBoundNativeAuthority(t *testing.T) {
 	})
 	ctx := asyncCodeContext("swarm-parent", "outer")
 	result := runCodeSwarmCell(t, e, ctx, `
+		if (!swarm.help().includes('Host concurrency: 17')) throw Error('missing bound concurrency');
 		const receipt = await swarm.run(`+codeSwarmPlan+`);
 		const ordinary = await tools.spawn_agent(`+codeSwarmPlan+`);
 		text(receipt.status + '|' + ordinary.text);

@@ -141,7 +141,14 @@ func run(ctx context.Context, in Input, names []string, host Host, modules Modul
 			_, _ = m.mod.ExportedFunction("qjs_destroy").Call(ctx)
 		}
 	}()
-	if err = m.setup(in, names, swarm != nil); err != nil {
+	var swarmLimit int
+	if swarm != nil {
+		swarmLimit = swarm.SwarmLimit(ctx)
+		if swarmLimit <= 0 {
+			swarm = nil
+		}
+	}
+	if err = m.setup(in, names, swarmLimit); err != nil {
 		m.err = err
 	}
 	done := make(chan completion, Limits.Calls)
@@ -521,7 +528,7 @@ func (m *machine) hostCall(_ context.Context, _ api.Module, _ uint32, _ uint32, 
 	return uint32(v)
 }
 
-func (m *machine) setup(in Input, names []string, enableSwarm bool) error {
+func (m *machine) setup(in Input, names []string, swarmLimit int) error {
 	n, err := m.alloc("__bridge")
 	if err != nil {
 		return err
@@ -547,8 +554,8 @@ func (m *machine) setup(in Input, names []string, enableSwarm bool) error {
 	stateJSON, _ := json.Marshal(string(in.State))
 	// Construct and capture closure handles before executing any guest source.
 	help := "null"
-	if enableSwarm {
-		help = "(" + swarmHelp + "\n)"
+	if swarmLimit > 0 {
+		help = fmt.Sprintf("(%s\n)(%d)", swarmHelp, swarmLimit)
 	}
 	apiValue, err := m.eval("("+prelude+")(__bridge,"+string(namesJSON)+","+string(stateJSON)+","+fmt.Sprint(m.policy.rejectImageState)+","+help+")", "prelude.js")
 	if err != nil {
@@ -726,10 +733,7 @@ func StartCell(parent context.Context, spec CellSpec) (*Cell, error) {
 					result = Result{Status: "failed", Error: fmt.Sprintf("panic: %v", v)}
 				}
 			}()
-			var swarm SwarmHost
-			if host, ok := spec.Host.(SwarmHost); ok && host.SwarmEnabled(ctx) {
-				swarm = host
-			}
+			swarm, _ := spec.Host.(SwarmHost)
 			result = run(ctx, spec.Input, spec.Names, spec.Host, spec.Modules, sessionMachinePolicy(), spec.Sink, spec.Memory, swarm)
 		}()
 		if spec.OnFinish != nil {

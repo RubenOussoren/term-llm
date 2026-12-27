@@ -26,3 +26,17 @@ func BenchmarkANSIRenderLargeNoTabs(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkANSIRenderLongUnbrokenLine(b *testing.B) {
+	input := []byte("```\n" + strings.Repeat("0123456789abcdef", 256) + "\n```")
+	renderer := NewANSI(Config{Palette: testPalette, Width: 100})
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(input)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := renderer.Render(input); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -1601,6 +1601,17 @@ func TestResponseRunCompactionKeepsReplayWindowInOrder(t *testing.T) {
 	if fresh.ch != nil {
 		run.unsubscribe(fresh.ch)
 	}
+
+	partial := run.subscribe(7)
+	defer run.unsubscribe(partial.ch)
+	if len(partial.replay) != 1 || partial.replay[0].Sequence != 8 {
+		t.Fatalf("subscribe inside replay window returned %#v, want sequence 8 only", partial.replay)
+	}
+	caughtUp := run.subscribe(8)
+	defer run.unsubscribe(caughtUp.ch)
+	if len(caughtUp.replay) != 0 || caughtUp.ch == nil {
+		t.Fatalf("subscribe at replay end returned %#v, want live subscription only", caughtUp)
+	}
 }
 
 func TestResponseRunRecoveryPreservesToolExecutionResults(t *testing.T) {

@@ -24,6 +24,7 @@ type indexedEntry struct {
 	Entry
 	normalized, keywords string
 	aliases              []string
+	initials             uint32
 }
 
 var index = sync.OnceValue(func() catalogIndex {
@@ -38,11 +39,15 @@ var index = sync.OnceValue(func() catalogIndex {
 		})
 		name := strings.Join(words, "_")
 		aliases := strings.Fields(row[3])
+		initials := wordInitials(name, '_') | wordInitials(row[2], ' ')
+		for _, alias := range aliases {
+			initials |= initialBit(alias[0])
+		}
 		code := name
 		if len(aliases) > 0 {
 			code = aliases[0]
 		}
-		idx.entries = append(idx.entries, indexedEntry{Entry{row[1], row[0], code}, name, row[2], aliases})
+		idx.entries = append(idx.entries, indexedEntry{Entry{row[1], row[0], code}, name, row[2], aliases, initials})
 		idx.glyphs[row[0]] = uniseg.StringWidth(row[0])
 		idx.maxBytes = max(idx.maxBytes, len(row[0]))
 	}
@@ -84,6 +89,25 @@ func EndsWithGlyph(text string) bool {
 	return false
 }
 
+// A match must start at the beginning of a name, keyword or alias, or after
+// a name/keyword separator. Non-ASCII letters and punctuation bypass the filter.
+func initialBit(b byte) uint32 {
+	if b < 'a' || b > 'z' {
+		return 0
+	}
+	return 1 << (b - 'a')
+}
+
+func wordInitials(text string, sep byte) uint32 {
+	var initials uint32
+	for i := 0; i < len(text); i++ {
+		if i == 0 || text[i-1] == sep {
+			initials |= initialBit(text[i])
+		}
+	}
+	return initials
+}
+
 func (e indexedEntry) matchRank(query, word, keyword string) int {
 	rank := 4
 	switch {
@@ -115,8 +139,12 @@ func Search(query string, limit int) []Entry {
 	}
 	query = strings.ToLower(query)
 	word, keyword := "_"+query, " "+query
+	initial := initialBit(query[0])
 	var ranks [4][]Entry
 	for _, e := range index().entries {
+		if initial != 0 && e.initials&initial == 0 {
+			continue
+		}
 		rank := e.matchRank(query, word, keyword)
 		if rank >= len(ranks) {
 			continue

@@ -15,9 +15,9 @@ func memberSuffix(m Member, plan Plan) string {
 	for _, tool := range plan.Tools {
 		switch tool.Name {
 		case "board_read":
-			suffix.WriteString("\nUse board_read for the roster and updates.")
+			suffix.WriteString("\nUse board_read for the roster and updates. Do not wait for everyone: peers may be queued.")
 		case "board_post":
-			suffix.WriteString("\nUse board_post for brief coordination, not secrets or final answers. Send your final answer to the caller.")
+			suffix.WriteString("\nUse board_post for brief coordination (work claims, blockers, useful findings), not secrets or final answers. Send your final answer to the caller.")
 		}
 	}
 	return suffix.String()

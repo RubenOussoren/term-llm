@@ -810,6 +810,9 @@ func wrapANSI(text string, width int) string {
 	if width < 1 {
 		width = 1
 	}
+	if len(text) > width && isASCIIWord(text) {
+		return containANSIStylesPerLine(wrap.String(text, width))
+	}
 	f := wordwrap.NewWriter(width)
 	f.Breakpoints = []rune{}
 	_, _ = f.Write([]byte(text))
@@ -833,6 +836,23 @@ func wrapANSI(text string, width int) string {
 		return containANSIStylesPerLine(wrapped)
 	}
 	return containANSIStylesPerLine(strings.Join(lines, "\n"))
+}
+
+// A single printable ASCII word (optionally styled with SGR) is passed
+// unchanged by wordwrap. Skip its repeated scans of the growing word.
+func isASCIIWord(text string) bool {
+	for i := 0; i < len(text); {
+		if text[i] > ' ' && text[i] <= '~' {
+			i++
+			continue
+		}
+		next, ok := consumeSGR(text, i)
+		if !ok {
+			return false
+		}
+		i = next
+	}
+	return true
 }
 
 func withTextStyle(styles ansiStyles, text ansiStyle) ansiStyles {

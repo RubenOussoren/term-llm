@@ -127,6 +127,10 @@ func cloneAgentPreference(pref config.AgentPreference) config.AgentPreference {
 		v := *pref.SpawnMaxParallel
 		out.SpawnMaxParallel = &v
 	}
+	if pref.SpawnMaxSwarmParallel != nil {
+		v := *pref.SpawnMaxSwarmParallel
+		out.SpawnMaxSwarmParallel = &v
+	}
 	if pref.SpawnMaxDepth != nil {
 		v := *pref.SpawnMaxDepth
 		out.SpawnMaxDepth = &v

@@ -49,6 +49,19 @@ func (b *Board) Post(from, message string) (int, error) {
 	return id, nil
 }
 
+// memberPostCount excludes the host's roster and lifecycle announcements.
+func (b *Board) memberPostCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var count int
+	for _, post := range b.posts {
+		if post.From != "system" {
+			count++
+		}
+	}
+	return count
+}
+
 // Read returns posts after the explicit ID or the member's implicit cursor.
 func (b *Board) Read(ctx context.Context, member string, after *int, wait time.Duration) (Page, error) {
 	if after != nil && *after < 0 {

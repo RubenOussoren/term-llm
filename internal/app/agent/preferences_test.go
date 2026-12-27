@@ -31,12 +31,12 @@ func TestWritePreferencesMCP(t *testing.T) {
 
 func TestWritePreferencesExistingFields(t *testing.T) {
 	no := false
-	turns, parallel, depth, timeout := 50, 3, 2, 60
+	turns, parallel, swarm, depth, timeout := 50, 3, 0, 2, 60
 	pref := config.AgentPreference{
 		Provider: "debug", Model: "fast",
 		ToolsEnabled: []string{"read_file"}, ToolsDisabled: []string{"shell"},
 		ShellAllow: []string{"git *"}, ShellAutoRun: &no,
-		SpawnMaxParallel: &parallel, SpawnMaxDepth: &depth, SpawnTimeout: &timeout,
+		SpawnMaxParallel: &parallel, SpawnMaxSwarmParallel: &swarm, SpawnMaxDepth: &depth, SpawnTimeout: &timeout,
 		SpawnAllowedAgents: []string{"codebase"}, AllowedModels: []string{"debug:*"},
 		MaxTurns: &turns, Search: &no,
 	}
@@ -45,7 +45,7 @@ func TestWritePreferencesExistingFields(t *testing.T) {
 	for _, line := range []string{
 		"provider: debug", "model: fast", "tools_enabled: read_file", "tools_disabled: shell",
 		"shell_allow: git *", "shell_auto_run: false", "spawn_max_parallel: 3",
-		"spawn_max_depth: 2", "spawn_timeout: 60", "spawn_allowed_agents: codebase",
+		"spawn_max_swarm_parallel: 0", "spawn_max_depth: 2", "spawn_timeout: 60", "spawn_allowed_agents: codebase",
 		"allowed_models: debug:*", "max_turns: 50", "search: false",
 	} {
 		if !strings.Contains(out.String(), "  "+line+"\n") {

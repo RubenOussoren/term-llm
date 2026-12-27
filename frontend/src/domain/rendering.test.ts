@@ -376,6 +376,23 @@ describe('markdown security and streaming', () => {
     });
   });
 
+  it('accepts an indented CRLF fence closer only once the line is complete', () => {
+    const prefix = '```ts\r\nconst quoted = "```";\r\n\r\n';
+    const input = prefix + ' \t``` \r';
+    const block = findActiveFencedCodeBlock(prefix)!;
+    expect(inspectFencedCodeBlock(input, block).closeStart).toBeNull();
+    expect(inspectFencedCodeBlock(input, block, true)).toEqual({
+      closeStart: prefix.length,
+      closeEnd: input.length,
+      contentEnd: prefix.length,
+    });
+    expect(inspectFencedCodeBlock(`${input}\nfollowing`, block)).toEqual({
+      closeStart: prefix.length,
+      closeEnd: input.length + 1,
+      contentEnd: prefix.length,
+    });
+  });
+
   it('latches globally sensitive markdown onto the canonical fallback path', () => {
     expect(hasIncrementalGlobalMarkdownSyntax('[name]: https://example.com')).toBe(true);
     expect(hasIncrementalGlobalMarkdownSyntax('    indented code')).toBe(true);

@@ -9,8 +9,12 @@ import (
 // means all). It emits results serially as members finish, including a result
 // for each member skipped due to cancellation.
 func Execute(ctx context.Context, plan Plan, concurrency int, worker Worker, emit func(Result) error) error {
-	if concurrency < 0 || concurrency > maxSwarmMembers {
-		return fmt.Errorf("swarm concurrency must be between 0 and %d", maxSwarmMembers)
+	return execute(ctx, plan, concurrency, NewBoard(), worker, emit)
+}
+
+func execute(ctx context.Context, plan Plan, concurrency int, board *Board, worker Worker, emit func(Result) error) error {
+	if concurrency < 0 || concurrency > MaxMembers {
+		return fmt.Errorf("swarm concurrency must be between 0 and %d", MaxMembers)
 	}
 	if concurrency == 0 || concurrency > len(plan.Members) {
 		concurrency = len(plan.Members)
@@ -18,7 +22,7 @@ func Execute(ctx context.Context, plan Plan, concurrency int, worker Worker, emi
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	env := Env{Board: NewBoard(), JS: newJSTools(plan.Source)}
+	env := Env{Board: board, JS: newJSTools(plan.Source)}
 	announceStart(env.Board, plan)
 
 	jobs := make(chan Member, len(plan.Members))

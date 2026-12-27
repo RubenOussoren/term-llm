@@ -8,7 +8,8 @@ import (
 	"github.com/term-llm/term-llm/internal/agents"
 )
 
-const maxSwarmMembers = 128
+// MaxMembers is the largest roster a single swarm may launch.
+const MaxMembers = 128
 
 // BuildPlan validates the swarm inputs and expands them into an ordered roster.
 // Model selection beyond explicit overrides belongs to the agent runner.
@@ -16,8 +17,8 @@ func BuildPlan(ctx context.Context, opts Options) (Plan, error) {
 	if err := ctx.Err(); err != nil {
 		return Plan{}, err
 	}
-	if opts.Concurrency < 0 || opts.Concurrency > maxSwarmMembers {
-		return Plan{}, fmt.Errorf("swarm concurrency must be between 0 and %d", maxSwarmMembers)
+	if opts.Concurrency < 0 || opts.Concurrency > MaxMembers {
+		return Plan{}, fmt.Errorf("swarm concurrency must be between 0 and %d", MaxMembers)
 	}
 	if opts.MaxTurns < 0 {
 		return Plan{}, fmt.Errorf("swarm max-turns must not be negative")
@@ -73,8 +74,8 @@ func expandSwarmMembers(assignments []Assignment, fallback string) ([]Member, er
 		if count == 0 {
 			count = 1
 		}
-		if count > maxSwarmMembers-len(members) {
-			return nil, fmt.Errorf("swarm cannot exceed %d members", maxSwarmMembers)
+		if count > MaxMembers-len(members) {
+			return nil, fmt.Errorf("swarm cannot exceed %d members", MaxMembers)
 		}
 		model := strings.TrimSpace(assignment.Model)
 		if model == "" {

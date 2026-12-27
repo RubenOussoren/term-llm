@@ -71,7 +71,9 @@ type agentEntry struct {
 type agentManager struct {
 	mu             sync.Mutex
 	agents         map[string]*agentEntry
-	slots          chan struct{}
+	slots          chan struct{} // Shared by every generation, including all simultaneous swarms.
+	ordinarySlots  chan struct{}
+	swarmSlots     chan struct{}
 	store          session.AgentRunStore
 	owner          string
 	draining       bool
@@ -92,7 +94,19 @@ func AgentCancelled(ctx context.Context) bool {
 }
 
 func newAgentManager(config SpawnConfig) *agentManager {
-	return &agentManager{agents: make(map[string]*agentEntry), slots: make(chan struct{}, config.MaxParallel), owner: agentrun.CurrentOwner(), remainingDepth: config.MaxDepth}
+	ordinary, swarm := config.MaxParallel, config.swarmLimit()
+	m := &agentManager{
+		agents: make(map[string]*agentEntry), slots: make(chan struct{}, max(ordinary, swarm)),
+		owner: agentrun.CurrentOwner(), remainingDepth: config.MaxDepth,
+	}
+	// Only the smaller class needs a second gate. Acquire it first so a
+	// backlog of that class never reserves capacity the other can use.
+	if ordinary < swarm {
+		m.ordinarySlots = make(chan struct{}, ordinary)
+	} else if swarm < ordinary {
+		m.swarmSlots = make(chan struct{}, swarm)
+	}
+	return m
 }
 
 func (m *agentManager) save(record session.AgentRun) bool {
@@ -249,12 +263,21 @@ func (m *agentManager) run(ctx context.Context, e *agentEntry, runner SpawnAgent
 		}
 		m.releaseCollected(e)
 	}()
-	select {
-	case m.slots <- struct{}{}:
-		defer func() { <-m.slots }()
-	case <-ctx.Done():
-		m.finish(e, SpawnAgentRunResult{}, agentrun.StopError(ctx, ctx.Err()))
-		return
+	classSlots := m.ordinarySlots
+	if swarm != nil {
+		classSlots = m.swarmSlots
+	}
+	for _, slots := range []chan struct{}{classSlots, m.slots} {
+		if slots == nil {
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			m.finish(e, SpawnAgentRunResult{}, agentrun.StopError(ctx, ctx.Err()))
+			return
+		}
 	}
 	m.mu.Lock()
 	if ctx.Err() != nil {

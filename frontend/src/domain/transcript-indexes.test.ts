@@ -49,6 +49,22 @@ describe('incremental transcript indexes', () => {
     }
   });
 
+  it('visits only the changed suffix when collecting streaming media inputs', () => {
+    const readTools = vi.fn(() => []);
+    const history = Array.from({ length: 1000 }, (_, i) => ({
+      ...message(`history-${i}`, 'user'),
+      get tools() {
+        return readTools();
+      },
+    }));
+    const index = createTranscriptIndexes((url) => url);
+    index([...history, message('stream')]);
+    expect(readTools).toHaveBeenCalledTimes(history.length);
+    readTools.mockClear();
+    index([...history, message('continued')]);
+    expect(readTools).not.toHaveBeenCalled();
+  });
+
   it('does not revalidate media on text changes, and handles duplicate removal and new media', () => {
     const url = vi.fn((value: string) => (value.startsWith('/safe/') ? value : ''));
     const index = createTranscriptIndexes(url);

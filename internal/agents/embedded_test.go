@@ -414,6 +414,9 @@ func TestDeveloperBuiltinCanSpawnDocumentedSubagents(t *testing.T) {
 	if agent.Spawn.MaxParallel != 5 {
 		t.Errorf("developer spawn.max_parallel = %d, want 5", agent.Spawn.MaxParallel)
 	}
+	if agent.Spawn.MaxSwarmParallel != 50 {
+		t.Errorf("developer spawn.max_swarm_parallel = %d, want 50", agent.Spawn.MaxSwarmParallel)
+	}
 	if agent.Spawn.MaxDepth != 1 {
 		t.Errorf("developer spawn.max_depth = %d, want 1", agent.Spawn.MaxDepth)
 	}

@@ -157,34 +157,35 @@ export function sortDiffFiles(files: DiffFile[]): DiffFile[] {
   );
 }
 
-function codePoints(value: string): string[] {
-  return Array.from(value);
+function previousCodePointOffset(text: string, end: number, start: number): number {
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xdc00 && last <= 0xdfff && end - 2 >= start) {
+    const first = text.charCodeAt(end - 2);
+    if (first >= 0xd800 && first <= 0xdbff) return end - 2;
+  }
+  return end - 1;
 }
+
 export function inlineEmphasis(
   oldText: string,
   newText: string,
 ): { old: [number, number]; new: [number, number] } {
-  const oldPoints = codePoints(oldText);
-  const newPoints = codePoints(newText);
   let prefix = 0;
-  while (
-    prefix < oldPoints.length &&
-    prefix < newPoints.length &&
-    oldPoints[prefix] === newPoints[prefix]
-  )
-    prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < oldPoints.length - prefix &&
-    suffix < newPoints.length - prefix &&
-    oldPoints[oldPoints.length - 1 - suffix] === newPoints[newPoints.length - 1 - suffix]
-  )
-    suffix += 1;
-  const unitOffset = (points: string[], count: number) => points.slice(0, count).join('').length;
-  return {
-    old: [unitOffset(oldPoints, prefix), unitOffset(oldPoints, oldPoints.length - suffix)],
-    new: [unitOffset(newPoints, prefix), unitOffset(newPoints, newPoints.length - suffix)],
-  };
+  while (prefix < oldText.length && prefix < newText.length) {
+    const point = oldText.codePointAt(prefix)!;
+    if (point !== newText.codePointAt(prefix)) break;
+    prefix += point > 0xffff ? 2 : 1;
+  }
+  let oldEnd = oldText.length;
+  let newEnd = newText.length;
+  while (oldEnd > prefix && newEnd > prefix) {
+    const oldStart = previousCodePointOffset(oldText, oldEnd, prefix);
+    const newStart = previousCodePointOffset(newText, newEnd, prefix);
+    if (oldText.codePointAt(oldStart) !== newText.codePointAt(newStart)) break;
+    oldEnd = oldStart;
+    newEnd = newStart;
+  }
+  return { old: [prefix, oldEnd], new: [prefix, newEnd] };
 }
 
 export function unifiedPatchForFile(file: DiffFile): string {

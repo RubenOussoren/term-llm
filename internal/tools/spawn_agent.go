@@ -150,11 +150,12 @@ const DefaultSubagentMaxTurns = 500
 
 // SpawnConfig configures spawn_agent behavior.
 type SpawnConfig struct {
-	MaxParallel    int               // Max concurrent sub-agents (default 3)
-	MaxDepth       int               // Levels below this agent (default 2), capped by its parent budget
-	DefaultTimeout int               // Default caller wait budget in seconds (default 300); never a child deadline
-	AllowedAgents  []string          // Optional whitelist of allowed agents
-	AgentModels    map[string]string // Optional per-spawn model overrides by agent name
+	MaxParallel      int               // Max concurrent ordinary sub-agents (default 3)
+	MaxSwarmParallel int               // Max concurrent swarm members across runs (defaults to MaxParallel)
+	MaxDepth         int               // Levels below this agent (default 2), capped by its parent budget
+	DefaultTimeout   int               // Default caller wait budget in seconds (default 300); never a child deadline
+	AllowedAgents    []string          // Optional whitelist of allowed agents
+	AgentModels      map[string]string // Optional per-spawn model overrides by agent name
 }
 
 // DefaultSpawnConfig returns the default spawn configuration.
@@ -171,7 +172,6 @@ type SpawnAgentTool struct {
 	runner         SpawnAgentRunner
 	mediaPublisher MediaPublisher
 	config         SpawnConfig
-	semaphore      chan struct{}         // Limits concurrent agents
 	depth          int                   // Absolute nesting depth for child run metadata
 	remainingDepth int                   // Levels this agent may still spawn
 	mu             sync.Mutex            // Protects runner updates
@@ -193,7 +193,6 @@ func NewSpawnAgentTool(config SpawnConfig, depth int) *SpawnAgentTool {
 
 	return &SpawnAgentTool{
 		config:         config,
-		semaphore:      make(chan struct{}, config.MaxParallel),
 		manager:        newAgentManager(config),
 		depth:          depth,
 		remainingDepth: config.MaxDepth,

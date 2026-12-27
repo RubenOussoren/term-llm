@@ -60,7 +60,7 @@ func TestRunSwarmRejectsRestrictedCaller(t *testing.T) {
 				ctx = ContextWithAgentLifecycleRestricted(ctx)
 			case "depth exhausted":
 				spawn.SetRemainingDepth(0)
-				if spawn.SwarmAvailable(t.Context()) {
+				if spawn.SwarmLimit(t.Context()) != 0 {
 					t.Error("depth-exhausted spawn tool advertises swarm")
 				}
 			case "already cancelled":

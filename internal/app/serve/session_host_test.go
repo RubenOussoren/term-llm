@@ -328,10 +328,11 @@ func TestResolveSettings_AgentSpawnConfigAppliesToToolManager(t *testing.T) {
 			Enabled: []string{tools.SpawnAgentToolName},
 		},
 		Spawn: agents.SpawnConfig{
-			AllowedAgents:  []string{"codebase", "reviewer"},
-			MaxParallel:    2,
-			MaxDepth:       1,
-			DefaultTimeout: 600,
+			AllowedAgents:    []string{"codebase", "reviewer"},
+			MaxSwarmParallel: 15,
+			MaxParallel:      2,
+			MaxDepth:         1,
+			DefaultTimeout:   600,
 		},
 	}
 
@@ -340,6 +341,9 @@ func TestResolveSettings_AgentSpawnConfigAppliesToToolManager(t *testing.T) {
 
 	if settings.Spawn.MaxParallel != 2 {
 		t.Fatalf("settings.Spawn.MaxParallel = %d, want 2", settings.Spawn.MaxParallel)
+	}
+	if settings.Spawn.MaxSwarmParallel != 15 {
+		t.Fatalf("settings.Spawn.MaxSwarmParallel = %d, want 15", settings.Spawn.MaxSwarmParallel)
 	}
 	if settings.Spawn.MaxDepth != 1 {
 		t.Fatalf("settings.Spawn.MaxDepth = %d, want 1", settings.Spawn.MaxDepth)

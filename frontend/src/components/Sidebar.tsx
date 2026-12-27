@@ -43,9 +43,10 @@ function sessionRelativeTime(value: number): string {
     : `${month} ${date.getFullYear()}`;
 }
 
-function sessionBucket(value: number): 'Today' | 'Yesterday' | 'This week' | 'Older' {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+function sessionBucket(
+  value: number,
+  today: number,
+): 'Today' | 'Yesterday' | 'This week' | 'Older' {
   if (value >= today) return 'Today';
   if (value >= today - 86_400_000) return 'Yesterday';
   if (value >= today - 6 * 86_400_000) return 'This week';
@@ -542,12 +543,21 @@ function SessionDateGroups({
   showProject?: boolean;
 }) {
   const labels = ['Today', 'Yesterday', 'This week', 'Older'] as const;
+  const groups: Record<(typeof labels)[number], Session[]> = {
+    Today: [],
+    Yesterday: [],
+    'This week': [],
+    Older: [],
+  };
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  for (const session of sessions) {
+    groups[sessionBucket(session.lastMessageAt || session.created, today)].push(session);
+  }
   return (
     <>
       {labels.map((label) => {
-        const entries = sessions.filter(
-          (session) => sessionBucket(session.lastMessageAt || session.created) === label,
-        );
+        const entries = groups[label];
         if (!entries.length) return null;
         return nested ? (
           <section class="session-date-group" key={label}>

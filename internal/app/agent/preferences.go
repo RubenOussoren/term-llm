@@ -62,6 +62,9 @@ func WritePreferences(w io.Writer, agentName string, pref config.AgentPreference
 	if pref.SpawnMaxParallel != nil {
 		fmt.Fprintf(w, "  spawn_max_parallel: %d\n", *pref.SpawnMaxParallel)
 	}
+	if pref.SpawnMaxSwarmParallel != nil {
+		fmt.Fprintf(w, "  spawn_max_swarm_parallel: %d\n", *pref.SpawnMaxSwarmParallel)
+	}
 	if pref.SpawnMaxDepth != nil {
 		fmt.Fprintf(w, "  spawn_max_depth: %d\n", *pref.SpawnMaxDepth)
 	}

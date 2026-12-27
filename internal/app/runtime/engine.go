@@ -138,6 +138,8 @@ func ApplySpawnConfig(toolConfig *tools.ToolConfig, spawn tools.SpawnConfig) {
 	if spawn.MaxParallel > 0 {
 		toolConfig.Spawn.MaxParallel = spawn.MaxParallel
 	}
+	// Preserve zero so tools inherit the effective ordinary spawn limit.
+	toolConfig.Spawn.MaxSwarmParallel = spawn.MaxSwarmParallel
 	if spawn.MaxDepth > 0 {
 		toolConfig.Spawn.MaxDepth = spawn.MaxDepth
 	}

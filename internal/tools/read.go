@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,6 +190,7 @@ func streamLineNumberedRange(ctx context.Context, reader *bufio.Reader, startLin
 	lastEndedNewline := false
 	lineOpen := false
 	lineWriting := false
+	startBuffered := false
 
 	appendOutput := func(s string) {
 		if byteCapped {
@@ -291,6 +293,18 @@ func streamLineNumberedRange(ctx context.Context, reader *bufio.Reader, startLin
 			}
 			if startLine > endLine && totalLines >= startLine {
 				return false
+			}
+		}
+		// At a line boundary, skip complete buffered lines before the requested
+		// range. Never consume a partial line or read ahead from the file.
+		if remaining := startLine - totalLines - 1; !startBuffered && remaining > 1 && reader.Buffered() > 0 {
+			buffered, _ := reader.Peek(reader.Buffered())
+			n := bytes.Count(buffered, []byte{'\n'})
+			if n > remaining {
+				startBuffered = true // Don't recount the same bytes on each remaining line.
+			} else if n > 1 {
+				_, _ = reader.Discard(bytes.LastIndexByte(buffered, '\n') + 1)
+				totalLines += n
 			}
 		}
 		return true

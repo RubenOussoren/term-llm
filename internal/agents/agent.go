@@ -234,11 +234,12 @@ type ReadConfig struct {
 
 // SpawnConfig configures spawn_agent behavior for this agent.
 type SpawnConfig struct {
-	MaxParallel    int               `yaml:"max_parallel,omitempty"`   // Max concurrent sub-agents (default 3)
-	MaxDepth       int               `yaml:"max_depth,omitempty"`      // Levels below this agent (default 2), capped by the caller's remaining budget
-	DefaultTimeout int               `yaml:"timeout,omitempty"`        // Default timeout in seconds (default 300)
-	AllowedAgents  []string          `yaml:"allowed_agents,omitempty"` // Optional whitelist of allowed agents
-	AgentModels    map[string]string `yaml:"agent_models,omitempty"`   // Optional per-spawn model overrides by agent name
+	MaxParallel      int               `yaml:"max_parallel,omitempty"`       // Max concurrent sub-agents (default 3)
+	MaxSwarmParallel int               `yaml:"max_swarm_parallel,omitempty"` // Max concurrent swarm workers (0 inherits MaxParallel)
+	MaxDepth         int               `yaml:"max_depth,omitempty"`          // Levels below this agent (default 2), capped by the caller's remaining budget
+	DefaultTimeout   int               `yaml:"timeout,omitempty"`            // Default timeout in seconds (default 300)
+	AllowedAgents    []string          `yaml:"allowed_agents,omitempty"`     // Optional whitelist of allowed agents
+	AgentModels      map[string]string `yaml:"agent_models,omitempty"`       // Optional per-spawn model overrides by agent name
 }
 
 // MCPConfig specifies an MCP server to connect.
@@ -635,6 +636,9 @@ func (a *Agent) Merge(pref config.AgentPreference) {
 	// Spawn settings
 	if pref.SpawnMaxParallel != nil {
 		a.Spawn.MaxParallel = *pref.SpawnMaxParallel
+	}
+	if pref.SpawnMaxSwarmParallel != nil {
+		a.Spawn.MaxSwarmParallel = *pref.SpawnMaxSwarmParallel
 	}
 	if pref.SpawnMaxDepth != nil {
 		a.Spawn.MaxDepth = *pref.SpawnMaxDepth

@@ -28,3 +28,21 @@ func BenchmarkMarkCompactionDisplayTailsLargeCompactedTranscript(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkMarkCompactionDisplayTailsInitialScrollback(b *testing.B) {
+	messages := []Message{
+		*NewMessage("s", core.UserText("[Context Compaction]\n\n<SUMMARY_AND_NEXT_ACTIONS>\ncontinue\n</SUMMARY_AND_NEXT_ACTIONS>"), 0),
+		*NewMessage("s", core.AssistantText(syntheticCompactionAckText), 1),
+	}
+	for i := 0; i < 4000; i++ {
+		messages = append(messages, *NewMessage("s", core.UserText("message after compaction"), len(messages)))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		marked := MarkCompactionDisplayTails(messages)
+		if !marked[1].CompactionTail || marked[2].CompactionTail || messages[1].CompactionTail {
+			b.Fatal("expected only the acknowledgement to be marked, without mutating input")
+		}
+	}
+}

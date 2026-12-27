@@ -37,9 +37,12 @@ func TestCodeModeSwarmNativeChild(t *testing.T) {
 	if result.Status != "completed" {
 		t.Fatalf("cell failed: %+v", result)
 	}
-	var receipt struct{ Members []swarm.Result }
+	var receipt struct {
+		Members    []swarm.Result
+		BoardPosts int `json:"board_posts"`
+	}
 	must.NoErr(t, json.Unmarshal([]byte(output.String()), &receipt))
-	if len(receipt.Members) != 1 || receipt.Members[0].Output != "finished" {
+	if receipt.BoardPosts != 1 || len(receipt.Members) != 1 || receipt.Members[0].Output != "finished" {
 		t.Fatalf("receipt: %s", output.String())
 	}
 	id := receipt.Members[0].AgentID
@@ -54,7 +57,7 @@ func TestCodeModeSwarmNativeChild(t *testing.T) {
 		t.Fatalf("collected=%v grant=%d", rec.CollectedAt, rec.TurnsGranted)
 	}
 	requests := provider.RecordedRequests()
-	if len(requests) != 2 || countSwarmToolSpecs(requests[0].Tools, "board_post") != 1 || countSwarmToolSpecs(requests[0].Tools, "spawn_agent") != 0 {
+	if len(requests) != 2 || countSwarmToolSpecs(requests[0].Tools, "board_read") != 1 || countSwarmToolSpecs(requests[0].Tools, "board_post") != 1 || countSwarmToolSpecs(requests[0].Tools, "spawn_agent") != 0 {
 		t.Fatalf("unexpected child requests: %d", len(requests))
 	}
 }

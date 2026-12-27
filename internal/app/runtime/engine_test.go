@@ -15,7 +15,18 @@ import (
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/testutil/must"
+	"github.com/term-llm/term-llm/internal/tools"
 )
+
+func TestApplySpawnConfigSwarmLimit(t *testing.T) {
+	var cfg tools.ToolConfig
+	for _, limit := range []int{50, 0} {
+		ApplySpawnConfig(&cfg, tools.SpawnConfig{MaxParallel: 5, MaxSwarmParallel: limit})
+		if cfg.Spawn.MaxParallel != 5 || cfg.Spawn.MaxSwarmParallel != limit {
+			t.Fatalf("swarm limit %d: got %+v", limit, cfg.Spawn)
+		}
+	}
+}
 
 func TestDefaultToolRegistryExaMCPSearchKeepsDefaultJinaReader(t *testing.T) {
 	cfg := &config.Config{}

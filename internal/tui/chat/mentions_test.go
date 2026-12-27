@@ -1100,6 +1100,22 @@ func TestMentionPopupKeepsInitialAndPopulatedHeightStable(t *testing.T) {
 	}
 }
 
+func TestMentionPopupRendersScrolledWindow(t *testing.T) {
+	m := newTestChatModel(false)
+	m.width = 80
+	m.mentionIndex = &mentions.Snapshot{}
+	m.mentionPopup = mentionPopupModel{visible: true, selected: composer.MentionDisplayLimit}
+	for i, path := range []string{"first.go", "second.go", "third.go", "fourth.go", "fifth.go", "sixth.go", "seventh.go", "eighth.go", "ninth.go", "tenth.go"} {
+		m.mentionIndex.Candidates = append(m.mentionIndex.Candidates, testMentionCandidate(path))
+		m.mentionPopup.matches = append(m.mentionPopup.matches, mentions.Match{Candidate: i})
+	}
+	content := ui.StripANSI(m.renderMentionPopup())
+	if strings.Contains(content, "first.go") || strings.Contains(content, "tenth.go") ||
+		!strings.Contains(content, "second.go") || !strings.Contains(content, "› ninth.go") {
+		t.Fatalf("unexpected scrolled mention window: %q", content)
+	}
+}
+
 func TestMentionPopupUsesPortablePathMarkers(t *testing.T) {
 	m := newTestChatModel(false)
 	prepareMentionPopup(m, t.TempDir(), "review @go", mentions.Candidate{Path: "go.mod", Kind: mentions.KindFile})

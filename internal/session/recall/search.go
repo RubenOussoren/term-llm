@@ -306,9 +306,10 @@ func (src searchSource) prepare(ctx context.Context) (*sql.Stmt, error) {
 	if src.config.listing() {
 		return src.tx.PrepareContext(ctx, `SELECT s.id, `+searchSafeTitle+`, s.updated_at FROM sessions s WHERE s.id = ? AND `+src.filter)
 	}
+	// Preserve the existing size budgets, but don't load the indexed text:
+	// hits are derived only from the allowlisted projection of parts.
 	query := `SELECT m.id,m.sequence,m.role,m.created_at,
 CASE WHEN ` + searchPayloadBytes + ` <= ? THEN m.parts ELSE '' END,
-CASE WHEN ` + searchPayloadBytes + ` <= ? THEN m.text_content END,
 COALESCE(m.client_message_id,''), ` + searchPayloadBytes + `, ` + searchSafeID + `, ` + searchSafeTitle + `, s.updated_at
 FROM messages m JOIN sessions s ON s.id = m.session_id
 WHERE m.id = ? AND ` + src.filter + ` AND ` + visibleSQL()
@@ -322,14 +323,14 @@ func (src searchSource) load(ctx context.Context, key searchCandidate, maxBytes 
 	if src.config.listing() {
 		return src.loadListing(ctx, key.listingID)
 	}
-	args := append([]any{maxBytes, maxBytes, key.id}, src.args...)
+	args := append([]any{maxBytes, key.id}, src.args...)
 	if src.config.role != "" {
 		args = append(args, src.config.role)
 	}
 	var m row
 	var meta searchMetadata
 	var size int
-	err := src.stmt.QueryRowContext(ctx, args...).Scan(&m.ID, &m.Sequence, &m.Role, &m.Time, &m.Parts, &m.Text, &m.ClientID, &size, &meta.id, &meta.title, &meta.updated)
+	err := src.stmt.QueryRowContext(ctx, args...).Scan(&m.ID, &m.Sequence, &m.Role, &m.Time, &m.Parts, &m.ClientID, &size, &meta.id, &meta.title, &meta.updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return searchResult{}, 0, nil
 	}

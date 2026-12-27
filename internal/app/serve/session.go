@@ -107,11 +107,12 @@ func ResolveSettingsInDir(cfg *config.Config, agent *agents.Agent, cli CLIFlags,
 			s.Scripts = append(s.Scripts, agent.Shell.Scripts[k])
 		}
 		s.Spawn = tools.SpawnConfig{
-			MaxParallel:    agent.Spawn.MaxParallel,
-			MaxDepth:       agent.Spawn.MaxDepth,
-			DefaultTimeout: agent.Spawn.DefaultTimeout,
-			AllowedAgents:  append([]string(nil), agent.Spawn.AllowedAgents...),
-			AgentModels:    appruntime.CloneStringMap(agent.Spawn.AgentModels),
+			MaxParallel:      agent.Spawn.MaxParallel,
+			MaxSwarmParallel: agent.Spawn.MaxSwarmParallel,
+			MaxDepth:         agent.Spawn.MaxDepth,
+			DefaultTimeout:   agent.Spawn.DefaultTimeout,
+			AllowedAgents:    append([]string(nil), agent.Spawn.AllowedAgents...),
+			AgentModels:      appruntime.CloneStringMap(agent.Spawn.AgentModels),
 		}
 		s.AgentDir = agent.SourcePath
 		s.CustomTools = agent.Tools.Custom

@@ -2,6 +2,7 @@ package opencompat
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -58,5 +59,22 @@ func BenchmarkBuildCompatTools(b *testing.B) {
 		if len(tools) != len(specs) {
 			b.Fatalf("got %d tools, want %d", len(tools), len(specs))
 		}
+	}
+}
+
+func BenchmarkBuildCompatMessagesLargeImage(b *testing.B) {
+	messages := []Message{{
+		Role: RoleUser,
+		Parts: []Part{{
+			Type: PartImage,
+			ImageData: &ToolImageData{
+				MediaType: "image/png",
+				Base64:    strings.Repeat("aGVs", 1<<18),
+			},
+		}},
+	}}
+	b.ReportAllocs()
+	for b.Loop() {
+		buildCompatMessages(messages)
 	}
 }

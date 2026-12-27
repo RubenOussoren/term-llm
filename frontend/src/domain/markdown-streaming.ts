@@ -87,46 +87,34 @@ export function elasticStreamingStep(
   };
 }
 
-function fenceMarker(line: unknown): Fence | null {
-  const match = String(line || '').match(/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/);
+function fenceMarker(line: string): Fence | null {
+  const match = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/);
   if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
   return { char: match[1][0] as Fence['char'], width: match[1].length };
 }
-function isFenceClose(line: unknown, active: Fence | null): boolean {
-  if (!active) return false;
-  const trimmed = String(line || '').replace(/^[ \t]{0,3}/, '');
-  let width = 0;
-  while (width < trimmed.length && trimmed[width] === active.char) width += 1;
-  return width >= active.width && /^[ \t]*$/.test(trimmed.slice(width));
+function isFenceClose(line: string, active: Fence, minWidth = active.width): boolean {
+  const marker = line.match(/^[ \t]{0,3}(`+|~+)[ \t]*$/)?.[1];
+  return !!marker && marker[0] === active.char && marker.length >= minWidth;
 }
-function scanFenceState(
-  text: unknown,
-  position = String(text || '').length,
-): { active: Fence | null; count: number } {
+export function isInCodeBlockFast(text: unknown, position: number): boolean {
   const value = String(text || '');
   const limit = Math.max(0, Math.min(value.length, Number(position) || 0));
+  return scanFenceLines(value, limit);
+}
+
+function scanFenceLines(value: string, limit: number, output?: string[]): boolean {
   let active: Fence | null = null;
-  let count = 0;
   let lineStart = 0;
   for (let index = 0; index <= limit; index += 1) {
     if (index !== limit && value.charCodeAt(index) !== 10) continue;
     const line = value.slice(lineStart, index);
-    const marker = fenceMarker(line);
-    if (marker) {
-      if (!active) {
-        active = marker;
-        count += 1;
-      } else if (marker.char === active.char && isFenceClose(line, active)) {
-        active = null;
-        count += 1;
-      }
-    }
+    const wasActive: Fence | null = active;
+    if (!active) active = fenceMarker(line);
+    else if (isFenceClose(line, active)) active = null;
+    output?.push(wasActive || active ? ' '.repeat(line.length) : line);
     lineStart = index + 1;
   }
-  return { active, count };
-}
-export function isInCodeBlockFast(text: unknown, position: number): boolean {
-  return Boolean(scanFenceState(text, position).active);
+  return active !== null;
 }
 
 /** Finds an opening fence whose line is complete but whose closing line has not
@@ -134,30 +122,13 @@ export function isInCodeBlockFast(text: unknown, position: number): boolean {
  * mutable: a later character can still turn it back into code. */
 export function findActiveFencedCodeBlock(text: unknown): ActiveFencedCodeBlock | null {
   const value = String(text || '');
-  let active:
-    | (Fence & { sourceStart: number; contentStart: number; indent: number; language: string })
-    | null = null;
-  let lineStart = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    if (value.charCodeAt(index) !== 10) continue;
-    const line = value.slice(lineStart, index).replace(/\r$/, '');
-    const marker = fenceMarker(line);
-    if (!active && marker) {
-      const indent = line.match(/^[ \t]{0,3}/)?.[0].length || 0;
-      const info = line.slice(indent + marker.width).trim();
-      active = {
-        ...marker,
-        sourceStart: lineStart,
-        contentStart: index + 1,
-        indent,
-        language: info.split(/\s+/, 1)[0] || '',
-      };
-    } else if (active && marker?.char === active.char && isFenceClose(line, active)) {
-      active = null;
-    }
-    lineStart = index + 1;
+  let block = findNextFencedCodeBlock(value);
+  while (block) {
+    const { closeEnd } = inspectFencedCodeBlock(value, block);
+    if (closeEnd === null) return block;
+    block = findNextFencedCodeBlock(value, closeEnd);
   }
-  return active ? { type: 'fenced-code', ...active } : null;
+  return null;
 }
 
 export function findNextFencedCodeBlock(text: unknown, from = 0): ActiveFencedCodeBlock | null {
@@ -196,48 +167,34 @@ export function inspectFencedCodeBlock(
 ): FencedCodeInspection {
   const value = String(text || '');
   let lineStart = active.contentStart;
-  for (let index = lineStart; index <= value.length; index += 1) {
-    const complete = index < value.length ? value.charCodeAt(index) === 10 : finalized;
-    if (!complete) continue;
-    const line = value.slice(lineStart, index).replace(/\r$/, '');
-    const marker = fenceMarker(line);
-    if (marker?.char === active.char && isFenceClose(line, active)) {
-      return {
-        closeStart: lineStart,
-        closeEnd: index < value.length ? index + 1 : index,
-        contentEnd: lineStart,
-      };
+  while (lineStart <= value.length) {
+    const newline = value.indexOf('\n', lineStart);
+    if (newline < 0 && !finalized) break;
+    const end = newline < 0 ? value.length : newline;
+    const first = value[lineStart];
+    if (first === active.char || first === ' ' || first === '\t') {
+      const line = value.slice(lineStart, end).replace(/\r$/, '');
+      if (isFenceClose(line, active)) {
+        return {
+          closeStart: lineStart,
+          closeEnd: newline < 0 ? end : end + 1,
+          contentEnd: lineStart,
+        };
+      }
     }
-    lineStart = index + 1;
+    lineStart = end + 1;
   }
 
   // Do not append an incomplete line that can still become the closing fence.
-  const pending = value.slice(lineStart);
-  const trimmed = pending.replace(/^[ \t]{0,3}/, '');
-  const run = trimmed.match(new RegExp(`^\\${active.char}+[ \\t]*$`));
-  const contentEnd = run ? lineStart : value.length;
+  const contentEnd = isFenceClose(value.slice(lineStart), active, 1) ? lineStart : value.length;
   return { closeStart: null, closeEnd: null, contentEnd };
 }
 
 function withoutFencedCode(text: unknown): string {
   const value = String(text || '');
   const output: string[] = [];
-  let active: Fence | null = null;
-  let lineStart = 0;
-  for (let index = 0; index <= value.length; index += 1) {
-    if (index !== value.length && value.charCodeAt(index) !== 10) continue;
-    const line = value.slice(lineStart, index);
-    const marker = fenceMarker(line);
-    const wasActive = Boolean(active);
-    if (marker) {
-      if (!active) active = marker;
-      else if (marker.char === active.char && isFenceClose(line, active)) active = null;
-    }
-    output.push(wasActive || marker ? ' '.repeat(line.length) : line);
-    if (index < value.length) output.push('\n');
-    lineStart = index + 1;
-  }
-  return output.join('');
+  scanFenceLines(value, value.length, output);
+  return output.join('\n');
 }
 const whitespace = (character: string | undefined): boolean =>
   character == null || /\s/.test(character);

@@ -16,26 +16,26 @@ const (
 
 type nativeSwarmTool interface {
 	core.Tool
-	SwarmAvailable(context.Context) bool
+	SwarmLimit(context.Context) int
 	RunSwarm(context.Context, json.RawMessage, func(func() error)) (core.ToolOutput, error)
 }
 
-func (c *nestedCell) SwarmEnabled(ctx context.Context) bool {
-	return c.swarmSpawn(ctx) != nil && c.swarmBinding(swarmWaitName) != nil
+func (c *nestedCell) SwarmLimit(ctx context.Context) int {
+	if tool := c.swarmSpawn(); tool != nil {
+		return tool.SwarmLimit(ctx)
+	}
+	return 0
 }
 
 func (c *nestedCell) CallSwarm(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	return c.call(ctx, swarmSpawnName, args, true)
 }
 
-func (c *nestedCell) swarmSpawn(ctx context.Context) nativeSwarmTool {
-	if !c.background {
+func (c *nestedCell) swarmSpawn() nativeSwarmTool {
+	if !c.background || c.swarmBinding(swarmWaitName) == nil {
 		return nil
 	}
-	tool, ok := c.swarmBinding(swarmSpawnName).(nativeSwarmTool)
-	if !ok || !tool.SwarmAvailable(ctx) {
-		return nil
-	}
+	tool, _ := c.swarmBinding(swarmSpawnName).(nativeSwarmTool)
 	return tool
 }
 
@@ -58,8 +58,8 @@ func (c *nestedCell) swarmBinding(name string) core.Tool {
 }
 
 func (c *nestedCell) swarmOverride(ctx context.Context) (core.Tool, error) {
-	tool := c.swarmSpawn(ctx)
-	if tool == nil || c.swarmBinding(swarmWaitName) == nil {
+	tool := c.swarmSpawn()
+	if tool == nil || tool.SwarmLimit(ctx) <= 0 {
 		return nil, &codemode.Error{Code: "permission_denied", Message: "swarm requires admitted native spawn_agent and wait_agent"}
 	}
 	if _, err := c.identity(ctx, swarmWaitName); err != nil {

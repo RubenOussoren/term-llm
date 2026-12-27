@@ -119,3 +119,26 @@ func TestMentionSnapshotRejectsNewRootWhenAllCacheEntriesBuild(t *testing.T) {
 		t.Fatalf("cache entries = %d, max = %d", len(s.mentionsByRoot), serveMentionCacheMaxEntries)
 	}
 }
+
+func TestMentionWireTokenOffsetsAroundCaret(t *testing.T) {
+	const prefix, before, after = "🙂 café\n", "@📁x", "🙂z"
+	const text = prefix + before + after + " suffix"
+	const cursor = len(prefix + before)
+	for _, tt := range []struct {
+		name, tail string
+		endUTF16   int
+	}{
+		{"file ends at caret", "", 12},
+		{"model extends past caret", after, 15},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mentionWireToken(text, cursor, 12, mentions.ActiveToken{
+				Start: len(prefix), End: cursor + len(tt.tail), Query: "📁x",
+			})
+			want := Token{StartUTF16: 8, EndUTF16: tt.endUTF16, Query: "📁x"}
+			if *got != want {
+				t.Fatalf("token = %+v, want %+v", *got, want)
+			}
+		})
+	}
+}

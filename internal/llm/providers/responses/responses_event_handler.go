@@ -144,18 +144,16 @@ func fastResponsesJSONEventType(data []byte) (string, bool) {
 		return "", false
 	}
 	i = skipJSONWhitespace(data, i+1)
-	if i >= len(data) || data[i] == '}' {
+	// The hottest WebSocket frame has a compact type field. Return the
+	// constant rather than scanning the field and allocating a type string.
+	if bytes.HasPrefix(data[i:], []byte(`"type":"response.output_text.delta"`)) {
+		return "response.output_text.delta", true
+	}
+	const typeKey = `"type"`
+	if !bytes.HasPrefix(data[i:], []byte(typeKey)) {
 		return "", false
 	}
-
-	keyEnd, err := skipJSONString(data, i)
-	if err != nil {
-		return "", false
-	}
-	if !bytes.Equal(data[i:keyEnd], []byte(`"type"`)) {
-		return "", false
-	}
-	i = skipJSONWhitespace(data, keyEnd)
+	i = skipJSONWhitespace(data, i+len(typeKey))
 	if i >= len(data) || data[i] != ':' {
 		return "", false
 	}

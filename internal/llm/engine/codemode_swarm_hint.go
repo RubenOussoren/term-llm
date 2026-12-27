@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	swarmHint      = "\nSwarm orchestration: When the user requests a swarm or many parallel agents, prefer swarm.run() over individual spawn_agent calls. Run `return swarm.help()` first. Supports up to 128 workers, per-worker prompts, model overrides, concurrency limits, and shared coordination tools."
+	swarmHint      = "\nSwarm orchestration: When the user requests a swarm or many parallel agents, prefer swarm.run() over individual spawn_agent calls. Run `return swarm.help()` first. Supports rosters of up to 128 workers (see help for host concurrency), per-worker prompts, model overrides, concurrency limits, and shared coordination tools."
 	swarmSpawnHint = "\nFor swarms or large batches of agents, prefer swarm.run() via spawn_script."
 )
 
@@ -36,7 +36,7 @@ func (e *Engine) addSwarmHint(ctx context.Context, req *core.Request) {
 		}
 		if name == swarmSpawnName {
 			native, ok := tool.(nativeSwarmTool)
-			if !ok || !native.SwarmAvailable(ctx) {
+			if !ok || native.SwarmLimit(ctx) <= 0 {
 				return
 			}
 		}

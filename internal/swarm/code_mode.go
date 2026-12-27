@@ -31,8 +31,8 @@ func ParseCodeMode(ctx context.Context, raw json.RawMessage) (Plan, CodeOptions,
 	}); err != nil {
 		return Plan{}, CodeOptions{}, fmt.Errorf("swarm.run options: %w", err)
 	}
-	if opts.Concurrency < 0 || opts.Concurrency > maxSwarmMembers {
-		return Plan{}, CodeOptions{}, fmt.Errorf("swarm concurrency must be between 0 and %d", maxSwarmMembers)
+	if opts.Concurrency < 0 || opts.Concurrency > MaxMembers {
+		return Plan{}, CodeOptions{}, fmt.Errorf("swarm concurrency must be between 0 and %d", MaxMembers)
 	}
 	if opts.MaxTurns < 0 {
 		return Plan{}, CodeOptions{}, fmt.Errorf("swarm max_turns must not be negative")
@@ -67,8 +67,8 @@ func decodeCodeAssignments(rawAgents []json.RawMessage) ([]Assignment, error) {
 	if rawAgents == nil {
 		return nil, fmt.Errorf("swarm.run requires either source or an agents array")
 	}
-	if len(rawAgents) > maxSwarmMembers {
-		return nil, fmt.Errorf("swarm cannot exceed %d members", maxSwarmMembers)
+	if len(rawAgents) > MaxMembers {
+		return nil, fmt.Errorf("swarm cannot exceed %d members", MaxMembers)
 	}
 	assignments := make([]Assignment, len(rawAgents))
 	for i, raw := range rawAgents {

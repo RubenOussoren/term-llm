@@ -11,9 +11,19 @@ import (
 	"github.com/term-llm/term-llm/internal/swarm"
 )
 
-// SwarmAvailable reports whether this tool can host Code Mode swarms.
-func (t *SpawnAgentTool) SwarmAvailable(ctx context.Context) bool {
-	return !agentLifecycleRestricted(ctx) && t.swarmAvailability() == nil
+func (c SpawnConfig) swarmLimit() int {
+	if c.MaxSwarmParallel <= 0 {
+		return min(c.MaxParallel, swarm.MaxMembers)
+	}
+	return min(c.MaxSwarmParallel, swarm.MaxMembers)
+}
+
+// SwarmLimit reports the host concurrency ceiling, or zero if unavailable.
+func (t *SpawnAgentTool) SwarmLimit(ctx context.Context) int {
+	if agentLifecycleRestricted(ctx) || t.swarmAvailability() != nil {
+		return 0
+	}
+	return t.config.swarmLimit()
 }
 
 func (t *SpawnAgentTool) swarmAvailability() error {
@@ -65,19 +75,7 @@ func (t *SpawnAgentTool) RunSwarm(ctx context.Context, raw json.RawMessage, stag
 			mu.Unlock()
 		}
 	}
-	results := make([]swarm.Result, 0, len(plan.Members))
-	err = swarm.Execute(ctx, plan, opts.Concurrency, t.swarmWorker(opts, stageResult), func(result swarm.Result) error {
-		results = append(results, result)
-		return nil
-	})
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return core.ToolOutput{}, ctxErr
-	}
-	// A complete execution may report member failures; those belong in the receipt.
-	if err != nil && len(results) != len(plan.Members) {
-		return core.ToolOutput{}, err
-	}
-	receipt, err := swarm.CodeReceipt(core.NewSyntheticToolCallID(), plan, results)
+	receipt, err := swarm.ExecuteCodeMode(ctx, plan, opts.Concurrency, t.swarmWorker(opts, stageResult))
 	if err != nil {
 		return core.ToolOutput{}, err
 	}

@@ -12,6 +12,21 @@ import (
 	"github.com/term-llm/term-llm/internal/testutil/must"
 )
 
+func TestMergeSwarmParallelPreference(t *testing.T) {
+	a := Agent{Spawn: SpawnConfig{MaxParallel: 5, MaxSwarmParallel: 50}}
+	parallel := 4
+	a.Merge(config.AgentPreference{SpawnMaxParallel: &parallel})
+	if a.Spawn.MaxSwarmParallel != 50 {
+		t.Fatal("ordinary spawn preference changed swarm limit")
+	}
+	for _, limit := range []int{12, 0} {
+		a.Merge(config.AgentPreference{SpawnMaxSwarmParallel: &limit})
+		if a.Spawn.MaxParallel != 4 || a.Spawn.MaxSwarmParallel != limit {
+			t.Fatalf("swarm override %d: got %+v", limit, a.Spawn)
+		}
+	}
+}
+
 func TestAgentAllowedModels(t *testing.T) {
 	agent := &Agent{Name: "reviewer", AllowedModels: []string{"openai:gpt-5.6-sol", "anthropic:*"}}
 	must.NoErr(t, agent.Validate(), "Validate() error")

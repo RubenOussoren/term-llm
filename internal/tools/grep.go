@@ -425,52 +425,6 @@ func pendingToBlock(p *pendingMatch) matchBlock {
 	return matchBlock{p.filePath, lines}
 }
 
-// mergeBlocks combines two matchBlocks into one, deduplicating shared lines.
-// Lines present in both blocks are shown once; a line that is a match in
-// either block is marked as a match in the result.
-func mergeBlocks(a, b matchBlock) matchBlock {
-	byNum := make(map[int]int, len(a.lines)+len(b.lines)) // lineNum → slice index
-	merged := make([]blockLine, 0, len(a.lines)+len(b.lines))
-	for _, l := range a.lines {
-		byNum[l.number] = len(merged)
-		merged = append(merged, l)
-	}
-	for _, l := range b.lines {
-		if idx, ok := byNum[l.number]; ok {
-			if l.isMatch {
-				merged[idx].isMatch = true
-			}
-		} else {
-			byNum[l.number] = len(merged)
-			merged = append(merged, l)
-		}
-	}
-	sort.Slice(merged, func(i, j int) bool {
-		return merged[i].number < merged[j].number
-	})
-	return matchBlock{a.filePath, merged}
-}
-
-// pendingsToBlocks converts raw parsed matches to display blocks, merging
-// adjacent matches whose context windows overlap or are contiguous.
-func pendingsToBlocks(pending []pendingMatch) []matchBlock {
-	var blocks []matchBlock
-	for i := range pending {
-		b := pendingToBlock(&pending[i])
-		if len(blocks) > 0 && blocks[len(blocks)-1].filePath == b.filePath {
-			last := blocks[len(blocks)-1]
-			lastLine := last.lines[len(last.lines)-1].number
-			firstLine := b.lines[0].number
-			if firstLine <= lastLine+1 {
-				blocks[len(blocks)-1] = mergeBlocks(last, b)
-				continue
-			}
-		}
-		blocks = append(blocks, b)
-	}
-	return blocks
-}
-
 // blockToGrepMatch converts a matchBlock to a GrepMatch for external use.
 func blockToGrepMatch(b matchBlock) GrepMatch {
 	var sb strings.Builder

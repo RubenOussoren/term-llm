@@ -1694,15 +1694,13 @@ export function Transcript() {
       pending={store.branchStore.pending(sessionId || '')}
     />
   );
-  const lastTurn = useMemo(
-    () =>
-      messages.reduce(
-        (last, message, index) =>
-          message.role === 'user' || message.role === 'assistant' ? index : last,
-        -1,
-      ),
-    [messages],
-  );
+  const lastTurn = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const role = messages[i].role;
+      if (role === 'user' || role === 'assistant') return i;
+    }
+    return -1;
+  }, [messages]);
   const livenessText = activeRun?.run.responseId.startsWith('pending_')
     ? 'Waiting for server confirmation…'
     : 'Response stream interrupted — reconnecting…';

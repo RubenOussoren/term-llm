@@ -169,6 +169,31 @@ agents: {}
 	}
 }
 
+func TestSpawnMaxSwarmParallelPreference(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const key = "spawn_max_swarm_parallel"
+	if !IsKnownKey("agents.preferences.developer." + key) {
+		t.Fatal("swarm limit preference not recognized")
+	}
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{{"12", 12}, {"0", 0}} {
+		must.NoErr(t, must.ErrOf(SetAgentPreference("developer", key, tc.value)))
+		cfg, err := loadUnresolved()
+		must.NoErr(t, err)
+		pref := cfg.Agents.Preferences["developer"]
+		if agentPreferenceEmpty(pref) || pref.SpawnMaxSwarmParallel == nil || *pref.SpawnMaxSwarmParallel != tc.want {
+			t.Fatalf("swarm limit %s did not round-trip: %+v", tc.value, pref)
+		}
+	}
+	for _, value := range []string{"-1", "invalid"} {
+		if _, err := SetAgentPreference("developer", key, value); err == nil {
+			t.Errorf("accepted invalid swarm limit %q", value)
+		}
+	}
+}
+
 func TestClearAgentPreferencesWithoutConfigFile(t *testing.T) {
 	configHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configHome)

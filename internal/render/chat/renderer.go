@@ -2,7 +2,6 @@ package chat
 
 import (
 	"strings"
-	"sync"
 
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -10,12 +9,6 @@ import (
 	"github.com/term-llm/term-llm/internal/subagentview"
 	"github.com/term-llm/term-llm/internal/ui"
 )
-
-// historyBuilderPool reuses strings.Builder instances across renderHistory
-// calls to reduce per-frame allocations in the hot render path.
-var historyBuilderPool = sync.Pool{
-	New: func() any { return new(strings.Builder) },
-}
 
 const (
 	fnv64Offset = 14695981039346656037
@@ -208,9 +201,8 @@ func (r *Renderer) renderHistory(state RenderState) string {
 
 	// Render visible conversation roles plus compact path-note activity. Other
 	// developer/system/tool messages remain inspector-only.
-	b := historyBuilderPool.Get().(*strings.Builder)
-	b.Reset()
-	defer historyBuilderPool.Put(b)
+	// Collect immutable blocks so Join can size the transcript exactly.
+	chunks := make([]string, 0, max(0, end-start))
 	reasoningOrdinal := 0
 	lineCursor := 0
 	trailingNewlines := 0
@@ -234,7 +226,9 @@ func (r *Renderer) renderHistory(state RenderState) string {
 		if block.Rendered != "" {
 			if hasPreviousRenderedSegment && block.HasSegmentTypes {
 				padding := ui.NewlinePadding(trailingNewlines, ui.SegmentBoundaryTrailingNewlines(previousLastType, block.FirstSegmentType))
-				b.WriteString(padding)
+				if padding != "" {
+					chunks = append(chunks, padding)
+				}
 				lineCursor += len(padding)
 				trailingNewlines += len(padding)
 			}
@@ -257,7 +251,7 @@ func (r *Renderer) renderHistory(state RenderState) string {
 				r.lastReasoningLineOrdinals[blockStartLine+offset] = reasoningOrdinal + offsetIdx
 			}
 			r.recordScriptBlockHeaders(block, blockStartLine)
-			b.WriteString(block.Rendered)
+			chunks = append(chunks, block.Rendered)
 			lineCursor += strings.Count(block.Rendered, "\n")
 			trailingNewlines = ui.CountTrailingNewlines(block.Rendered)
 			if block.HasSegmentTypes {
@@ -268,9 +262,7 @@ func (r *Renderer) renderHistory(state RenderState) string {
 		reasoningOrdinal += block.ReasoningCount
 	}
 
-	// Clone so the returned string doesn't share the builder's backing
-	// array, which will be overwritten when the pool reuses this builder.
-	return strings.Clone(b.String())
+	return strings.Join(chunks, "")
 }
 
 // ReasoningLineOrdinalsSnapshot returns a copy of the history line-to-reasoning

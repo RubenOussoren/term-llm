@@ -408,6 +408,17 @@ func TestRenderDiffSegmentGroupedOutput(t *testing.T) {
 	}
 }
 
+func BenchmarkRenderDiffSegmentLargeReplacement(b *testing.B) {
+	common := strings.Repeat("value + ", 10)
+	oldContent := strings.Repeat("result := "+common+"before\n", 500)
+	newContent := strings.Repeat("result := "+common+"after\n", 500)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		RenderDiffSegmentWithOperation("test.go", oldContent, newContent, 120, 1, "")
+	}
+}
+
 func TestWrapDiffLine_DoesNotOverWrapWideRunes(t *testing.T) {
 	// Three emoji are 6 terminal cells total (each emoji is width 2).
 	// With contentWidth=6, this should stay on a single wrapped line.

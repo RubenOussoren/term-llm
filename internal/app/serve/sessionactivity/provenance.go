@@ -2,6 +2,7 @@ package sessionactivity
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 
@@ -93,7 +94,7 @@ func jobReferences(messages []session.Message) []jobReference {
 					add(jobReference{JobID: value.JobID, RunID: value.RunID, Agent: value.AgentName, Title: labels[result.ID]})
 				}
 			case tools.WaitForJobsToolName:
-				var values []tools.QueuedJobResult
+				var values []waitJobProvenance
 				if json.Unmarshal([]byte(result.Content), &values) == nil {
 					for _, value := range values {
 						if value.RunID == "" {
@@ -113,6 +114,26 @@ func jobReferences(messages []session.Message) []jobReference {
 		return strings.Compare(out[i].JobID+":"+out[i].RunID, out[j].JobID+":"+out[j].RunID) < 0
 	})
 	return out
+}
+
+// Keep the persisted receipt's type checks without materializing output strings
+// that are not needed to establish membership.
+type waitJobProvenance struct {
+	tools.QueuedJobResult
+	Response discardReceiptString `json:"response"`
+	Stdout   discardReceiptString `json:"stdout"`
+	Error    discardReceiptString `json:"error"`
+}
+
+type discardReceiptString struct{}
+
+func (*discardReceiptString) UnmarshalJSON(value []byte) error {
+	// encoding/json already validated the token; both string and null are
+	// accepted by an ordinary string field.
+	if value[0] == '"' || value[0] == 'n' {
+		return nil
+	}
+	return errors.New("expected receipt output string or null")
 }
 
 // An explicit short label is presentation metadata, never membership evidence.

@@ -315,10 +315,11 @@ type AgentPreference struct {
 	ShellAutoRun *bool    `mapstructure:"shell_auto_run,omitempty" yaml:"shell_auto_run,omitempty"`
 
 	// Spawn settings
-	SpawnMaxParallel   *int     `mapstructure:"spawn_max_parallel,omitempty" yaml:"spawn_max_parallel,omitempty"`
-	SpawnMaxDepth      *int     `mapstructure:"spawn_max_depth,omitempty" yaml:"spawn_max_depth,omitempty"`
-	SpawnTimeout       *int     `mapstructure:"spawn_timeout,omitempty" yaml:"spawn_timeout,omitempty"`
-	SpawnAllowedAgents []string `mapstructure:"spawn_allowed_agents,omitempty" yaml:"spawn_allowed_agents,omitempty"`
+	SpawnMaxParallel      *int     `mapstructure:"spawn_max_parallel,omitempty" yaml:"spawn_max_parallel,omitempty"`
+	SpawnMaxSwarmParallel *int     `mapstructure:"spawn_max_swarm_parallel,omitempty" yaml:"spawn_max_swarm_parallel,omitempty"`
+	SpawnMaxDepth         *int     `mapstructure:"spawn_max_depth,omitempty" yaml:"spawn_max_depth,omitempty"`
+	SpawnTimeout          *int     `mapstructure:"spawn_timeout,omitempty" yaml:"spawn_timeout,omitempty"`
+	SpawnAllowedAgents    []string `mapstructure:"spawn_allowed_agents,omitempty" yaml:"spawn_allowed_agents,omitempty"`
 
 	// Model allowlist: replaces the agent definition's allowed_models when set.
 	AllowedModels []string `mapstructure:"allowed_models,omitempty" yaml:"allowed_models,omitempty"`
@@ -1914,20 +1915,21 @@ func GuardianEscalationLogPath() (string, error) {
 
 // KnownAgentPreferenceKeys contains valid keys for agent preference configurations
 var KnownAgentPreferenceKeys = map[string]bool{
-	"provider":             true,
-	"model":                true,
-	"tools_enabled":        true,
-	"tools_disabled":       true,
-	"mcp":                  true,
-	"shell_allow":          true,
-	"shell_auto_run":       true,
-	"spawn_max_parallel":   true,
-	"spawn_max_depth":      true,
-	"spawn_timeout":        true,
-	"spawn_allowed_agents": true,
-	"allowed_models":       true,
-	"max_turns":            true,
-	"search":               true,
+	"provider":                 true,
+	"model":                    true,
+	"tools_enabled":            true,
+	"tools_disabled":           true,
+	"mcp":                      true,
+	"shell_allow":              true,
+	"shell_auto_run":           true,
+	"spawn_max_parallel":       true,
+	"spawn_max_swarm_parallel": true,
+	"spawn_max_depth":          true,
+	"spawn_timeout":            true,
+	"spawn_allowed_agents":     true,
+	"allowed_models":           true,
+	"max_turns":                true,
+	"search":                   true,
 }
 
 // IsKnownKey checks if a key path is a known configuration key
@@ -2041,7 +2043,7 @@ func agentPreferenceValues(key, value string) ([]configValue, error) {
 			provider, model := ParseProviderModel(value)
 			return []configValue{{"provider", provider}, {"model", model}}, nil
 		}
-	case "max_turns", "spawn_max_parallel", "spawn_max_depth", "spawn_timeout":
+	case "max_turns", "spawn_max_parallel", "spawn_max_swarm_parallel", "spawn_max_depth", "spawn_timeout":
 		var intVal int
 		if _, err := fmt.Sscanf(value, "%d", &intVal); err != nil {
 			return nil, fmt.Errorf("invalid integer value for %s: %s", key, value)

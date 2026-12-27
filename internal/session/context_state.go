@@ -259,13 +259,18 @@ func markCompactionDisplayTailsForPersistence(messages []Message) ([]Message, []
 			}
 			continue
 		}
-		if fingerprints == nil {
-			fingerprints = make([]string, len(out))
-			for j := range out {
-				fingerprints[j] = messageDisplayFingerprint(out[j])
+		start, dupLen := -1, 0
+		// Initial scrollback can start at the summary. Without preceding
+		// history, there is no duplicate suffix to fingerprint or match.
+		if i > 0 && i+1 < len(out) {
+			if fingerprints == nil {
+				fingerprints = make([]string, len(out))
+				for j := range out {
+					fingerprints[j] = messageDisplayFingerprint(out[j])
+				}
 			}
+			start, dupLen = compactionDuplicateTailRange(out, fingerprints, i)
 		}
-		start, dupLen := compactionDuplicateTailRange(out, fingerprints, i)
 		if dupLen > 0 {
 			// The rows from just after the summary through the retained raw suffix
 			// are compacted active context. They remain in m.messages / active loads,
@@ -307,10 +312,6 @@ func persistedCompactionTailAlreadyMarked(messages []Message, summaryIdx int) bo
 }
 
 func compactionDuplicateTailRange(messages []Message, fingerprints []string, summaryIdx int) (int, int) {
-	if summaryIdx <= 0 || summaryIdx+1 >= len(messages) {
-		return -1, 0
-	}
-
 	candidates := []int{summaryIdx + 1}
 	if IsSyntheticCompactionAckMessage(messages[summaryIdx+1]) {
 		candidates = append(candidates, summaryIdx+2)

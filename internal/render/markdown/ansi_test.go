@@ -500,6 +500,20 @@ func TestRenderTable_WrappedPlainCellKeepsTextStyleOnContinuationLines(t *testin
 	}
 }
 
+func TestWrapANSISingleWord(t *testing.T) {
+	const start, reset = "\x1b[1m", "\x1b[0m"
+	for _, tc := range []struct{ input, want string }{
+		{"abcdefgh", "abc\ndef\ngh"},
+		{start + "abcdefgh" + reset, start + "abc" + reset + "\n" + start + "def" + reset + "\n" + start + "gh" + reset},
+		{start + "abc" + reset, start + "abc" + reset},
+		{"ab cd", "ab\ncd"},
+	} {
+		if got := wrapANSI(tc.input, 3); got != tc.want {
+			t.Errorf("wrapANSI(%q, 3) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestContainANSIStylesPerLine_ReplaysAdditiveStylesBeforeContinuationSGR(t *testing.T) {
 	const bold = "\x1b[1m"
 	const red = "\x1b[31m"

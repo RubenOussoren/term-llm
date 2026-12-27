@@ -20,10 +20,11 @@ type Host interface {
 }
 
 // SwarmHost is an optional Host capability available only in async cells.
-// SwarmEnabled controls exposure at startup; CallSwarm must enforce authority
-// at dispatch and return the JSON receipt without a tool result envelope.
+// SwarmLimit returns the concurrency ceiling at startup (zero disables the API).
+// CallSwarm must enforce authority at dispatch and return the JSON receipt
+// without a tool result envelope.
 type SwarmHost interface {
-	SwarmEnabled(context.Context) bool
+	SwarmLimit(context.Context) int
 	CallSwarm(context.Context, json.RawMessage) (json.RawMessage, error)
 }
 

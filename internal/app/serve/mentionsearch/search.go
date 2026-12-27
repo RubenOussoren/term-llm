@@ -130,9 +130,9 @@ func (s *Search) Handle(host Host, sessionID string, firstParty bool, w http.Res
 	response := Response{Items: []Item{}}
 	token, ok := mentions.ActiveTokenAt(req.Text, cursor)
 	if ok {
-		s.populateModelMentions(host, &response, req.Text, cursor, token)
+		s.populateModelMentions(host, &response, req.Text, cursor, req.CursorUTF16, token)
 		if !response.ModelOnly {
-			status, message := s.populateFileMentions(host, sessionID, firstParty, &response, r, req, token)
+			status, message := s.populateFileMentions(host, sessionID, firstParty, &response, r, req, cursor, token)
 			// A project or index error must not hide usable model rows, or
 			// prevent a loose model lookup from revalidating pending catalogs.
 			if status != http.StatusOK && len(response.ModelItems) == 0 && !response.ModelsPending {
@@ -148,7 +148,7 @@ func (s *Search) Handle(host Host, sessionID string, firstParty bool, w http.Res
 	wire.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *Search) populateFileMentions(host Host, sessionID string, firstParty bool, response *Response, r *http.Request, req Request, token mentions.ActiveToken) (int, string) {
+func (s *Search) populateFileMentions(host Host, sessionID string, firstParty bool, response *Response, r *http.Request, req Request, cursor int, token mentions.ActiveToken) (int, string) {
 	root, err := host.MentionSearchRoot(r.Context(), sessionID, req.ProjectID, req.WorktreeDir, req.NoProject, firstParty)
 	if err != nil {
 		return http.StatusBadRequest, err.Error()
@@ -165,7 +165,7 @@ func (s *Search) populateFileMentions(host Host, sessionID string, firstParty bo
 	matches := snapshot.Search(r.Context(), token.Query, limit)
 	response.Items = mentionFileItems(snapshot, matches)
 	response.Active = true
-	response.Token = mentionWireToken(req.Text, token)
+	response.Token = mentionWireToken(req.Text, cursor, req.CursorUTF16, token)
 	response.IndexTruncated = snapshot.Truncated
 	return http.StatusOK, ""
 }
@@ -191,10 +191,14 @@ func mentionFileItems(snapshot *mentions.Snapshot, matches []mentions.Match) []I
 	return items
 }
 
-func mentionWireToken(text string, token mentions.ActiveToken) *Token {
-	start, _ := wire.ByteOffsetToUTF16Offset(text, token.Start)
-	end, _ := wire.ByteOffsetToUTF16Offset(text, token.End)
-	return &Token{StartUTF16: start, EndUTF16: end, Query: token.Query, Quoted: token.Quoted}
+func mentionWireToken(text string, cursor, cursorUTF16 int, token mentions.ActiveToken) *Token {
+	// Both parsers return a token spanning the validated caret. Count only
+	// the token's UTF-16 widths instead of scanning the composer prefix twice.
+	before := text[token.Start:cursor]
+	after := text[cursor:token.End]
+	startDelta, _ := wire.ByteOffsetToUTF16Offset(before, len(before))
+	endDelta, _ := wire.ByteOffsetToUTF16Offset(after, len(after))
+	return &Token{StartUTF16: cursorUTF16 - startDelta, EndUTF16: cursorUTF16 + endDelta, Query: token.Query, Quoted: token.Quoted}
 }
 
 func mentionMatchSegments(path string, positions []int) []Segment {

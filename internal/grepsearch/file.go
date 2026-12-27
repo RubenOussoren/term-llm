@@ -10,7 +10,12 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 )
+
+const scanBufferSize = 64 * 1024
+
+var scanBuffers = sync.Pool{New: func() any { return new([scanBufferSize]byte) }}
 
 // ErrNotRegular reports that a cancellable scan refused a non-regular file
 // (FIFO, socket, device or directory) that could block or never end.
@@ -100,7 +105,14 @@ func Scan(ctx context.Context, path string, re *regexp.Regexp, maxMatches int, v
 	}
 	var lines []string
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanBuffer := scanBuffers.Get().(*[scanBufferSize]byte)
+	defer func() {
+		// Text copies token data, so visitors can retain lines independently.
+		// Clear file data before making the buffer available to other scans.
+		clear(scanBuffer[:])
+		scanBuffers.Put(scanBuffer)
+	}()
+	scanner.Buffer(scanBuffer[:], 1024*1024)
 	for scanner.Scan() {
 		if err := check(); err != nil {
 			return err

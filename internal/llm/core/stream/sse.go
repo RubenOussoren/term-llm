@@ -131,7 +131,7 @@ func ReadLineBytes(reader *bufio.Reader) (line []byte, eof bool, err error) {
 			if owned != nil {
 				line = owned
 			}
-			return bytes.TrimRight(line, "\r\n"), false, nil
+			return trimLineEnding(line), false, nil
 		case errors.Is(readErr, bufio.ErrBufferFull):
 			continue
 		case errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF):
@@ -140,11 +140,18 @@ func ReadLineBytes(reader *bufio.Reader) (line []byte, eof bool, err error) {
 			} else if len(chunk) > 0 {
 				line = chunk
 			}
-			return bytes.TrimRight(line, "\r\n"), true, nil
+			return trimLineEnding(line), true, nil
 		default:
 			return nil, false, readErr
 		}
 	}
+}
+
+func trimLineEnding(line []byte) []byte {
+	for len(line) > 0 && (line[len(line)-1] == '\r' || line[len(line)-1] == '\n') {
+		line = line[:len(line)-1]
+	}
+	return line
 }
 
 // Field names and the terminal data marker used in SSE streams.

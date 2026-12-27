@@ -674,6 +674,24 @@ type bufferedRemoval struct {
 	lineNum int
 }
 
+type diffPair struct {
+	wsOnly  bool
+	useWord bool
+	oldSegs []diffSegment
+	newSegs []diffSegment
+}
+
+func analyzeDiffPair(old, new string) diffPair {
+	if isWhitespaceOnlyChange(old, new) {
+		return diffPair{wsOnly: true}
+	}
+	if shouldUseWordDiff(old, new) {
+		oldSegs, newSegs := wordDiff(old, new)
+		return diffPair{useWord: true, oldSegs: oldSegs, newSegs: newSegs}
+	}
+	return diffPair{}
+}
+
 func diffSegmentHeader(operation string) string {
 	if strings.EqualFold(operation, core.DiffOperationCreate) {
 		return "Create:"
@@ -791,30 +809,17 @@ func RenderDiffSegmentWithOperation(filePath, oldContent, newContent string, wid
 		// Pair removals with additions for word-diff analysis
 		pairs := min(len(removalBuffer), len(additionBuffer))
 
-		// Pre-compute word-diff data for each pair
-		type pairData struct {
-			wsOnly  bool
-			useWord bool
-			oldSegs []diffSegment
-			newSegs []diffSegment
-		}
-		pairInfo := make([]pairData, pairs)
-		for i := 0; i < pairs; i++ {
-			rem := removalBuffer[i]
-			add := additionBuffer[i]
-			if isWhitespaceOnlyChange(rem.content, add.content) {
-				pairInfo[i] = pairData{wsOnly: true}
-			} else if shouldUseWordDiff(rem.content, add.content) {
-				oldSegs, newSegs := wordDiff(rem.content, add.content)
-				pairInfo[i] = pairData{useWord: true, oldSegs: oldSegs, newSegs: newSegs}
-			}
-		}
+		pairInfo := make([]diffPair, pairs)
 
-		// Render all removal lines first
+		// Analyze pairs as we encounter them so truncated removals and their
+		// corresponding additions never need word-diff analysis.
 		for i, rem := range removalBuffer {
 			if renderedLines >= maxDiffLines {
 				truncated = true
 				break
+			}
+			if i < pairs {
+				pairInfo[i] = analyzeDiffPair(rem.content, additionBuffer[i].content)
 			}
 			if i < pairs && pairInfo[i].wsOnly {
 				continue // skip — will render as ~ line

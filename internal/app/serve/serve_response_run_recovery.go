@@ -223,12 +223,12 @@ func (r *responseRun) subscribe(after int64) responseRunSubscribeResult {
 	}
 
 	replayEvents := r.activeEventsLocked()
-	replay := make([]responseRunEvent, 0, len(replayEvents))
-	for _, ev := range replayEvents {
-		if ev.Sequence > after {
-			replay = append(replay, ev)
-		}
-	}
+	start := sort.Search(len(replayEvents), func(i int) bool {
+		return replayEvents[i].Sequence > after
+	})
+	// Copy only the missing suffix; the retained window can compact after unlock.
+	replay := make([]responseRunEvent, len(replayEvents)-start)
+	copy(replay, replayEvents[start:])
 
 	if r.status != "in_progress" {
 		return responseRunSubscribeResult{replay: replay, status: r.status}

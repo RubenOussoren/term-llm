@@ -16,6 +16,7 @@ spawn:
   agent_models:
     codebase: fast
   max_parallel: 5
+  max_swarm_parallel: 50
   max_depth: 1
   timeout: 600
 

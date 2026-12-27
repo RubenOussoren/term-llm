@@ -428,6 +428,7 @@ func agentPreferenceEmpty(p AgentPreference) bool {
 		len(p.ShellAllow) == 0 &&
 		p.ShellAutoRun == nil &&
 		p.SpawnMaxParallel == nil &&
+		p.SpawnMaxSwarmParallel == nil &&
 		p.SpawnMaxDepth == nil &&
 		p.SpawnTimeout == nil &&
 		len(p.SpawnAllowedAgents) == 0 &&

@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/term-llm/term-llm/internal/mentions"
 	"github.com/term-llm/term-llm/internal/tui/chat/composer"
+	"github.com/term-llm/term-llm/internal/ui"
 )
 
 const (
@@ -575,12 +576,14 @@ func (m *Model) renderMentionPopup() string {
 		Searching: p.searching && !p.modelsActionable(),
 		Empty:     p.emptyMessage(),
 	}
-	if count := p.selectableCount(); count > 0 {
-		panel.Rows = make([]composer.MentionRow, count)
-		for i := range count {
-			panel.Rows[i] = m.mentionRow(i)
-		}
+	// Prepare labels and highlights only for rows the panel will draw.
+	start, end := ui.VisibleRange(p.selectableCount(), p.selected, composer.MentionDisplayLimit)
+	var rows [composer.MentionDisplayLimit]composer.MentionRow
+	for i := start; i < end; i++ {
+		rows[i-start] = m.mentionRow(i)
 	}
+	panel.Rows = rows[:end-start]
+	panel.Selected -= start
 	return panel.View(m.styles.Theme(), m.width)
 }
 

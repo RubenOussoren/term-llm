@@ -9,7 +9,7 @@ import (
 	"github.com/term-llm/term-llm/internal/mentions"
 )
 
-func (s *Search) populateModelMentions(host Host, response *Response, text string, cursor int, active mentions.ActiveToken) {
+func (s *Search) populateModelMentions(host Host, response *Response, text string, cursor, cursorUTF16 int, active mentions.ActiveToken) {
 	if active.Quoted || active.Agent || len(active.Query) < 2 {
 		return
 	}
@@ -36,7 +36,7 @@ func (s *Search) populateModelMentions(host Host, response *Response, text strin
 	}
 	response.Active = true
 	response.ModelOnly = token.Owns()
-	response.ModelToken = mentionWireToken(text, token.ActiveToken)
+	response.ModelToken = mentionWireToken(text, cursor, cursorUTF16, token.ActiveToken)
 	for _, row := range mentions.CompleteModels(token, providers) {
 		response.ModelItems = append(response.ModelItems, ModelItem(row))
 	}

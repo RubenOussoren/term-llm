@@ -148,6 +148,8 @@ func TestStreamLineNumberedRangeMatchesLegacyFormatting(t *testing.T) {
 		{name: "empty file", content: "", limits: baseLimits},
 		{name: "trailing newline", content: "alpha\n", limits: baseLimits},
 		{name: "range", content: "alpha\nbeta\ngamma\ndelta\n", startLine: 2, endLine: 3, limits: baseLimits},
+		{name: "skip buffered lines before a long line", content: "a\nb\nc\nd\n" + strings.Repeat("x", 40) + "\ntarget", startLine: 5, endLine: 6, limits: baseLimits},
+		{name: "start beyond eof after skipping buffered lines", content: strings.Repeat("a\n", 24), startLine: 26, limits: baseLimits},
 		{name: "end beyond eof", content: "alpha\nbeta", startLine: 1, endLine: 10, limits: baseLimits},
 		{name: "start after end", content: "alpha\nbeta\ngamma\ndelta", startLine: 4, endLine: 2, limits: baseLimits},
 		{name: "start beyond eof", content: "alpha\nbeta", startLine: 4, limits: baseLimits},
@@ -254,6 +256,22 @@ func BenchmarkReadFileToolStartRangeLargeFile(b *testing.B) {
 		}
 		if !strings.Contains(out.Content, "20: line 000019") {
 			b.Fatalf("range output missing final line: %q", out.Content)
+		}
+	}
+}
+
+func BenchmarkStreamLineNumberedRangeDeepPage(b *testing.B) {
+	const skipped = 200_000
+	const line = "a representative short line\n"
+	content := strings.Repeat(line, skipped) + "target\n"
+	limits := DefaultOutputLimits()
+	ctx := context.Background()
+	b.SetBytes(int64(skipped * len(line)))
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := streamLineNumberedRange(ctx, bufio.NewReader(strings.NewReader(content)), skipped+1, skipped+1, limits)
+		if err != nil || got != "200001: target" {
+			b.Fatalf("deep page: got %q, err %v", got, err)
 		}
 	}
 }

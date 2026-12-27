@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { fileKind, isMarkdownPath, linesFromHunks, parseUnifiedDiffFiles } from './diff';
+import {
+  fileKind,
+  inlineEmphasis,
+  isMarkdownPath,
+  linesFromHunks,
+  parseUnifiedDiffFiles,
+} from './diff';
 
 describe('structured diff contracts', () => {
+  it('uses UTF-16 offsets without splitting shared or changed astral characters', () => {
+    expect(inlineEmphasis('😀😁old🚀', '😀😂newer🚀')).toEqual({ old: [2, 7], new: [2, 9] });
+    expect(inlineEmphasis('😀😀', '😀')).toEqual({ old: [2, 4], new: [2, 2] });
+    expect(inlineEmphasis('x😀', 'y\ude00')).toEqual({ old: [0, 3], new: [0, 2] });
+  });
+
   it('recognizes only Markdown document extensions', () => {
     expect(['README.md', 'PLAN.MD', 'notes.markdown'].map(isMarkdownPath)).toEqual([
       true,

@@ -30,7 +30,7 @@ func (h *swarmPlainHost) Describe(context.Context, []string) (json.RawMessage, e
 
 type swarmProbeHost struct {
 	swarmPlainHost
-	enabled bool
+	limit   int
 	receipt json.RawMessage
 	err     error
 
@@ -40,7 +40,7 @@ type swarmProbeHost struct {
 
 var _ SwarmHost = (*swarmProbeHost)(nil)
 
-func (h *swarmProbeHost) SwarmEnabled(context.Context) bool { return h.enabled }
+func (h *swarmProbeHost) SwarmLimit(context.Context) int { return h.limit }
 
 func (h *swarmProbeHost) CallSwarm(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	h.mu.Lock()
@@ -96,7 +96,7 @@ func startSwarmTestCell(t *testing.T, host Host, code string) json.RawMessage {
 func TestSwarmHelpAndExample(t *testing.T) {
 	t.Parallel()
 	const receipt = `{"id":"run-1","status":"partial","counts":{"total":2,"completed":1,"failed":1},"members":[{"id":"w01","agent":"developer","agent_id":"a1","status":"completed","output":"Try empty input."},{"id":"w02","agent":"developer","agent_id":"a2","status":"failed","error":"no result"}]}`
-	host := &swarmProbeHost{enabled: true, receipt: json.RawMessage(receipt)}
+	host := &swarmProbeHost{limit: 50, receipt: json.RawMessage(receipt)}
 	value := startSwarmTestCell(t, host, `
 const api = globalThis.swarm;
 if (!Object.isFrozen(api) || typeof api.run !== 'function') throw Error('missing frozen swarm API');
@@ -116,6 +116,9 @@ throw Error('unknown topic should throw');`)
 
 	var help string
 	must.NoErr(t, json.Unmarshal(value, &help))
+	if !strings.Contains(help, "Host concurrency: 50") {
+		t.Fatalf("swarm help omits concurrency: %s", help)
+	}
 	_, rest, found := strings.Cut(help, "```js\n")
 	if !found {
 		t.Fatalf("swarm help has no fenced JS example: %s", help)
@@ -131,7 +134,7 @@ throw Error('unknown topic should throw');`)
 func TestSwarmBridgeRejectionReason(t *testing.T) {
 	t.Parallel()
 	host := &swarmProbeHost{
-		enabled: true,
+		limit: 50,
 		err: &Error{
 			Code:    "invalid_swarm",
 			Message: "plan rejected",
@@ -168,7 +171,7 @@ func TestSwarmUnavailableCells(t *testing.T) {
 		}
 	})
 	t.Run("enabled legacy host", func(t *testing.T) {
-		host := &swarmProbeHost{enabled: true}
+		host := &swarmProbeHost{limit: 50}
 		value := swarmCellValue(t, Run(context.Background(), Input{Code: code}, []string{"probe"}, host, nil))
 		assertSwarmJSON(t, value, want)
 		host.requireRequests(t)

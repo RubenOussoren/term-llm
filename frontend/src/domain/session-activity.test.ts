@@ -47,6 +47,26 @@ describe('native session activity presentation', () => {
     expect(row.subtitle).not.toMatch(/codebase|Codebase/);
   });
 
+  it('disambiguates only repeated visible labels after normalization', () => {
+    const rows = activityRows(
+      activitySnapshot({
+        agents: [
+          activityChild({ session_id: 'a', label: 'Shared  label' }),
+          activityChild({ session_id: 'b', label: ' Shared label ', task_summary: 'Shared label' }),
+          activityChild({ session_id: 'c', label: 'Solo' }),
+          activityChild({ session_id: 'script', kind: 'skill_run', label: 'Solo' }),
+          activityChild({ session_id: 'd', label: '@invalid' }),
+        ],
+      }),
+    );
+    expect(rows.map((row) => row.title)).toEqual([
+      'Shared label · Fix navigation',
+      'Shared label',
+      'Solo',
+      'Fix navigation',
+    ]);
+  });
+
   it('adds only the four disjoint usage counters', () => {
     expect(tokenTotal(activityChild())).toBe('1k tokens');
     expect(tokenTotal(activityChild({ input_tokens: NaN }))).toBe('');

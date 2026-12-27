@@ -1,8 +1,11 @@
 package swarm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/term-llm/term-llm/internal/llm/core"
 )
 
 const (
@@ -15,15 +18,43 @@ const (
 )
 
 type codeReceipt struct {
-	ID      string         `json:"id"`
-	Status  string         `json:"status"`
-	Counts  map[string]int `json:"counts"`
-	Members []Result       `json:"members"`
+	ID         string         `json:"id"`
+	Status     string         `json:"status"`
+	Counts     map[string]int `json:"counts"`
+	BoardPosts *int           `json:"board_posts,omitempty"`
+	Members    []Result       `json:"members"`
 }
 
-// CodeReceipt encodes the Code Mode result in roster order. It never changes
+// ExecuteCodeMode runs a validated swarm and returns its receipt. Only the
+// number of worker posts leaves the board, not their contents or read cursors.
+func ExecuteCodeMode(ctx context.Context, plan Plan, concurrency int, worker Worker) (json.RawMessage, error) {
+	board := NewBoard()
+	results := make([]Result, 0, len(plan.Members))
+	err := execute(ctx, plan, concurrency, board, worker, func(result Result) error {
+		results = append(results, result)
+		return nil
+	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	// A complete execution may report member failures; those belong in the receipt.
+	if err != nil && len(results) != len(plan.Members) {
+		return nil, err
+	}
+	var posts *int
+	for _, tool := range plan.Tools {
+		if tool.Name == "board_post" {
+			count := board.memberPostCount()
+			posts = &count
+			break
+		}
+	}
+	return encodeCodeReceipt(core.NewSyntheticToolCallID(), plan, results, posts)
+}
+
+// encodeCodeReceipt encodes the Code Mode result in roster order. It never changes
 // the delivered payload or drops members to fit the receipt size limit.
-func CodeReceipt(id string, plan Plan, results []Result) (json.RawMessage, error) {
+func encodeCodeReceipt(id string, plan Plan, results []Result, posts *int) (json.RawMessage, error) {
 	members, counts, err := orderCodeResults(plan, results)
 	if err != nil {
 		return nil, err
@@ -35,7 +66,7 @@ func CodeReceipt(id string, plan Plan, results []Result) (json.RawMessage, error
 	case 0:
 		status = "failed"
 	}
-	raw, err := json.Marshal(codeReceipt{ID: id, Status: status, Counts: counts, Members: members})
+	raw, err := json.Marshal(codeReceipt{ID: id, Status: status, Counts: counts, BoardPosts: posts, Members: members})
 	if err != nil {
 		return nil, fmt.Errorf("encode swarm receipt: %w", err)
 	}
@@ -47,8 +78,8 @@ func CodeReceipt(id string, plan Plan, results []Result) (json.RawMessage, error
 
 func orderCodeResults(plan Plan, results []Result) ([]Result, map[string]int, error) {
 	total := len(plan.Members)
-	if total == 0 || total > maxSwarmMembers {
-		return nil, nil, fmt.Errorf("swarm receipt requires between 1 and %d roster members", maxSwarmMembers)
+	if total == 0 || total > MaxMembers {
+		return nil, nil, fmt.Errorf("swarm receipt requires between 1 and %d roster members", MaxMembers)
 	}
 	roster := make(map[string]int, total)
 	for i, member := range plan.Members {

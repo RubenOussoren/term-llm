@@ -311,13 +311,18 @@ export function groupActivityRows(rows: ActivityRow[], anchor: number | undefine
  * labels are legal; duplicates gain their summary rather than implying identity.
  */
 function agentTitles(children: StatsChild[]): string[] {
-  const labels = children.map((child) => displayLabel(child.label));
+  const counts = new Map<string, number>();
+  const labels = children.map((child) => {
+    const label = displayLabel(child.label);
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return label;
+  });
   return children.map((child, index) => {
     const label = labels[index];
+    if (label && counts.get(label) === 1) return label;
     const summary = taskSummary(child);
     if (!label) return summary;
-    const repeated = labels.filter((other) => other === label).length > 1;
-    return repeated && summary && summary !== label ? `${label} · ${summary}` : label;
+    return summary && summary !== label ? `${label} · ${summary}` : label;
   });
 }
 

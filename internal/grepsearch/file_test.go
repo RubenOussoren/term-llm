@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/term-llm/term-llm/internal/testutil/must"
@@ -43,5 +44,47 @@ func TestScanPlainContextAndCapUnchanged(t *testing.T) {
 	}))
 	if calls != 1 {
 		t.Fatalf("visited %d matches", calls)
+	}
+}
+
+func TestScanRetainedLinesSurviveLaterScans(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.txt"), filepath.Join(dir, "second.txt")
+	long := strings.Repeat("x", scanBufferSize+1)
+	must.NoErr(t, os.WriteFile(first, []byte("needle original\r\n"+long), 0600))
+	must.NoErr(t, os.WriteFile(second, []byte("needle replaced\n"), 0600))
+	re := regexp.MustCompile("needle")
+	var retained []string
+	must.NoErr(t, Scan(nil, first, re, 1, func(lines []string, _ int) error {
+		retained = lines
+		return nil
+	}))
+	must.NoErr(t, Scan(nil, second, re, 1, func([]string, int) error { return nil }))
+	if len(retained) != 2 || retained[0] != "needle original" || retained[1] != long {
+		t.Fatal("retained source context changed after a later scan")
+	}
+}
+
+func BenchmarkScan(b *testing.B) {
+	re := regexp.MustCompile("rare needle")
+	for _, tc := range []struct {
+		name  string
+		lines int
+	}{
+		{"small", 4},
+		{"medium", 1024},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			path := filepath.Join(b.TempDir(), "source.txt")
+			data := []byte(strings.Repeat("typical source line without a match\n", tc.lines))
+			must.NoErr(b, os.WriteFile(path, data, 0600))
+			ctx := context.Background()
+			visit := func([]string, int) error { b.Fatal("unexpected match"); return nil }
+			b.SetBytes(int64(len(data)))
+			b.ReportAllocs()
+			for b.Loop() {
+				must.NoErr(b, Scan(ctx, path, re, 1, visit))
+			}
+		})
 	}
 }

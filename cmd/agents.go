@@ -158,6 +158,7 @@ Valid preference keys:
   shell_allow               - Comma-separated shell patterns to allow
   shell_auto_run            - Auto-approve shell commands (true/false)
   spawn_max_parallel        - Max parallel sub-agents
+  spawn_max_swarm_parallel  - Max parallel swarm workers (0 inherits max_parallel)
   spawn_max_depth           - Levels below this agent (default 2 if 0/unset; capped by caller's remaining budget)
   spawn_timeout             - Spawn timeout in seconds
   spawn_allowed_agents      - Comma-separated list of allowed agents
@@ -704,9 +705,8 @@ func agentPrefSetCompletion(cmd *cobra.Command, args []string, toComplete string
 		"mcp=",
 		"shell_allow=",
 		"shell_auto_run=",
-		"spawn_max_parallel=",
-		"spawn_max_depth=",
-		"spawn_timeout=",
+		"spawn_max_parallel=", "spawn_max_swarm_parallel=",
+		"spawn_max_depth=", "spawn_timeout=",
 		"spawn_allowed_agents=",
 		"allowed_models=",
 	}

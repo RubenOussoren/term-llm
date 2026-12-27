@@ -14,7 +14,8 @@ export function createTranscriptIndexes(
 ) {
   let previous: Message[] = [];
   const contexts = new Map<Message, TranscriptRowContext>();
-  let mediaInputs: MediaArtifact[][] = [];
+  const mediaInputs: MediaArtifact[][] = [];
+  const mediaEnds: number[] = [];
   let media = new Map<string, MarkdownMediaTarget>();
   const mediaCache = new WeakMap<MediaArtifact[], [string, MarkdownMediaTarget][]>();
 
@@ -44,15 +45,23 @@ export function createTranscriptIndexes(
     }
     previous = messages;
 
-    const inputs: MediaArtifact[][] = [];
-    for (const message of messages)
-      for (const tool of message.tools || []) if (tool.media) inputs.push(tool.media);
-    if (
-      inputs.length !== mediaInputs.length ||
-      inputs.some((input, index) => input !== mediaInputs[index])
-    ) {
+    // Each row records the end of its media inputs in transcript order. Keep
+    // the common prefix without revisiting historical tools on text updates.
+    let cursor = mediaEnds[changed - 1] ?? 0;
+    let mediaChanged = false;
+    for (let i = changed; i < messages.length; i += 1) {
+      for (const { media } of messages[i].tools || []) {
+        if (!media) continue;
+        if (mediaInputs[cursor] !== media) mediaChanged = true;
+        mediaInputs[cursor++] = media;
+      }
+      mediaEnds[i] = cursor;
+    }
+    mediaEnds.length = messages.length;
+    if (mediaChanged || cursor !== mediaInputs.length) {
+      mediaInputs.length = cursor;
       const next = new Map<string, MarkdownMediaTarget>();
-      for (const input of inputs) {
+      for (const input of mediaInputs) {
         let entries = mediaCache.get(input);
         if (!entries) {
           entries = [];
@@ -91,7 +100,6 @@ export function createTranscriptIndexes(
         )
       )
         media = next;
-      mediaInputs = inputs;
     }
     const bylines = new Map<Message, Author | null | undefined>();
     messages.forEach((message, i) => bylines.set(message, bylineFor(message, messages[i - 1])));

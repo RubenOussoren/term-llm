@@ -409,7 +409,7 @@ func (s *Endpoints) handleShellStream(host Host, w http.ResponseWriter, r *http.
 			next := snapshot.DataOffset + int64(len(snapshot.Data))
 			if err := writeShellSSE(stream, "output", map[string]any{
 				"offset": snapshot.DataOffset, "next_offset": next,
-				"data": base64.StdEncoding.EncodeToString(snapshot.Data),
+				"data": snapshot.Data, // json.Marshal encodes []byte directly as base64.
 			}); err != nil {
 				return
 			}

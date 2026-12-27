@@ -865,11 +865,13 @@ func (s *SQLiteStore) List(ctx context.Context, opts ListOptions) ([]SessionSumm
 	defer rows.Close()
 
 	var results []SessionSummary
+	// Reuse scan destinations across rows and append a copy of each summary.
+	var sum SessionSummary
+	var number, pinOrder sql.NullInt64
+	var mode, status, tags, generatedShortTitle, generatedLongTitle, titleSource, origin, cwd, worktreeDir, projectID, projectName, goalRaw, shareRaw sql.NullString
+	var lastMessageAt, lastUserMessageAt sql.NullTime
 	for rows.Next() {
-		var sum SessionSummary
-		var number, pinOrder sql.NullInt64
-		var mode, status, tags, generatedShortTitle, generatedLongTitle, titleSource, origin, cwd, worktreeDir, projectID, projectName, goalRaw, shareRaw sql.NullString
-		var lastMessageAt, lastUserMessageAt sql.NullTime
+		sum = SessionSummary{} // Clear fields populated only for non-NULL values.
 		err := rows.Scan(&sum.ID, &number, &sum.Name, &sum.Summary, &generatedShortTitle, &generatedLongTitle, &titleSource, &sum.Provider, &sum.ProviderKey, &sum.Model, &mode,
 			&origin, &sum.Agent, &sum.Archived, &sum.Pinned, &pinOrder, &sum.CreatedAt, &sum.UpdatedAt, &lastMessageAt, &lastUserMessageAt, &sum.MessageCount, &sum.TranscriptRev,
 			&sum.UserTurns, &sum.LLMTurns, &sum.ToolCalls, &sum.InputTokens, &sum.CachedInputTokens, &sum.CacheWriteTokens, &sum.OutputTokens,

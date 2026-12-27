@@ -2,12 +2,14 @@ package swarm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/testutil/must"
 )
 
@@ -107,7 +109,7 @@ func TestCodeReceiptRejectsMismatchedIDs(t *testing.T) {
 		{name: "extra", results: []Result{results[0], results[1], {ID: "w03"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if raw, err := CodeReceipt("receipt-test", plan, tt.results); err == nil {
+			if raw, err := encodeCodeReceipt("receipt-test", plan, tt.results, nil); err == nil {
 				t.Fatalf("accepted mismatched results: %s", raw)
 			}
 		})
@@ -119,7 +121,7 @@ func TestCodeReceiptRejectsEscapedOversize(t *testing.T) {
 	// The text itself is under the cap, but NUL bytes require six-byte
 	// Unicode escapes in JSON strings.
 	results[0].Output = strings.Repeat("\x00", 50<<10)
-	if raw, err := CodeReceipt("receipt-test", plan, results); err == nil {
+	if raw, err := encodeCodeReceipt("receipt-test", plan, results, nil); err == nil {
 		t.Fatalf("accepted oversized output, encoded receipt is %d bytes", len(raw))
 	}
 }
@@ -142,7 +144,7 @@ func makeReceiptTestRoster(n int) (Plan, []Result) {
 func readTestCodeReceipt(t *testing.T, plan Plan, results []Result) receiptTestWire {
 	t.Helper()
 	const id = "receipt-test"
-	raw, err := CodeReceipt(id, plan, results)
+	raw, err := encodeCodeReceipt(id, plan, results, nil)
 	must.NoErr(t, err, "CodeReceipt")
 	if len(raw) > 256<<10 {
 		t.Fatalf("receipt exceeds 256 KiB: %d bytes", len(raw))
@@ -158,4 +160,34 @@ func readTestCodeReceipt(t *testing.T, plan Plan, results []Result) receiptTestW
 		t.Fatalf("receipt id=%q counts=%v len(members)=%d; want id=%q total=%d", got.ID, got.Counts, len(got.Members), id, n)
 	}
 	return got
+}
+
+func TestExecuteCodeModeBoardPosts(t *testing.T) {
+	for _, tc := range []struct {
+		name, options, want string
+		post                bool
+	}{
+		{"default idle", "", "0", false},
+		{"default active", "", "2", true},
+		{"posting disabled", `,"tools":["board_read"]`, "", false},
+		{"board disabled", `,"tools":[]`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"agents":[{"agent":"developer","prompt":"work","count":2}]` + tc.options + `}`
+			plan, _, err := ParseCodeMode(t.Context(), json.RawMessage(raw))
+			must.NoErr(t, err)
+			receipt, err := ExecuteCodeMode(t.Context(), plan, 0, func(ctx context.Context, _ Member, _ string, tools []core.Tool) Result {
+				if tc.post {
+					return callExecuteTestTool(ctx, tools, "board_post", `{"message":"private handoff"}`)
+				}
+				return Result{}
+			})
+			must.NoErr(t, err)
+			var fields map[string]json.RawMessage
+			must.NoErr(t, json.Unmarshal(receipt, &fields))
+			if string(fields["board_posts"]) != tc.want || bytes.Contains(receipt, []byte("private handoff")) {
+				t.Fatalf("want board_posts=%q and no board content: %s", tc.want, receipt)
+			}
+		})
+	}
 }

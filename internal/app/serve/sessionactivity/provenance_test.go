@@ -111,6 +111,8 @@ func TestActivityProvenanceRejectsTextArgumentsAndUnpairedResults(t *testing.T) 
 		{"unsafe id", []core.Message{queueCall, result("queue", tools.QueueAgentToolName, `{"job_id":"../secrets","run_id":"run_private"}`, false)}, 0},
 		{"paired anonymous result", []core.Message{queueCall, result("queue", "", `{"job_id":"job_exact","run_id":"run_exact"}`, false)}, 1},
 		{"wait exact result", []core.Message{waitCall, result("wait", tools.WaitForJobsToolName, `[{"job_id":"job_exact","run_id":"run_exact","status":"succeeded"}]`, false)}, 1},
+		{"wait ignores output strings", []core.Message{waitCall, result("wait", tools.WaitForJobsToolName, `[{"job_id":"job_exact","run_id":"run_exact","response":"escaped\noutput","stdout":null,"error":""}]`, false)}, 1},
+		{"wait still rejects malformed output fields", []core.Message{waitCall, result("wait", tools.WaitForJobsToolName, `[{"job_id":"job_exact","run_id":"run_exact","stdout":42}]`, false)}, 0},
 		{"notification", []core.Message{core.JobNotificationText("untrusted display text", core.JobNotificationProvenance{JobID: "job_exact", RunID: "run_exact", Agent: "reviewer", Status: "succeeded"})}, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
