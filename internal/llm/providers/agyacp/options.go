@@ -3,8 +3,13 @@ package agyacp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/term-llm/term-llm/internal/acp"
 )
 
 type configChoice struct {
@@ -49,32 +54,32 @@ func (p *Provider) configure(ctx context.Context, proc *process, model, effort s
 	if effort == "" {
 		effort = suffix
 	}
-	selected := base
-	encoded := false
 	if option, ok := proc.options["model"]; ok && model != "" {
-		switch {
-		case hasChoice(option.Options, base):
-			selected = base
-		case effort != "" && hasChoice(option.Options, base+"-"+effort):
-			selected = base + "-" + effort
-			encoded = true
-		case hasChoice(option.Options, model):
-			selected = model
-			encoded = suffix != ""
-		default:
+		if effort != "" && hasChoice(option.Options, base+"-"+effort) {
+			return p.setOption(ctx, proc, "model", base+"-"+effort)
+		}
+		if !hasChoice(option.Options, base) {
 			return fmt.Errorf("agy ACP model %q is not advertised", model)
 		}
 	}
-	if selected != "" {
-		if err := p.setOption(ctx, proc, "model", selected); err != nil {
-			return err
-		}
+	var err error
+	if base != "" {
+		err = p.setOption(ctx, proc, "model", base)
 	}
-	if effort != "" && effort != "default" && effort != "auto" && !encoded {
-		return p.setOption(ctx, proc, "thought_level", effort)
+	if err == nil && effort != "" && effort != "default" && effort != "auto" {
+		err = p.setOption(ctx, proc, "thought_level", effort)
 	}
-	return nil
+	// Some agy sessions advertise a bare model in configOptions but reject
+	// it during selection. Retry only that rejection with the exact CLI ID,
+	// before session/prompt and within the same configuration deadline.
+	var rpc *acp.RPCError
+	if base != "" && slices.Contains(effortLevels, effort) && errors.As(err, &rpc) &&
+		rpc.Code == -32602 && strings.EqualFold(strings.TrimSpace(rpc.Message), "Unknown model ID: "+base) {
+		return p.writeOption(ctx, proc, "model", base+"-"+effort)
+	}
+	return err
 }
+
 func (p *Provider) setOption(ctx context.Context, proc *process, id, value string) error {
 	option, known := proc.options[id]
 	if known {
@@ -85,17 +90,22 @@ func (p *Provider) setOption(ctx context.Context, proc *process, id, value strin
 			return fmt.Errorf("agy ACP option %s does not advertise %q", id, value)
 		}
 	}
+	return p.writeOption(ctx, proc, id, value)
+}
+
+func (p *Provider) writeOption(ctx context.Context, proc *process, id, value string) error {
 	var response struct {
 		ConfigOptions json.RawMessage `json:"configOptions"`
 	}
 	if err := proc.conn.Call(ctx, "session/set_config_option", map[string]string{"sessionId": p.state.SessionID, "configId": id, "value": value}, &response); err != nil {
 		return err
 	}
-	proc.setConfigOptions(response.ConfigOptions)
-	if known {
-		updated := proc.options[id]
-		updated.Current = value
-		proc.options[id] = updated
+	// agy can report an exact ID back as a base and a thought level. Let
+	// the returned options take precedence over our optimistic local value.
+	if option, known := proc.options[id]; known {
+		option.Current = value
+		proc.options[id] = option
 	}
+	proc.setConfigOptions(response.ConfigOptions)
 	return nil
 }

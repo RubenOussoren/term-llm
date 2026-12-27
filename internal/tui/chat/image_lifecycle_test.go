@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tui/inspector"
 	"github.com/term-llm/term-llm/internal/ui"
 )
@@ -43,6 +46,8 @@ func checkImageFrame(t *testing.T, m *Model, uploads, placements, removals int) 
 
 func TestKittyStreamingImagesScrollAwayAndBack(t *testing.T) {
 	m := newImageStream(t)
+	// Leave room for both wrapped temp paths before the deliberate scroll.
+	m.applyWindowSize(tea.WindowSizeMsg{Width: m.width, Height: 30})
 	for range 2 {
 		m.tracker.AddImageSegment(writeChatTestPNG(t))
 		checkImageFrame(t, m, 1, 1, 0)
@@ -90,4 +95,63 @@ func TestKittyCachedViewportBehindPanels(t *testing.T) {
 			checkImageFrame(t, m, 0, 0, 0)
 		})
 	}
+}
+
+func TestKittyImageKeepsComposerCursor(t *testing.T) {
+	m := newImageStream(t)
+	m.setTextareaValue("draft")
+	m.tracker.AddImageSegment(writeChatTestPNG(t))
+	checkImageFrame(t, m, 1, 1, 0)
+	if cur := m.View().Cursor; cur == nil || cur.Y != m.textareaTopY || cur.X <= m.textareaLeftX {
+		t.Fatalf("expected cursor in composer at row %d, got %+v", m.textareaTopY, cur)
+	}
+	m.dialog.ShowContent("Help", "dialog")
+	if cur := m.View().Cursor; cur != nil {
+		t.Fatalf("image left a visible cursor behind a dialog: %+v", cur)
+	}
+}
+
+func TestKittyImageReplaysAfterSameSizeErase(t *testing.T) {
+	m := newImageStream(t)
+	m.tracker.AddImageSegment(writeChatTestPNG(t))
+	checkImageFrame(t, m, 1, 1, 0)
+	checkImageFrame(t, m, 0, 0, 0)
+	// The runtime erases the alt screen even when the window changed by
+	// less than a cell and the reported row and column counts are unchanged.
+	m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+	checkImageFrame(t, m, 1, 1, 0)
+	checkImageFrame(t, m, 0, 0, 0)
+}
+
+func TestKittyCompletedImageSurvivesResize(t *testing.T) {
+	m := newImageStream(t)
+	m.tracker.AddImageSegment(writeChatTestPNG(t))
+	m.streaming = false
+	m.viewCache.completedStream = m.renderCompletedSegments(m.tracker.CompletedSegments())
+	checkImageFrame(t, m, 1, 1, 0)
+	for _, size := range []tea.WindowSizeMsg{{Width: 60, Height: 18}, {Width: 52, Height: 18}} {
+		m.Update(size)
+		checkImageFrame(t, m, 1, 1, 0)
+		checkImageFrame(t, m, 0, 0, 0)
+	}
+}
+
+func TestKittyHistoryImageSurvivesResizeBackToOriginalWidth(t *testing.T) {
+	m := newImageStream(t)
+	m.streaming = false
+	call := &core.ToolCall{ID: "image", Name: "image_generate"}
+	result := &core.ToolResult{ID: call.ID, Name: call.Name, Images: []string{writeChatTestPNG(t)}}
+	m.messages = []session.Message{
+		{ID: 1, Role: core.RoleAssistant, Parts: []core.Part{{Type: core.PartToolCall, ToolCall: call}}},
+		{ID: 2, Role: core.RoleTool, Parts: []core.Part{{Type: core.PartToolResult, ToolResult: result}}},
+	}
+	m.invalidateHistoryCache()
+	checkImageFrame(t, m, 1, 1, 0)
+	original := tea.WindowSizeMsg{Width: m.width, Height: m.height}
+	m.Update(tea.WindowSizeMsg{Width: m.width - 5, Height: m.height})
+	checkImageFrame(t, m, 0, 0, 0)
+	m.Update(original)
+	m.Update(resizeReflowMsg{generation: m.resizeReflowGeneration})
+	checkImageFrame(t, m, 1, 1, 0)
+	checkImageFrame(t, m, 0, 0, 0)
 }

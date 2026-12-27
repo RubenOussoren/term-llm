@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/term-llm/term-llm/internal/termimage"
 	"github.com/term-llm/term-llm/internal/testutil/must"
 	"github.com/term-llm/term-llm/internal/ui"
@@ -240,7 +241,7 @@ func TestAltScreenKittyImageUploadsStayOutOfViewportContent(t *testing.T) {
 	if strings.Contains(m.viewCache.lastViewportView, "\U0010eeee") {
 		t.Fatalf("post-frame compositor should not inject Kitty placeholder cells into viewport text: %q", m.viewCache.lastViewportView)
 	}
-	if captions := strings.Count(content, "[Generated image: "+path+"]"); captions != 2 {
+	if captions := strings.Count(strings.ReplaceAll(ansi.Strip(content), "\n", ""), "[Generated image: "+path+"]"); captions != 2 {
 		t.Fatalf("viewport content should include one visible caption per image reference, got %d in %q", captions, content)
 	}
 

@@ -356,11 +356,13 @@ type Model struct {
 	handoverToolDoneCh           chan<- bool            // Signal back to initiate_handover tool
 
 	// Pending message context
-	files         []FileAttachment // Attached files for next message
-	images        []ImageAttachment
-	selectedImage int            // -1 means no image chip selected
-	pasteChunks   map[int]string // Collapsed paste placeholders → actual content
-	pasteSeq      int            // Incrementing ID for paste placeholders
+	files                  []FileAttachment // Attached files for next message
+	images                 []ImageAttachment
+	selectedImage          int // -1 means no image selected
+	imageTrayCompact       bool
+	imageCellW, imageCellH int
+	pasteChunks            map[int]string // Collapsed paste placeholders → actual content
+	pasteSeq               int            // Incrementing ID for paste placeholders
 
 	// Project @ autocomplete. The index and queries are background/cancellable;
 	// selections remain ordinary text and are resolved only when submitted.
@@ -576,7 +578,9 @@ type Model struct {
 		historySignature    uint64 // Content fingerprint for cached history
 		// completedStream holds rendered streaming content (diffs, tools) that should
 		// persist after streaming ends. Cleared when a new prompt is sent.
-		completedStream string
+		completedStream      string
+		completedImagesStale bool
+		steeringStale        bool
 		// Content versioning to avoid expensive string comparisons
 		contentVersion               uint64 // Incremented when content changes
 		lastRenderedVersion          uint64 // Version that was last rendered to viewport
@@ -1338,6 +1342,8 @@ func (m *Model) captureResizeReflowAnchor() {
 
 func (m *Model) applyWindowSize(msg tea.WindowSizeMsg) {
 	oldWidth := m.width
+	heightChanged := m.height > 0 && m.height != msg.Height
+	m.imageCellW, m.imageCellH = 0, 0
 	widthChanged := oldWidth > 0 && oldWidth != msg.Width
 	oldViewportHeight := 0
 	if m.altScreen {
@@ -1373,7 +1379,7 @@ func (m *Model) applyWindowSize(msg tea.WindowSizeMsg) {
 	// Height-only viewport changes can reuse them without rebuilding all messages.
 	if widthChanged {
 		m.resetAltScreenStreamingAppendCache()
-		if m.viewCache.completedStream != "" {
+		if m.viewCache.completedStream != "" && !m.retainedStreamHasImages() {
 			m.viewCache.completedStream = ""
 			m.invalidateHistoryCache()
 		} else {
@@ -1398,38 +1404,16 @@ func (m *Model) applyWindowSize(msg tea.WindowSizeMsg) {
 	if m.altScreen {
 		m.syncAltScreenViewportHeight(m.buildFooterLayout().height)
 		viewportHeightChanged := oldViewportHeight > 0 && oldViewportHeight != m.viewport.Height()
-		if widthChanged || viewportHeightChanged {
-			m.imageGeneration++
-			m.postFrameImageMu.Lock()
-			m.postFrameRetryDisabled = false
-			m.postFrameFailureGeneration = 0
-			m.postFrameImageMu.Unlock()
-			termimage.Debugf(termimage.DefaultEnvironment(), "chat resize width %d->%d viewport_h %d->%d model_h=%d generation=%d: invalidate image viewport render", oldWidth, m.width, oldViewportHeight, m.viewport.Height(), m.height, m.imageGeneration)
-			if !widthChanged && viewportHeightChanged && (m.resizeReflowHadImages || len(m.viewportImageArtifacts) > 0) {
-				m.invalidateHistoryCache()
-			}
+		if widthChanged || viewportHeightChanged || (heightChanged && m.hasPostFrameImageActivity()) {
+			// Keep lastViewportView for the cheap resize frame, but drop any
+			// cached markers that refer to the previous layout.
+			m.resetViewportImages()
 			m.viewCache.lastSetContentAt = time.Time{}
-			// Keep the last rendered viewport available for the cheap resize frame.
-			// Bubble Tea erases the alt screen before delivering WindowSizeMsg; clearing
-			// this cache here would leave nothing to draw while a large history reflows.
-			m.streamView.InvalidateCompleted()
-			// Preserve cleanup for every replacement-capable post-frame payload in
-			// this resize generation. The new renderer frame erases old placement
-			// anchors before this cleanup and the fresh upload/placement are written.
-			m.queuePostFrameImageCleanupIfActive()
-			m.pendingImageUploads = nil
-			m.pendingImageUploadKeys = make(map[string]struct{})
-			m.pendingImagePlaceKeys = make(map[string]struct{})
-			m.imageCleanupQueued = false
-			m.viewportImageArtifacts = make(map[string]viewportImageArtifact)
-			m.viewportImageBlocks = nil
-			m.clearOwnedKittyImageIDs()
-			m.postFrameCurrentImages = nil
-			m.postFrameLastImages = make(map[string]postFrameImageState)
-			m.postFrameKnownImages = make(map[string]postFrameImageState)
-			m.postFrameUploadedImages = make(map[uint32]struct{})
-			m.postFrameRenderCache = make(map[string]postFrameImageState)
-			m.postFrameReceipt = nil
+			termimage.Debugf(termimage.DefaultEnvironment(), "chat resize width %d->%d viewport_h %d->%d model_h=%d generation=%d: invalidate image viewport render", oldWidth, m.width, oldViewportHeight, m.viewport.Height(), m.height, m.imageGeneration)
+		} else if len(m.ownedKittyImageIDs) > 0 {
+			// Bubble Tea erases even on a sub-cell resize. Replay the cached
+			// frame without reflowing history or decoding images again.
+			m.resetImageAcknowledgements()
 		}
 	} else if m.chatRenderer != nil {
 		m.chatRenderer.SetSize(m.width, m.height)

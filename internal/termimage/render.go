@@ -38,9 +38,10 @@ type cacheEntry struct {
 // ClearCache clears cached terminal image render results.
 func ClearCache() {
 	cacheMu.Lock()
-	defer cacheMu.Unlock()
 	renderCache = make(map[string]cacheEntry)
 	cacheOrder = nil
+	cacheMu.Unlock()
+	clearBytesCaches()
 }
 
 // Render renders an image using the current process environment.

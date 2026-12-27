@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/reflow/truncate"
 	"github.com/muesli/reflow/wordwrap"
@@ -53,6 +54,13 @@ type ReasoningSegment struct {
 	Expanded *bool // Optional per-segment override; nil follows global reasoning display mode.
 }
 
+// SteeringSegment retains the source of a styled interruption. Its rendered
+// image markers belong to one viewport and cannot be replayed after reflow.
+type SteeringSegment struct {
+	Text    string
+	Message core.Message
+}
+
 // Segment represents a discrete unit in the response stream (text or tool)
 type Segment struct {
 	Type           SegmentType
@@ -67,6 +75,7 @@ type Segment struct {
 	Guardian       *tools.GuardianEvent // Guardian review for this exact tool invocation
 	ToolStatus     ToolStatus           // For tool segments
 	ToolExpandHint bool                 // Show one-time "CTRL+e to expand" discovery hint
+	Steering       *SteeringSegment     // Source for viewport reflow
 	Reasoning      *ReasoningSegment    // For pre-rendered reasoning summary segments; rerendered when display mode changes
 	Complete       bool                 // For text segments: whether streaming is complete
 	ImagePath      string               // For image segments: path to image file
@@ -721,7 +730,19 @@ type ImageArtifactRenderer func(path string) ImageArtifact
 
 // ImageArtifactCaption returns the standard visible caption for a generated image.
 func ImageArtifactCaption(path string) string {
-	return paramStyle.Render(fmt.Sprintf("[Generated image: %s]", path))
+	return ImageArtifactCaptionAtWidth(path, 0)
+}
+
+// ImageArtifactCaptionAtWidth wraps before styling so each viewport row can
+// be displayed independently. A nonpositive width leaves the caption intact.
+func ImageArtifactCaptionAtWidth(path string, width int) string {
+	rows := strings.Split(ansi.Hardwrap("[Generated image: "+path+"]", width, true), "\n")
+	// Rendering the entire block with Lip Gloss would pad shorter rows,
+	// inserting extra spaces into paths copied across a wide character.
+	for i, row := range rows {
+		rows[i] = paramStyle.Render(row)
+	}
+	return strings.Join(rows, "\n")
 }
 
 // DefaultImageArtifactRenderer renders images for normal inline/scrollback use.

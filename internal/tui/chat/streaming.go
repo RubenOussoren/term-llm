@@ -10,8 +10,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/term-llm/term-llm/internal/agents"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -602,39 +600,12 @@ func (m *Model) sendUserTurn(content string, persistent *core.PersistentTurn) (t
 	preSendCmds = append(preSendCmds, followUps...)
 
 	// Print user message permanently to scrollback (inline mode)
-	theme := m.styles.Theme()
-	promptStyle := lipgloss.NewStyle().Foreground(theme.Primary).Bold(true)
-	prompt := promptStyle.Render("❯") + " "
-	promptWidth := lipgloss.Width(prompt)
-
-	// Wrap content to fit terminal width minus prompt
-	wrapWidth := m.width - promptWidth
-	if wrapWidth < 20 {
-		wrapWidth = 20
-	}
-	wrappedContent := ansi.Wordwrap(content, wrapWidth, "")
-
-	// Add prompt to first line, indent continuation lines
-	lines := strings.Split(wrappedContent, "\n")
-	var userDisplay strings.Builder
-	for i, line := range lines {
-		if i == 0 {
-			userDisplay.WriteString(prompt)
-		} else {
-			userDisplay.WriteString("\n  ") // 2-space indent for continuation
-		}
-		userDisplay.WriteString(line)
-	}
-	var attachmentNames []string
-	attachmentNames = append(attachmentNames, imageLabels...)
-	attachmentNames = append(attachmentNames, fileNames...)
-	if len(attachmentNames) > 0 {
-		userDisplay.WriteString("\n")
-		userDisplay.WriteString(lipgloss.NewStyle().Foreground(theme.Muted).Render(
-			fmt.Sprintf("[with: %s]", strings.Join(attachmentNames, ", "))))
+	var userDisplay string
+	if !m.altScreen {
+		userDisplay = m.formatInlineScrollbackUserTurn(content, m.images, fileNames)
 	}
 	// tea.Println adds newline, no need for extra
-	return m.beginResponse(content, userDisplay.String(), preSendCmds, nil, persistent)
+	return m.beginResponse(content, userDisplay, preSendCmds, nil, persistent)
 }
 
 type streamGoalElapsedMsg struct {
@@ -1239,6 +1210,8 @@ func (m *Model) attachMainRun(sessionID string) tea.Cmd {
 		m.mainRunLastSeq, m.mainRunSeededSeq = snapshot.LastSequence, snapshot.LastSequence
 		if presentation != nil && presentation.runID == snapshot.RunID {
 			m.tracker = presentation.tracker
+			m.viewCache.steeringStale = true
+			m.streamView.InvalidateCompleted()
 			m.subagentTracker = presentation.subagentTracker
 			m.mainRunLastSeq = presentation.sequence
 			m.mainRunViewComplete = !snapshotRequired

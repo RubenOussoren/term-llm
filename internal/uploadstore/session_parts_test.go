@@ -133,6 +133,10 @@ func TestToolImageStorageExistingPath(t *testing.T) {
 
 func requireRejectedImage(t *testing.T, path string) {
 	t.Helper()
+	if src, ok := OpenUploadImage(path); ok {
+		src.Close()
+		t.Errorf("OpenUploadImage(%q) accepted rejected path", path)
+	}
 	if raw, ok := ReadUploadImage(path); ok || raw != nil {
 		t.Errorf("ReadUploadImage(%q) returned %d bytes, ok=%t", path, len(raw), ok)
 	}

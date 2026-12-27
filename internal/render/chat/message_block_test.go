@@ -82,7 +82,7 @@ func TestMessageBlockRenderer_UserMessageRowsFillRendererWidth(t *testing.T) {
 		if strings.TrimSpace(plain) == "" {
 			foundBlankContentRow = true
 		}
-		if strings.Contains(plain, "[with: image 1]") {
+		if strings.Contains(plain, "[Image 1 · PNG]") {
 			foundAttachmentMetaRow = true
 		}
 	}
@@ -110,16 +110,19 @@ func TestMessageBlockRenderer_UserMessageWithImageParts_ShowsAttachmentMeta(t *t
 		},
 	}
 
-	rendered := renderer.renderUserMessage(msg)
+	rendered := ui.StripANSI(renderer.renderUserMessage(msg))
 	if !strings.Contains(rendered, "describe this") {
 		t.Fatalf("expected user text in rendered message, got %q", rendered)
 	}
-	if !strings.Contains(rendered, "[with: image 1]") {
-		t.Fatalf("expected image attachment meta, got %q", rendered)
+	if !strings.Contains(rendered, "[Image 1 · PNG]") {
+		t.Fatalf("expected image attachment badge, got %q", rendered)
+	}
+	if strings.Contains(rendered, "[with: image 1]") {
+		t.Fatalf("unexpected legacy [with: image 1] label in %q", rendered)
 	}
 }
 
-func TestMessageBlockRenderer_ImageOnlyUserMessage_ShowsPlaceholderAndAttachmentMeta(t *testing.T) {
+func TestMessageBlockRenderer_ImageOnlyUserMessage_AvoidsRedundantLabels(t *testing.T) {
 	renderer := NewMessageBlockRenderer(80, nil, false)
 	msg := &session.Message{
 		ID:          1,
@@ -130,16 +133,20 @@ func TestMessageBlockRenderer_ImageOnlyUserMessage_ShowsPlaceholderAndAttachment
 		},
 	}
 
-	rendered := renderer.renderUserMessage(msg)
-	if !strings.Contains(rendered, "[image]") {
-		t.Fatalf("expected image-only placeholder, got %q", rendered)
+	block := renderer.Render(msg)
+	plain := ui.StripANSI(block.Rendered)
+	if !strings.Contains(plain, "❯ [Image 1 · PNG]") {
+		t.Fatalf("expected compact image-only prompt row, got %q", plain)
 	}
-	if !strings.Contains(rendered, "[with: image 1]") {
-		t.Fatalf("expected image attachment meta, got %q", rendered)
+	if strings.Contains(plain, "[image]") || strings.Contains(plain, "[with: image 1]") {
+		t.Fatalf("unexpected redundant image label in %q", plain)
+	}
+	if block.UserPreview == "" {
+		t.Fatal("expected non-empty UserPreview for image-only user message")
 	}
 }
 
-func TestMessageBlockRenderer_MultipleImages_ShowsCountedAttachmentMeta(t *testing.T) {
+func TestMessageBlockRenderer_MultipleImages_ShowsNumberedBadges(t *testing.T) {
 	renderer := NewMessageBlockRenderer(80, nil, false)
 	msg := &session.Message{
 		ID:          1,
@@ -152,9 +159,12 @@ func TestMessageBlockRenderer_MultipleImages_ShowsCountedAttachmentMeta(t *testi
 		},
 	}
 
-	rendered := renderer.renderUserMessage(msg)
-	if !strings.Contains(rendered, "[with: 2 images]") {
-		t.Fatalf("expected counted image attachment meta, got %q", rendered)
+	rendered := ui.StripANSI(renderer.renderUserMessage(msg))
+	if !strings.Contains(rendered, "[1 PNG] [2 JPEG]") {
+		t.Fatalf("expected numbered image badges, got %q", rendered)
+	}
+	if strings.Contains(rendered, "[with: 2 images]") {
+		t.Fatalf("unexpected legacy [with: 2 images] label in %q", rendered)
 	}
 }
 

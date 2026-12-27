@@ -204,6 +204,7 @@ func (m *Model) renderStickyUserPrompt(preview string) string {
 
 func (m *Model) renderVisibleUserPromptControls(line string, anchorIndex int) string {
 	controls := m.stickyUserPromptControls(anchorIndex)
+	m.hideImagesBehindRect(controls.start, m.hoveredUserPromptRow, m.width-controls.start, 1)
 	theme := m.styles.Theme()
 	contentWidth := max(0, controls.start-1)
 	left := ansi.Cut(line, 0, contentWidth)
@@ -263,6 +264,7 @@ func (m *Model) applyStickyUserPrompt(viewOutput string) string {
 	if !ok || viewOutput == "" {
 		return viewOutput
 	}
+	m.cropPostFrameImagesBelowRow(1)
 	return replaceRenderedLine(viewOutput, 0, m.renderStickyUserPrompt(anchor.Preview))
 }
 

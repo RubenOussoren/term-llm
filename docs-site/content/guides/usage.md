@@ -152,8 +152,14 @@ Stopped guidance stays **unsent**, separate from your current draft and attachme
 
 In `term-llm chat`, `/file <path>` attaches text, audio or MP4/WebM to your
 next message (20 MiB each). Globs work; `/file clear` removes pending files.
-Delimited text counts against context. Paste clipboard images directly where
-supported. Other binaries are rejected.
+Delimited text counts against context. Other binaries are rejected.
+
+Paste a clipboard image with `Ctrl+V` where supported. A thumbnail appears
+above the composer and stays with your message after you send it. From the
+first line of the draft, press `↑` to inspect an attachment, `←` or `→` to
+switch images, and `Esc` to return to typing. `Delete` or `Backspace`
+removes the selected image without changing your text. Short terminals or
+terminals with images disabled show a compact label instead.
 
 For Astra 6.3 analysis, attach via `/file`, `ask -f` or web upload, not
 dictation. [Video inspection](/reference/built-in-tools/#inspecting-local-media)

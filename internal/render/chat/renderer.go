@@ -89,10 +89,11 @@ type Renderer struct {
 	lastUserMessageAnchors    []UserMessageAnchor
 
 	// Configuration
-	markdownRenderer MarkdownRenderer
-	toolsExpanded    bool
-	imageRenderer    ui.ImageArtifactRenderer
-	reasoningConfig  config.ReasoningConfig
+	markdownRenderer  MarkdownRenderer
+	toolsExpanded     bool
+	imageRenderer     ui.ImageArtifactRenderer
+	userImageRenderer UserImageSlotRenderer
+	reasoningConfig   config.ReasoningConfig
 }
 
 // NewRenderer creates a new chat renderer with the given dimensions.
@@ -141,6 +142,12 @@ func (r *Renderer) SetToolsExpanded(v bool) {
 // SetImageRenderer configures how generated-image artifacts are rendered.
 func (r *Renderer) SetImageRenderer(renderer ui.ImageArtifactRenderer) {
 	r.imageRenderer = renderer
+	r.blockCache.InvalidateAll()
+}
+
+// SetUserImageRenderer configures how user-attached image thumbnails are rendered.
+func (r *Renderer) SetUserImageRenderer(renderer UserImageSlotRenderer) {
+	r.userImageRenderer = renderer
 	r.blockCache.InvalidateAll()
 }
 
@@ -554,6 +561,7 @@ func writeUint64Hash(h uint64, v uint64) uint64 {
 func (r *Renderer) renderMessageBlockWithOverrides(msg *session.Message, index int, messages []session.Message, reasoningOrdinalBase int, reasoningOverrides map[int]bool, scriptOverrides map[string]bool, persistedSubagents map[string]subagentview.CompletedRun) *MessageBlock {
 	rb := NewMessageBlockRendererWithContext(r.width, r.markdownRenderer, messages, index, r.toolsExpanded)
 	rb.SetImageRenderer(r.imageRenderer)
+	rb.SetUserImageRenderer(r.userImageRenderer)
 	rb.SetReasoningConfig(r.reasoningConfig)
 	rb.SetReasoningExpansionOverrides(reasoningOrdinalBase, reasoningOverrides)
 	rb.SetScriptExpansionOverrides(scriptOverrides)

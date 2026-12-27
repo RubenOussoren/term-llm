@@ -13,6 +13,7 @@ type wrappedLineSegment struct {
 }
 
 func (m *Model) applyFooterLayout(startY int, layout footerLayout) {
+	m.queueComposerPostFrameImages(startY, layout.imagePlacements)
 	m.textareaBoundsValid = false
 
 	textareaHeight := layout.textareaHeight

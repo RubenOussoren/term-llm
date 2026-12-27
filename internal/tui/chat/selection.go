@@ -179,11 +179,16 @@ func (m *Model) extractSelectedText() string {
 	}
 
 	var b strings.Builder
+	inCaption := false
 	for line := start.Line; line <= end.Line; line++ {
 		if line < 0 || line >= len(contentLines) {
 			continue
 		}
-		stripped := strings.TrimRight(ansi.Strip(contentLines[line]), " ")
+		stripped := ansi.Strip(contentLines[line])
+		inCaption = !m.selection.SideQuestion && continuesImageCaption(stripped, m.width, inCaption)
+		if !inCaption {
+			stripped = strings.TrimRight(stripped, " ")
+		}
 		w := ansi.StringWidth(stripped)
 
 		if start.Line == end.Line {
@@ -200,7 +205,7 @@ func (m *Model) extractSelectedText() string {
 		} else {
 			b.WriteString(stripped)
 		}
-		if line < end.Line {
+		if line < end.Line && !inCaption {
 			b.WriteString("\n")
 		}
 	}
@@ -214,4 +219,13 @@ func cutVisual(s string, startCol, endCol int) string {
 		return ""
 	}
 	return ansi.Cut(s, startCol, endCol)
+}
+
+// Only join hard-wrapped caption rows when copying. A wide grapheme may
+// leave the last cell unused, and a space at the break belongs to the path.
+func continuesImageCaption(line string, width int, continuing bool) bool {
+	if !continuing && !strings.HasPrefix(line, "[Generated image:") {
+		return false
+	}
+	return width > 0 && !strings.HasSuffix(strings.TrimSuffix(line, "\r"), "]") && ansi.StringWidth(line) >= width-1
 }

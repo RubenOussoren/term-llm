@@ -210,18 +210,12 @@ func (m *Model) newView(content string) tea.View {
 			v.MouseMode = tea.MouseModeAllMotion
 		}
 	}
-	if cur := m.imageSafeCursor(); cur != nil {
-		v.Cursor = cur
-		return v
-	}
-	if cur := m.composerCursor(); cur != nil {
-		v.Cursor = cur
-	}
+	v.Cursor = m.composerCursor()
 	return v
 }
 
 func (m *Model) composerCursor() *tea.Cursor {
-	if m == nil || !m.textareaBoundsValid || !m.textarea.Focused() {
+	if m == nil || !m.textareaBoundsValid || !m.textarea.Focused() || m.selectedImage >= 0 {
 		return nil
 	}
 	if m.autoSendQueue != nil || m.quitting || m.sideQuestion.Visible || m.commit != nil {
@@ -245,16 +239,6 @@ func (m *Model) composerCursor() *tea.Cursor {
 	if m.height > 0 {
 		cur.Position.Y = max(0, min(cur.Position.Y, m.height-1))
 	}
-	return cur
-}
-
-func (m *Model) imageSafeCursor() *tea.Cursor {
-	if m == nil || !m.altScreen || !m.hasPostFrameImageActivity() {
-		return nil
-	}
-	cur := tea.NewCursor(0, max(0, m.height-1))
-	cur.Shape = tea.CursorBar
-	cur.Blink = false
 	return cur
 }
 
@@ -354,7 +338,11 @@ func (m *Model) viewAltScreen() string {
 	m.syncAltScreenViewportHeight(footer.height)
 	m.resetViewportHorizontalOffset()
 
-	// Build scrollable content with caching to avoid re-rendering unchanged content
+	// Rebuild retained image rows only once the resize debounce has settled.
+	if m.viewCache.completedImagesStale {
+		m.viewCache.completedImagesStale = false
+		m.rerenderCompletedStreamFromTracker()
+	}
 	m.viewAltScreenEnsureHistory()
 
 	// Track whether we need to rebuild viewport content this frame.
@@ -689,7 +677,7 @@ func (m *Model) overlayAltScreenPanels(base string, footer footerLayout) string 
 		if y < 0 {
 			y = 0
 		}
-		m.hideImagesBehindPanel(x, y, len(panelLines))
+		m.hideImagesBehindRect(x, y, lipgloss.Width(panel), len(panelLines))
 		for i, panelLine := range panelLines {
 			row := y + i
 			if row < 0 || row >= len(lines) {
@@ -748,7 +736,7 @@ func (m *Model) overlayAltScreenPanels(base string, footer footerLayout) string 
 		// re-cut composed glyphs using a different width calculation.
 		panelLines := strings.Split(emojiPanel, "\n")
 		y := max(0, bottomY-len(panelLines))
-		m.hideImagesBehindPanel(0, y, len(panelLines))
+		m.hideImagesBehindRect(0, y, screenWidth, len(panelLines))
 		copy(lines[y:bottomY], panelLines)
 		bottomY = y
 	}
@@ -763,6 +751,7 @@ type footerLayout struct {
 	height          int
 	textareaOffsetY int
 	textareaHeight  int
+	imagePlacements []composerImagePlacement
 }
 
 func (m *Model) wrapFooterLine(line string) string {
@@ -858,19 +847,12 @@ func (m *Model) buildFooterLayout() footerLayout {
 		appendMetaRow(filesInfo)
 	}
 
+	var imagePlacements []composerImagePlacement
 	if len(m.images) > 0 {
-		muted := lipgloss.NewStyle().Foreground(theme.Muted)
-		selected := lipgloss.NewStyle().Foreground(theme.Primary).Bold(true).Underline(true)
-		var chips []string
-		for i := range m.images {
-			label := fmt.Sprintf("[image %d]", i+1)
-			if i == m.selectedImage {
-				chips = append(chips, selected.Render(label))
-			} else {
-				chips = append(chips, muted.Render(label))
-			}
-		}
-		appendMetaRow(strings.Join(chips, " "))
+		trayLines, placements := m.renderComposerImageTray(textareaOffsetY)
+		imagePlacements = placements
+		rows = append(rows, trayLines...)
+		textareaOffsetY += len(trayLines)
 	}
 
 	shellComposer := m.directShellComposerActive()
@@ -920,6 +902,7 @@ func (m *Model) buildFooterLayout() footerLayout {
 		height:          lipgloss.Height(view),
 		textareaOffsetY: textareaOffsetY,
 		textareaHeight:  lipgloss.Height(textareaView),
+		imagePlacements: imagePlacements,
 	}
 }
 
@@ -1214,6 +1197,7 @@ func (m *Model) statusLineGoalPart() (string, session.GoalStatus) {
 
 type statusLineStyles struct {
 	muted   lipgloss.Style
+	primary lipgloss.Style
 	success lipgloss.Style
 	error   lipgloss.Style
 	warning lipgloss.Style
@@ -1223,6 +1207,7 @@ func (m *Model) statusStyles() statusLineStyles {
 	theme := m.styles.Theme()
 	return statusLineStyles{
 		muted:   lipgloss.NewStyle().Foreground(theme.Muted),
+		primary: lipgloss.NewStyle().Foreground(theme.Primary),
 		success: lipgloss.NewStyle().Foreground(theme.Success),
 		error:   lipgloss.NewStyle().Foreground(theme.Error),
 		warning: lipgloss.NewStyle().Foreground(theme.Warning),
@@ -1356,8 +1341,8 @@ func (m *Model) appendStatusActivitySegments(segments []statusSegment, styles st
 	if len(m.files) > 0 {
 		segments = append(segments, newStatusSegment(styles.muted.Render(fmt.Sprintf("%d file(s)", len(m.files))), 55, false))
 	}
-	if len(m.images) > 0 {
-		segments = append(segments, newStatusSegment(styles.muted.Render(fmt.Sprintf("%d image(s)", len(m.images))), 55, false))
+	if seg, ok := m.statusLineImageSegment(styles); ok {
+		segments = append(segments, seg)
 	}
 	return segments
 }
@@ -2190,24 +2175,12 @@ func (m *Model) overlayVisibleViewportImages(visible []string, yOffset int) (wid
 		rows := art.Rows
 		switch {
 		case art.ANSI:
-			// The backing grid holds plain half-blocks for selection. Never show
-			// them as a solid rectangle on a failed decode. Lip Gloss pads the rows.
-			dst := visible[visibleTop-yOffset : visibleBottom-yOffset]
-			rows = m.visibleANSIRows(art)
-			if sliceStart+sliceRows <= len(rows) {
-				copy(dst, rows[sliceStart:])
-				if widths == nil {
-					widths = make([]int, len(visible))
-				}
-				for j := range dst {
-					widths[visibleTop-yOffset+j] = art.WidthCells
-				}
-			} else {
-				clear(dst)
-			}
+			// The backing grid holds plain half-blocks/spaces for selection. Never
+			// show a solid rectangle on a failed decode. Lip Gloss pads the rows.
+			m.applyVisibleANSIBlock(visible, &widths, block, art, visibleTop-yOffset, sliceStart, sliceRows)
 			continue
-		case art.Path != "":
-			m.queuePostFrameViewportImage(art, block.StartLine, sliceStart, sliceRows, visibleTop-yOffset)
+		case art.isDirectKitty():
+			m.queuePostFrameViewportBlock(art, block, sliceStart, sliceRows, visibleTop-yOffset)
 			continue
 		default:
 			uploadKey := m.viewportImageUploadKey(art.Key)

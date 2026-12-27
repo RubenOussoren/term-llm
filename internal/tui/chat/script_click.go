@@ -18,6 +18,16 @@ func (m *Model) captureScriptClicks() {
 // scriptRenderHost snapshots the live stream state needed by the script view
 // renderer. Reasoning is rendered lazily, only for the live tail.
 func (m *Model) scriptRenderHost() streamview.RenderHost {
+	if m.viewCache.steeringStale && m.tracker != nil {
+		m.viewCache.steeringStale = false
+		for i := range m.tracker.Segments {
+			seg := &m.tracker.Segments[i]
+			if source := seg.Steering; source != nil {
+				seg.Rendered = m.renderSteeredUserMessage(source.Text, source.Message)
+				seg.Text = seg.Rendered
+			}
+		}
+	}
 	host := streamview.RenderHost{
 		Tracker:        m.tracker,
 		Width:          m.width,

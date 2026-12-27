@@ -11,7 +11,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/term-llm/term-llm/internal/clipboard"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	render "github.com/term-llm/term-llm/internal/render/chat"
 	"github.com/term-llm/term-llm/internal/session"
+	"github.com/term-llm/term-llm/internal/termimage"
 )
 
 const maxPastedImageSize = 20 * 1024 * 1024
@@ -23,6 +25,24 @@ type ImageAttachment struct {
 	MediaType string
 	Data      []byte
 	Path      string
+	// Data is immutable after paste. Keep only header information and its key
+	// across redraws, not another copy of the image or the current tray index.
+	preview    *termimage.ImageInfo
+	contentKey string
+}
+
+func imageTrayItemsFromAttachments(images []ImageAttachment) []render.ImageTrayItem {
+	items := make([]render.ImageTrayItem, len(images))
+	for i := range images {
+		a := &images[i]
+		if a.preview == nil {
+			info, _ := termimage.InspectBytes(a.Data)
+			a.preview = &info
+			a.contentKey = termimage.ContentKeyForBytes(a.Data)
+		}
+		items[i] = render.ImageTrayItem{Path: a.Path, MediaType: a.MediaType, Data: a.Data, ContentKey: a.contentKey, Width: a.preview.Width, Height: a.preview.Height, Format: a.preview.Format, MetaLoaded: true}
+	}
+	return items
 }
 
 func (m *Model) maybeAttachImageFromPaste(msg tea.KeyPressMsg) bool {

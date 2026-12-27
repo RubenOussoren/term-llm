@@ -228,6 +228,19 @@ func uploadImageMatches(root *os.Root, name string, raw []byte) bool {
 	return ok && bytes.Equal(stored, raw)
 }
 
+// OpenUploadImage opens a verified upload for streaming header inspection.
+// Reads are bounded by the size at open. The caller must close the reader.
+func OpenUploadImage(path string) (io.ReadCloser, bool) {
+	f, info := openUploadImage(path)
+	if f == nil {
+		return nil, false
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(f, info.Size()), f}, true
+}
+
 // ReadUploadImage reads a nonempty, bounded image from the verified descriptor.
 func ReadUploadImage(path string) ([]byte, bool) {
 	f, info := openUploadImage(path)

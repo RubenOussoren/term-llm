@@ -72,6 +72,7 @@ type MessageBlockRenderer struct {
 	currentIndex           int               // Current message index in the list
 	toolsExpanded          bool
 	imageRenderer          ui.ImageArtifactRenderer
+	userImageRenderer      UserImageSlotRenderer
 	reasoningConfig        config.ReasoningConfig
 	reasoningOrdinalBase   int
 	reasoningExpandByIndex map[int]bool
@@ -155,6 +156,11 @@ func (r *MessageBlockRenderer) SetImageRenderer(renderer ui.ImageArtifactRendere
 	r.imageRenderer = renderer
 }
 
+// SetUserImageRenderer configures the renderer used for user-attached image thumbnails.
+func (r *MessageBlockRenderer) SetUserImageRenderer(renderer UserImageSlotRenderer) {
+	r.userImageRenderer = renderer
+}
+
 // SetReasoningConfig configures reasoning summary/raw history rendering.
 func (r *MessageBlockRenderer) SetReasoningConfig(cfg config.ReasoningConfig) {
 	r.reasoningConfig = cfg
@@ -189,10 +195,7 @@ func (r *MessageBlockRenderer) Render(msg *session.Message) *MessageBlock {
 		if isInternalCompactionSummarySessionMessage(msg) {
 			content = r.renderCompactionSummaryPlaceholder(msg)
 		} else {
-			content = r.renderUserMessage(msg)
-			displayContent, _ := r.userDisplayParts(msg)
-			userPreview = strings.Join(strings.Fields(displayContent), " ")
-			userPreview = ansi.Truncate(userPreview, max(1, r.width-2), "…")
+			content, userPreview = r.userMessageBlock(msg)
 		}
 		if strings.TrimSpace(content) != "" {
 			r.noteRenderedSegment(ui.SegmentText)
@@ -265,25 +268,6 @@ func RenderUserTextBlock(content string, width int, theme *ui.Theme) string {
 			b.WriteByte('\n')
 		}
 	}
-	return b.String()
-}
-
-// renderUserMessage renders a user message with prompt styling.
-func (r *MessageBlockRenderer) renderUserMessage(msg *session.Message) string {
-	var b strings.Builder
-	userMsgBg := r.userMessageBackground()
-	displayContent, attachmentMeta := r.userDisplayParts(msg)
-	userMsgStyle := lipgloss.NewStyle().Background(userMsgBg)
-	userMetaStyle := lipgloss.NewStyle().Foreground(r.theme.Muted).Background(userMsgBg)
-
-	b.WriteString(RenderUserTextBlock(displayContent, r.width, r.theme))
-	b.WriteString("\n")
-	if attachmentMeta != "" {
-		b.WriteString(renderUserMessageLine("  ", userMsgStyle, attachmentMeta, userMetaStyle, r.width))
-		b.WriteString("\n")
-	}
-	b.WriteString("\n") // Extra blank line after user messages
-
 	return b.String()
 }
 
@@ -377,7 +361,7 @@ func renderUserMessageLine(prefix string, prefixStyle lipgloss.Style, content st
 	return prefixStyle.Render(prefix) + contentStyle.Render(content+strings.Repeat(" ", pad))
 }
 
-func (r *MessageBlockRenderer) userDisplayParts(msg *session.Message) (string, string) {
+func (r *MessageBlockRenderer) userDisplayPartsDetailed(msg *session.Message) (string, string, []ImageTrayItem, int) {
 	displayContent := msg.TextContent
 	if len(msg.Parts) > 0 {
 		displayContent = extractTextParts(msg.Parts)
@@ -403,22 +387,11 @@ func (r *MessageBlockRenderer) userDisplayParts(msg *session.Message) (string, s
 	// Remove embedded file bodies from the main user-message display.
 	displayContent = llm.StripEmbeddedFileText(displayContent)
 
-	imageCount := 0
-	for _, part := range msg.Parts {
-		if part.Type == core.PartImage {
-			imageCount++
-		}
-	}
+	images := ExtractUserImages(msg)
 	fileCount := len(fileNames)
 
-	if strings.TrimSpace(displayContent) == "" {
+	if strings.TrimSpace(displayContent) == "" && len(images) == 0 {
 		switch {
-		case imageCount > 0 && fileCount > 0:
-			displayContent = "[attachments]"
-		case imageCount == 1:
-			displayContent = "[image]"
-		case imageCount > 1:
-			displayContent = fmt.Sprintf("[%d images]", imageCount)
 		case fileCount == 1:
 			displayContent = "[file]"
 		case fileCount > 1:
@@ -426,19 +399,10 @@ func (r *MessageBlockRenderer) userDisplayParts(msg *session.Message) (string, s
 		}
 	}
 
-	var attachmentNames []string
-	switch imageCount {
-	case 0:
-	case 1:
-		attachmentNames = append(attachmentNames, "image 1")
-	default:
-		attachmentNames = append(attachmentNames, fmt.Sprintf("%d images", imageCount))
+	if len(fileNames) == 0 {
+		return displayContent, "", images, 0
 	}
-	attachmentNames = append(attachmentNames, fileNames...)
-	if len(attachmentNames) == 0 {
-		return displayContent, ""
-	}
-	return displayContent, fmt.Sprintf("[with: %s]", strings.Join(attachmentNames, ", "))
+	return displayContent, fmt.Sprintf("[with: %s]", strings.Join(fileNames, ", ")), images, fileCount
 }
 
 func extractTextParts(parts []core.Part) string {

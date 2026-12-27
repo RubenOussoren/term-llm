@@ -6,7 +6,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/tools"
@@ -388,13 +387,11 @@ func (m *Model) handleStreamSteering(msg streamEventMsg, ev ui.StreamEvent, stat
 		m.tracker.MarkCurrentTextComplete(func(text string) string {
 			return m.renderMarkdown(text)
 		})
-		// Add steering as a pre-rendered text segment.
-		// Store the styled version directly so it bypasses markdown rendering
-		// and avoids ANSI escape code artifacts in the output.
-		theme := m.styles.Theme()
-		promptStyle := lipgloss.NewStyle().Foreground(theme.Primary).Bold(true)
-		rendered := promptStyle.Render("❯") + " " + ev.Text + "\n\n"
-		m.tracker.AddPreRenderedTextSegment(rendered)
+		m.tracker.AddPreRenderedTextSegment(m.renderSteeredUserMessage(ev.Text, ev.Message))
+		if m.altScreen {
+			seg := &m.tracker.Segments[len(m.tracker.Segments)-1]
+			seg.Steering = &ui.SteeringSegment{Text: ev.Text, Message: ev.Message}
+		}
 	}
 	// Once the steering is visibly injected into the transcript, force the
 	// viewport to the bottom so the user sees where it landed.

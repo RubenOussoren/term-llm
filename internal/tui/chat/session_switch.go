@@ -224,5 +224,10 @@ func (m *Model) handleSessionSwitched(msg sessionSwitchedMsg) (tea.Model, tea.Cm
 	if m.width > 0 && m.height > 0 {
 		next.applyWindowSize(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 	}
+	// The replacement inherits the terminal, including any placements whose
+	// cleanup frame did not reach it before the switch.
+	m.queuePostFrameImageCleanupIfActive()
+	next.queuePostFrameImagePrefix(m.postFrameImagePrefixSeq)
+	next.imageGeneration = m.imageGeneration + 1
 	return next, next.Init()
 }
