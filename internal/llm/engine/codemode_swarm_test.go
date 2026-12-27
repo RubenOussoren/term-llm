@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -190,18 +192,38 @@ func TestCodeModeSwarmRejectsHostError(t *testing.T) {
 func TestCodeModeSwarmHintIsTurnScoped(t *testing.T) {
 	e := newFastSettleCodeEngine()
 	codeSwarmInstall(t, e, func(context.Context, json.RawMessage) (core.ToolOutput, error) { panic("hint launched a swarm") })
-	exec := codeSwarmNativeTool{codeTestTool{name: codemode.ExecToolName}}
-	must.NoErr(t, e.RegisterTool(exec))
-	specs := []core.ToolSpec{{Name: codemode.LegacyToolName}, exec.Spec()}
+	specs := []core.ToolSpec{{Name: swarmSpawnName, Description: "Spawn."}, {Name: codemode.LegacyToolName}}
+	for _, name := range []string{codemode.ExecToolName, codemode.WaitToolName, codemode.CancelToolName} {
+		tool := codeSwarmNativeTool{codeTestTool{name: name}}
+		must.NoErr(t, e.RegisterTool(tool))
+		specs = append(specs, tool.Spec())
+	}
 	req := core.Request{Tools: specs}
 	e.addSwarmHint(t.Context(), &req)
-	if req.Tools[1].Description != swarmHint || req.Tools[0].Description != "" || specs[1].Description != "" {
-		t.Fatalf("hint leaked or missing: %+v, original %+v", req.Tools, specs)
+	spawn, script := req.Tools[0].Description, req.Tools[2].Description
+	if !strings.HasPrefix(spawn, "Spawn.") || !strings.Contains(spawn, "swarm.run() via spawn_script") ||
+		!strings.Contains(script, "prefer swarm.run()") || !strings.Contains(script, "return swarm.help()") {
+		t.Fatalf("missing swarm guidance: %+v", req.Tools)
 	}
-	e.SetAllowedToolsFilter([]string{codemode.ExecToolName, swarmSpawnName})
-	req.Tools = specs
-	e.addSwarmHint(t.Context(), &req)
-	if req.Tools[1].Description != "" {
-		t.Fatal("hint survived revocation of wait_agent")
+	if req.Tools[1].Description != "" || specs[0].Description != "Spawn." || specs[2].Description != "" {
+		t.Fatalf("hint leaked: %+v, original %+v", req.Tools, specs)
+	}
+	for i := 2; i < len(specs); i++ {
+		req.Tools = slices.Delete(slices.Clone(specs), i, i+1)
+		e.addSwarmHint(t.Context(), &req)
+		for _, spec := range req.Tools {
+			if strings.Contains(spec.Description, "swarm") {
+				t.Fatalf("%s advertised swarm without %s", spec.Name, specs[i].Name)
+			}
+		}
+	}
+	allowed := []string{codemode.ExecToolName, codemode.WaitToolName, codemode.CancelToolName, swarmSpawnName, swarmWaitName}
+	for i, name := range allowed {
+		e.SetAllowedToolsFilter(slices.Delete(slices.Clone(allowed), i, i+1))
+		req.Tools = specs
+		e.addSwarmHint(t.Context(), &req)
+		if req.Tools[0].Description != "Spawn." || req.Tools[2].Description != "" {
+			t.Fatalf("hint survived revocation of %s", name)
+		}
 	}
 }
