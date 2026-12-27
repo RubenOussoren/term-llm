@@ -21,6 +21,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/mcp"
 	runpkg "github.com/term-llm/term-llm/internal/run"
+	scratchwire "github.com/term-llm/term-llm/internal/scratch/wire"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
 	"github.com/term-llm/term-llm/internal/tools/sessionrecall"
@@ -309,6 +310,8 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		return err
 	}
 	sess, sessionID, settings = preparedConversation.session, preparedConversation.sessionID, preparedConversation.settings
+	scratchwire.Bind(cfg, store, sessionID, provider, engine, toolMgr)
+	scratchwire.StartupSweep(cfg, store)
 	ctx = sessionrecall.Bind(ctx, store, sessionID, agents.SessionHistoryIdentity(agent))
 	messages, instructions := preparedConversation.messages, preparedConversation.instructions
 	persistPrompt, conversationStartedAt := preparedConversation.persistPrompt, preparedConversation.startedAt

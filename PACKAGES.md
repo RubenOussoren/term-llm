@@ -256,6 +256,8 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/run` — defines the shared engine run request, result and child-run contract.
 - `internal/runboundary` — tracks the provider-complete and durably branchable prefixes of one active model run.
 - `internal/runtimeoutput` — routes application diagnostics away from a terminal owned by an interactive UI.
+- `internal/scratch` — manages per-session temporary scratch directories, spill:// reference resolution, bounded streaming capture, and automatic overflow cleanup.
+- `internal/scratch/wire` — binds per-session scratch scopes and startup sweeps across CLI, chat, and serve runtimes.
 - `internal/search` — implements the pluggable web search providers behind the web_search tool.
 - `internal/secrettext` — redacts recognizable credentials in outbound text.
 - `internal/serve` — owns serve platform adapters, the Telegram host and service wiring.
@@ -281,6 +283,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/session/recall` — provides bounded, read-only views of a saved conversation and (on explicitly trusted personal hosts) other conversations with the same agent.
 - `internal/session/searchindex` — owns the frozen visible-message predicate and covering index for session search.
 - `internal/session/searchrank` — ranks sessions by title and conversation matches.
+- `internal/session/spilldb` — owns durable per-session automatic spill counters.
 - `internal/session/titledb` — owns conditional refreshes of generated session titles.
 - `internal/session/transcript` — adapts session writes to optional revision capabilities and identifies response-owned output.
 - `internal/session/transcriptprefix` — compares persisted transcript prefixes for replacement and compaction.

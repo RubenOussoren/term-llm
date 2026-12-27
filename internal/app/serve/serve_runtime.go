@@ -28,6 +28,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/modelpolicy"
+	scratchwire "github.com/term-llm/term-llm/internal/scratch/wire"
 	"github.com/term-llm/term-llm/internal/session"
 	transcriptstore "github.com/term-llm/term-llm/internal/session/transcript"
 	"github.com/term-llm/term-llm/internal/tools"
@@ -1615,11 +1616,12 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	if persisted {
 		rt.persistStatus(ctx, req.SessionID, session.StatusActive)
 	}
-
+	if !rt.borrowedEngine {
+		scratchwire.BindRuntime(rt.modelPolicyConfig, rt.store, req.SessionID, stateful && persisted && !req.Ephemeral, rt.provider, rt.engine, rt.toolMgr)
+	}
 	if !stateful {
 		// Borrowed engines are session-scoped resources owned by their caller
-		// (notably the chat TUI). Keep provider continuation state while this
-		// per-run runtime remains stateless and discards its own history.
+		// (notably the chat TUI); keep their provider continuation state.
 		if !rt.borrowedEngine {
 			rt.engine.ResetConversation()
 		}

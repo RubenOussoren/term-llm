@@ -30,6 +30,7 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/restart"
+	scratchwire "github.com/term-llm/term-llm/internal/scratch/wire"
 	platform "github.com/term-llm/term-llm/internal/serve"
 	"github.com/term-llm/term-llm/internal/signal"
 	"github.com/term-llm/term-llm/internal/tools"
@@ -212,6 +213,7 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 	store, storeCleanup := runtime.InitSessionStoreWith(cfg, deps.Stderr, deps.SessionStore)
 	defer storeCleanup()
 	store = withServeSessionLogging(store)
+	scratchwire.StartupSweep(cfg, store)
 
 	projectsEnabled, bootstrapProjectID, err := initializeServeProjectRuntime(ctx, deps.Flags, opts, cfg, store, startupDir, hasWeb, deps.Stderr)
 	if err != nil {

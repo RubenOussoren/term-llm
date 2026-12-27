@@ -22,6 +22,7 @@ import (
 	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/modelpolicy"
 	runpkg "github.com/term-llm/term-llm/internal/run"
+	scratchwire "github.com/term-llm/term-llm/internal/scratch/wire"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
 	"github.com/term-llm/term-llm/internal/tui/chat"
@@ -463,6 +464,8 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 	// the background so opening it never waits on them.
 	llm.DefaultProviderCredentials.Warm(cfg)
 	model := chat.NewWithFastProviderAndApproval(cfg, provider, fastProvider, engine, providerKey, modelName, mcpManager, settings.MaxTurns, forceExternalSearch, r.opts.NoWebFetch, settings.Search, enabledLocalTools, settings.Tools, settings.MCP, false, initialText, store, sess, useAltScreen, r.opts.AutoSend, autoSendMode, r.opts.TextMode, agentName, chatPlatformMessage, resolvedYolo, desiredApprovalMode, toolMgr)
+	scratchwire.Bind(cfg, store, model.SessionID(), provider, engine, toolMgr)
+	scratchwire.StartupSweep(cfg, store)
 	model.SetStrictMCPBaseline(preparedMCP.Durable, sess == nil)
 	model.SetUserSelection(r.user)
 	model.SetModelPolicy(effectivePolicy)

@@ -13,6 +13,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/promptcache"
 	internalreasoning "github.com/term-llm/term-llm/internal/reasoning"
+	scratchwire "github.com/term-llm/term-llm/internal/scratch/wire"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/session/export"
 	"github.com/term-llm/term-llm/internal/ui"
@@ -96,6 +97,7 @@ func (m *Model) finishFreshFallbackSession(clearAttention bool) (tea.Model, tea.
 
 	// Persist new session and infer its registered project from the CWD.
 	persistNewTUISession(context.Background(), m.store, m.sess)
+	scratchwire.Bind(m.config, m.store, m.SessionID(), m.provider, m.engine, m.toolMgr)
 	m.noteTranscriptRev(context.Background())
 	m.notifySessionInputs()
 
