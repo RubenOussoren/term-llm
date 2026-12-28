@@ -268,10 +268,10 @@ func (m *Model) cmdTree(args []string) (tea.Model, tea.Cmd) {
 		return m.showFooterError(fmt.Sprintf("Load branch points: %v", err))
 	}
 	active := m.streaming || m.streamCancelFunc != nil || m.directShellRun != nil
-	if active && (m.mainRunManager == nil || !m.mainRunManager.HasActive(m.SessionID())) {
-		return m.showFooterWarning("Cannot switch paths while work is active because background TUI runs are not available.")
-	}
 	if active {
+		if !m.mainRunManager.HasActive(m.SessionID()) {
+			return m.showFooterWarning("Cannot switch paths while work is active because background TUI runs are not available.")
+		}
 		anchorID, available := m.activeDurableBranchAnchor()
 		if !available {
 			return m.showFooterWarning("The active run does not yet have a durable completed boundary to inspect.")
@@ -288,13 +288,18 @@ func (m *Model) cmdTree(args []string) (tea.Model, tea.Cmd) {
 	}
 
 	items := make([]DialogItem, 0, len(tree.Nodes)+len(messages))
+	items = m.appendBranchPathItems(items, tree)
+	items = m.appendBranchPointItems(items, messages, state, active)
+	m.dialog.ShowBranchTree(items, "path:"+m.sess.ID)
+	m.setTextareaValue("")
+	return m, nil
+}
+
+func (m *Model) appendBranchPathItems(items []DialogItem, tree session.BranchTree) []DialogItem {
 	depths := branchTreeDepths(tree)
 	for _, node := range tree.Nodes {
 		current := node.SessionID == m.sess.ID
-		status := MainRunStatus{}
-		if m.mainRunManager != nil {
-			status = m.mainRunManager.Status(node.SessionID)
-		}
+		status := m.mainRunManager.Status(node.SessionID)
 		label := strings.Repeat("  ", depths[node.SessionID]) + node.Title
 		description := fmt.Sprintf("#%d", node.SessionNumber)
 		if current {
@@ -310,7 +315,10 @@ func (m *Model) cmdTree(args []string) (tea.Model, tea.Cmd) {
 			TreePath: true, TreePathActive: status.Active, TreePathUnvisited: !current && status.Unvisited,
 		})
 	}
+	return items
+}
 
+func (m *Model) appendBranchPointItems(items []DialogItem, messages []session.Message, state session.TranscriptMutationState, active bool) []DialogItem {
 	m.branchTreeChoices = make(map[string]conversationBranchPoint)
 	toolCalls := make(map[string]*core.ToolCall)
 	for _, message := range messages {
@@ -331,7 +339,7 @@ func (m *Model) cmdTree(args []string) (tea.Model, tea.Cmd) {
 	previousContinuationID := int64(0)
 	currentUserTurnID := ""
 	for _, message := range messages {
-		if hiddenBranchTreeMessage(message) || message.Role == core.RoleSystem || message.Role == core.RoleDeveloper || message.Role == core.RoleEvent {
+		if hiddenBranchTreeMessage(message) {
 			continue
 		}
 		anchorID := message.ID
@@ -341,12 +349,10 @@ func (m *Model) cmdTree(args []string) (tea.Model, tea.Cmd) {
 		case core.RoleUser:
 			anchorID = previousContinuationID
 			prefill = message.TextContent
-			roleLabel = "user"
 		case core.RoleAssistant:
 			if !visibleAssistantBranchRow(message) {
 				continue
 			}
-			roleLabel = "assistant"
 		case core.RoleTool:
 			roleLabel = "branch after tool"
 		default:
@@ -395,9 +401,7 @@ func (m *Model) cmdTree(args []string) (tea.Model, tea.Cmd) {
 			previousContinuationID = message.ID
 		}
 	}
-	m.dialog.ShowBranchTree(items, "path:"+m.sess.ID)
-	m.setTextareaValue("")
-	return m, nil
+	return items
 }
 
 func (m *Model) refreshBranchTreeRunActivity() {

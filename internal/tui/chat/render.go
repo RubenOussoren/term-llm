@@ -1732,30 +1732,21 @@ func (m *Model) mcpFindServerMatch(partial string) string {
 }
 
 // updateCompletions updates the completions popup based on current input.
-// Handles both static command completions and dynamic argument completions.
 func (m *Model) updateCompletions() {
-	value := m.textarea.Value()
-	query := strings.TrimPrefix(value, "/")
-	lowerQuery := strings.ToLower(query)
-
+	query := strings.TrimPrefix(m.textarea.Value(), "/")
 	if items, ok := m.skillArgumentCompletionItems(query); ok {
 		m.completions.SetItems(items)
 		return
 	}
 
-	// While streaming, completion choices must be limited to slash commands that
-	// are safe to execute locally. Keep /effort argument completions available,
-	// but do not suggest commands such as /model that would mutate stream state.
-	if m.streaming && strings.HasPrefix(lowerQuery, "effort ") {
-		parts := strings.SplitN(query, " ", 2)
-		partial := ""
-		if len(parts) == 2 {
-			partial = parts[1]
-		}
-		m.completions.SetItems(m.effortCompletionItems(parts[0]+" ", partial))
+	token, args, hasArgs := strings.Cut(query, " ")
+	command := strings.ToLower(token)
+	// Beyond skills, only /effort arguments bypass the streaming restriction.
+	if hasArgs && command == "effort" {
+		m.completions.SetItems(m.effortCompletionItems(token+" ", args))
 		return
 	}
-	if m.streaming && strings.Contains(lowerQuery, " ") {
+	if m.streaming && hasArgs {
 		m.completions.Hide()
 		return
 	}
@@ -1764,149 +1755,109 @@ func (m *Model) updateCompletions() {
 		m.completions.SetItems(items)
 		return
 	}
-
 	if items, ok := m.worktreeCompletionItems(query); ok {
 		m.completions.SetItems(items)
 		return
 	}
 
-	// Check for MCP server argument completions
-	// /mcp start <server>, /mcp stop <server>, /mcp add <server>
-
-	// Check for "/mcp start ", "/mcp stop ", "/mcp restart " - show configured servers
-	if strings.HasPrefix(lowerQuery, "mcp start ") ||
-		strings.HasPrefix(lowerQuery, "mcp stop ") ||
-		strings.HasPrefix(lowerQuery, "mcp restart ") ||
-		strings.HasPrefix(lowerQuery, "mcp login ") ||
-		strings.HasPrefix(lowerQuery, "mcp logout ") {
-		if m.mcpManager != nil {
-			// Extract the partial server name after the subcommand
-			parts := strings.SplitN(query, " ", 3)
-			partial := ""
-			if len(parts) >= 3 {
-				partial = strings.ToLower(parts[2])
-			}
-
-			// Get configured servers
-			servers := m.mcpManager.AvailableServers()
-			var items []Command
-			for _, s := range servers {
-				if partial == "" || strings.Contains(strings.ToLower(s), partial) {
-					status, _ := m.mcpManager.ServerStatus(s)
-					desc := "stopped"
-					if status == "ready" {
-						desc = "running"
-					} else if status == "starting" {
-						desc = "starting..."
-					}
-					items = append(items, Command{
-						Name:        parts[0] + " " + parts[1] + " " + s,
-						Description: desc,
-					})
-				}
-			}
-			m.completions.SetItems(items)
+	if hasArgs {
+		switch command {
+		case "model", "m":
+			m.completions.SetItems(providerModelCompletionItems(token+" ", args, m.config))
 			return
-		}
-	}
-
-	// Check for "/mcp add " - show bundled servers not yet configured
-	if strings.HasPrefix(lowerQuery, "mcp add ") {
-		bundled := mcp.GetBundledServers()
-
-		// Get already configured servers
-		configured := make(map[string]bool)
-		if m.mcpManager != nil {
-			for _, s := range m.mcpManager.AvailableServers() {
-				configured[strings.ToLower(s)] = true
+		case "mcp":
+			if items, ok := m.mcpArgumentCompletionItems(token, args); ok {
+				m.completions.SetItems(items)
+				return
 			}
-		}
-
-		// Extract partial name
-		parts := strings.SplitN(query, " ", 3)
-		partial := ""
-		if len(parts) >= 3 {
-			partial = strings.ToLower(parts[2])
-		}
-
-		var items []Command
-		for _, s := range bundled {
-			if configured[strings.ToLower(s.Name)] {
-				continue // Skip already configured
-			}
-			if partial == "" || strings.Contains(strings.ToLower(s.Name), partial) {
-				items = append(items, Command{
-					Name:        "mcp add " + s.Name,
-					Description: s.Description,
-				})
-			}
-			if len(items) >= 15 { // Limit to avoid huge list
-				break
-			}
-		}
-		m.completions.SetItems(items)
-		return
-	}
-
-	// Check for "/model " or "/m " - show provider:model completions
-	if strings.HasPrefix(lowerQuery, "model ") || strings.HasPrefix(lowerQuery, "m ") {
-		parts := strings.SplitN(query, " ", 2)
-		partial := ""
-		if len(parts) == 2 {
-			partial = parts[1]
-		}
-		m.completions.SetItems(providerModelCompletionItems(parts[0]+" ", partial, m.config))
-		return
-	}
-
-	// Check for "/effort " - show reasoning effort completions for current model.
-	if strings.HasPrefix(lowerQuery, "effort ") {
-		parts := strings.SplitN(query, " ", 2)
-		partial := ""
-		if len(parts) == 2 {
-			partial = parts[1]
-		}
-		m.completions.SetItems(m.effortCompletionItems(parts[0]+" ", partial))
-		return
-	}
-
-	// Check for "/handover " or "/ho " - show available agents, then provider:model overrides
-	if strings.HasPrefix(lowerQuery, "handover ") || strings.HasPrefix(lowerQuery, "ho ") {
-		parts := strings.SplitN(query, " ", 3)
-		if len(parts) == 3 && strings.HasPrefix(parts[1], "@") {
-			m.completions.SetItems(providerModelCompletionItems(parts[0]+" "+parts[1]+" ", parts[2], m.config))
-			return
-		}
-		if m.agentLister != nil {
-			partial := ""
-			if len(parts) >= 2 {
-				partial = strings.ToLower(strings.TrimPrefix(parts[1], "@"))
-			}
-
-			names, err := m.agentLister(m.config)
-			if err == nil {
-				var items []Command
-				for _, name := range names {
-					if partial == "" || strings.Contains(strings.ToLower(name), partial) {
-						items = append(items, Command{
-							Name:        parts[0] + " @" + name,
-							Description: "agent",
-						})
-					}
-				}
+		case "handover", "ho":
+			if items, ok := m.handoverCompletionItems(token, args); ok {
 				m.completions.SetItems(items)
 				return
 			}
 		}
 	}
 
-	// Default: use the combined built-in and dynamic skill catalog. During
-	// streaming, only local built-ins and isolated-agent skills are safe.
+	// During streaming, only local built-ins and isolated-agent skills are safe.
 	if m.streaming {
 		m.completions.SetItems(m.filterStreamingSlashEntries(query))
 		return
 	}
 	m.completions.SetItems(m.filterSlashEntries(query))
+}
+
+func (m *Model) mcpArgumentCompletionItems(token, args string) ([]Command, bool) {
+	subcommand, partial, ok := strings.Cut(args, " ")
+	if !ok {
+		return nil, false
+	}
+	var items []Command
+	switch strings.ToLower(subcommand) {
+	case "start", "stop", "restart", "login", "logout":
+		if m.mcpManager == nil {
+			return nil, false
+		}
+		partial = strings.ToLower(partial)
+		prefix := token + " " + subcommand + " "
+		for _, name := range m.mcpManager.AvailableServers() {
+			if partial != "" && !strings.Contains(strings.ToLower(name), partial) {
+				continue
+			}
+			status, _ := m.mcpManager.ServerStatus(name)
+			desc := "stopped"
+			switch status {
+			case mcp.StatusReady:
+				desc = "running"
+			case mcp.StatusStarting:
+				desc = "starting..."
+			}
+			items = append(items, Command{Name: prefix + name, Description: desc})
+		}
+	case "add":
+		bundled := mcp.GetBundledServers()
+		configured := make(map[string]bool)
+		if m.mcpManager != nil {
+			for _, name := range m.mcpManager.AvailableServers() {
+				configured[strings.ToLower(name)] = true
+			}
+		}
+		partial = strings.ToLower(partial)
+		for _, server := range bundled {
+			name := strings.ToLower(server.Name)
+			if configured[name] || !strings.Contains(name, partial) {
+				continue
+			}
+			items = append(items, Command{Name: "mcp add " + server.Name, Description: server.Description})
+			if len(items) == 15 { // Limit to avoid a huge list.
+				break
+			}
+		}
+	default:
+		return nil, false
+	}
+	return items, true
+}
+
+func (m *Model) handoverCompletionItems(token, args string) ([]Command, bool) {
+	agent, partialModel, hasModel := strings.Cut(args, " ")
+	if hasModel && strings.HasPrefix(agent, "@") {
+		return providerModelCompletionItems(token+" "+agent+" ", partialModel, m.config), true
+	}
+	if m.agentLister == nil {
+		return nil, false
+	}
+	partial := strings.ToLower(strings.TrimPrefix(agent, "@"))
+	names, err := m.agentLister(m.config)
+	if err != nil {
+		return nil, false
+	}
+	var items []Command
+	for _, name := range names {
+		if partial == "" || strings.Contains(strings.ToLower(name), partial) {
+			items = append(items, Command{Name: token + " @" + name, Description: "agent"})
+		}
+	}
+	return items, true
 }
 
 // shortenModelName removes date suffixes from model names (e.g., "claude-sonnet-4-20250514" -> "claude-sonnet-4")

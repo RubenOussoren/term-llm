@@ -23,7 +23,7 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 	ctx, cancel := context.WithTimeout(r.Context(), s.responseTimeout())
 	defer cancel()
 
-	var req anthropicMessagesRequest
+	var req wire.AnthropicMessagesRequest
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -42,14 +42,14 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	messages, err := parseAnthropicMessages(req.Messages)
+	messages, err := wire.ParseAnthropicMessages(req.Messages)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 
 	// Prepend system message if provided
-	if sysText := parseAnthropicSystem(req.System); sysText != "" {
+	if sysText := wire.ParseAnthropicSystem(req.System); sysText != "" {
 		messages = append([]core.Message{core.SystemText(sysText)}, messages...)
 	}
 
@@ -84,8 +84,8 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 	}
 
 	search := runtime.search
-	requestedTools := parseAnthropicRequestedToolNames(req.Tools)
-	toolChoice := parseAnthropicToolChoice(req.ToolChoice)
+	requestedTools := req.RequestedToolNames()
+	toolChoice := wire.ParseAnthropicToolChoice(req.ToolChoice)
 
 	// Merge requested server tools (engine can execute) with client tools
 	// (passthrough). Server tools win on name collision so the engine executes
@@ -115,7 +115,7 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 			tools = append(tools, t)
 		}
 	}
-	for _, ct := range anthropicToolsToSpecs(req.Tools) {
+	for _, ct := range req.ToolSpecs() {
 		if !serverNames[ct.Name] {
 			tools = append(tools, ct)
 		}

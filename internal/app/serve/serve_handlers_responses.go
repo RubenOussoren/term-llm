@@ -544,288 +544,291 @@ func assignFinalResponseClientMessageID(messages []core.Message, clientMessageID
 }
 
 func (s *serveServer) handleResolvedResponses(w http.ResponseWriter, r *http.Request, ctx context.Context, rr resolvedResponsesRequest) {
-	req := rr.req
-	inputMessages := rr.inputMessages
-	replaceHistory := rr.replaceHistory
-	sessionID := rr.sessionID
-	previousResponseID := rr.previousResponseID
-	previousDurable := rr.previousDurable
-	freshConversation := rr.freshConversation
 	idempotencyKey := strings.TrimSpace(rr.idempotencyKey)
 	idempotencyScope := strings.TrimSpace(rr.idempotencyScope)
 	if idempotencyScope == "" {
-		idempotencyScope = sessionID
+		idempotencyScope = rr.sessionID
 	}
-	workspaceBinding, releaseAdmission, stop := s.prepareResolvedResponseAdmission(w, r, ctx, rr, inputMessages, sessionID, idempotencyScope, idempotencyKey)
+	binding, releaseAdmission, stop := s.prepareResolvedResponseAdmission(w, r, ctx, rr, rr.inputMessages, rr.sessionID, idempotencyScope, idempotencyKey)
 	if stop {
 		return
 	}
 	defer releaseAdmission()
-	// Chained requests are locked to the persisted provider/model/
-	// reasoning_effort unless the client explicitly asks for a mid-conversation
-	// model swap. External bare session_id requests start a fresh conversation,
-	// even when reusing an existing session ID, so fresh conversations may choose
-	// new runtime settings and syncPersistedSessionRuntime will update the row.
-	// First-party UI append requests are stateful appends.
-	runtimePlan := s.prepareResponseRuntimePlan(ctx, &req, sessionID, freshConversation)
-	if runtimePlan.effortOnlyChange {
-		ctx = withResponseEffortChange(ctx, sessionID, req.ReasoningEffort)
+
+	// Keep the original model hint for swarm selection after pinning the
+	// runtime settings of a chained request or planning an explicit swap.
+	originalModel := rr.req.Model
+	plan := s.prepareResponseRuntimePlan(ctx, &rr.req, rr.sessionID, rr.freshConversation)
+	if plan.effortOnlyChange {
+		ctx = withResponseEffortChange(ctx, rr.sessionID, rr.req.ReasoningEffort)
 		r = r.WithContext(ctx)
 	}
-	defaultProvider, requestedRuntime := runtimePlan.defaultProvider, runtimePlan.requested
-	swapPlan, reqProvider := runtimePlan.swap, runtimePlan.provider
+	selected, ok := s.selectResolvedResponseRuntime(w, r, ctx, &rr, plan, binding)
+	if !ok {
+		return
+	}
 
+	provider := strings.TrimSpace(plan.provider)
+	if provider == "" {
+		provider = runtimeProviderKey(selected.runtime)
+	}
+	model := strings.TrimSpace(rr.req.Model)
+	if model == "" {
+		model = strings.TrimSpace(selected.runtime.defaultModel)
+	}
+	mode, clearStaleMode, swarmModel, err := rr.req.resolveRuntimeTurnOptions(selected.runtime, originalModel, provider, model, plan.requested.reasoningMode != "")
+	if err != nil {
+		s.abortResolvedResponsePreparation(selected)
+		s.handleResponseRuntimeError(w, r, ctx, rr.req, rr.sessionID, rr.previousResponseID, err)
+		return
+	}
+	if rr.req.Reasoning != nil {
+		rr.req.Reasoning.Mode = mode
+	}
+	if selected.swap != nil {
+		selected.swap.plan.requestedReasoningMode = mode
+	}
+
+	claims, err := s.claimUIFollowUp(ctx, isFirstPartyUIResponseRequest(r), rr.req.RecoverUnsent, selected.claimOwner, selected.claimOwnerStateful, rr.sessionID, rr.inputMessages)
+	if err != nil {
+		s.abortResolvedResponsePreparation(selected)
+		switch {
+		case errors.Is(err, errResponseClientMessageAlreadyCommitted):
+			writeOpenAIError(w, http.StatusConflict, "client_message_already_committed", err.Error())
+		case errors.Is(err, errServeSessionBusy):
+			writeOpenAIError(w, http.StatusConflict, "conflict_error", err.Error())
+		default:
+			writeOpenAIError(w, http.StatusInternalServerError, "server_error", err.Error())
+		}
+		return
+	}
+
+	s.executeResolvedResponse(w, r, ctx, &rr, selected, binding, claims, resolvedTurnOptions{
+		provider: provider, model: model, mode: mode, swarmModel: swarmModel,
+		clearStaleMode: clearStaleMode, idempotencyScope: idempotencyScope, idempotencyKey: idempotencyKey,
+	}, releaseAdmission)
+}
+
+// The runtime that owns queued steering can differ from the executing runtime
+// during a model swap: the old runtime retains ownership until commit.
+type resolvedResponseRuntime struct {
+	runtime            *serveRuntime
+	stateful           bool
+	swap               *responseModelSwapExecution
+	claimOwner         *serveRuntime
+	claimOwnerStateful bool
+}
+
+func (s *serveServer) selectResolvedResponseRuntime(w http.ResponseWriter, r *http.Request, ctx context.Context, rr *resolvedResponsesRequest, plan preparedResponseRuntimePlan, binding serveWorkspaceBinding) (resolvedResponseRuntime, bool) {
+	req := &rr.req
+	sessionID, previousID := rr.sessionID, rr.previousResponseID
+	freshProvider := plan.provider
+	if rr.freshConversation && freshProvider == "" {
+		freshProvider = plan.defaultProvider
+	}
 	var runtime *serveRuntime
 	var stateful bool
-	var modelSwapExec *responseModelSwapExecution
-	var followUpOwner *serveRuntime
-	var followUpOwnerStateful bool
-	var followUpClaims *followUpClaimLease
-
-	freshProvider := reqProvider
-	if freshConversation && freshProvider == "" {
-		freshProvider = defaultProvider
-	}
+	var err error
+	// Refresh first-party inputs before selecting the runtime for a model swap.
 	if rr.firstParty && sessionID != "" {
 		if _, supported := session.AsSessionInputRefresher(s.store); supported {
-			prepared, prepareErr := s.prepareUIRuntime(ctx, serveRuntimeRequest{
-				SessionID: sessionID, Provider: freshProvider, Model: req.Model, Agent: req.Agent, RefreshInputs: true, fresh: freshConversation,
-			}, workspaceBinding)
+			runtime, err = s.prepareUIRuntime(ctx, serveRuntimeRequest{
+				SessionID: sessionID, Provider: freshProvider, Model: req.Model, Agent: req.Agent, RefreshInputs: true, fresh: rr.freshConversation,
+			}, binding)
 			var workspaceErr *serveWorkspaceError
-			if errors.As(prepareErr, &workspaceErr) {
-				writeWorkspaceError(w, prepareErr)
-				return
+			if errors.As(err, &workspaceErr) {
+				writeWorkspaceError(w, err)
+				return resolvedResponseRuntime{}, false
 			}
-			if s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, prepareErr) {
-				return
+			if s.handleResponseRuntimeError(w, r, ctx, *req, sessionID, previousID, err) {
+				return resolvedResponseRuntime{}, false
 			}
-			runtime, stateful = prepared, true
+			stateful = true
 		}
 	}
-	if swapPlan.enabled {
-		previousRuntime, previousStateful, getErr := s.runtimeForProviderModelRequest(ctx, sessionID, swapPlan.previousProvider, swapPlan.previousModel)
-		if s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, getErr) {
-			return
+	switch {
+	case plan.swap.enabled:
+		runtime, stateful, err = s.runtimeForProviderModelRequest(ctx, sessionID, plan.swap.previousProvider, plan.swap.previousModel)
+	case runtime != nil:
+		// Use the runtime prepared for the selected UI inputs.
+	case previousID != "" || rr.durableRuntime:
+		runtime, stateful, err = s.runtimeForProviderRequest(ctx, sessionID, plan.provider)
+	default:
+		runtime, stateful, err = s.runtimeForFreshAgentProviderRequest(ctx, sessionID, freshProvider, req.Agent)
+	}
+	if s.handleResponseRuntimeError(w, r, ctx, *req, sessionID, previousID, err) {
+		return resolvedResponseRuntime{}, false
+	}
+	if !plan.swap.enabled && rr.freshConversation {
+		provider := plan.provider
+		if provider == "" {
+			provider = runtimeProviderKey(runtime)
 		}
-		if !s.validateRuntimePreviousResponse(w, ctx, sessionID, previousResponseID, previousDurable, previousRuntime, previousStateful, inputMessages) {
-			return
-		}
-		var err error
-		modelSwapExec, err = s.beginResponseModelSwap(ctx, sessionID, swapPlan, inputMessages)
-		if s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, err) {
-			return
-		}
-		runtime = modelSwapExec.candidate
-		stateful = true
-		followUpOwner = modelSwapExec.previous
-		followUpOwnerStateful = true
-		if followUpOwner == nil {
-			followUpOwner = previousRuntime
-			followUpOwnerStateful = previousStateful
-		}
-	} else {
-		var err error
-		if runtime != nil {
-			// Already prepared before request tool projection and model swap.
-		} else if previousResponseID != "" || rr.durableRuntime {
-			runtime, stateful, err = s.runtimeForProviderRequest(ctx, sessionID, reqProvider)
-		} else {
-			runtime, stateful, err = s.runtimeForFreshAgentProviderRequest(ctx, sessionID, freshProvider, req.Agent)
-		}
-		if s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, err) {
-			return
-		}
-		if freshConversation {
-			providerForNormalization := reqProvider
-			if providerForNormalization == "" {
-				providerForNormalization = runtimeProviderKey(runtime)
-			}
-			req.Model, req.ReasoningEffort = normalizeProviderModelEffort(providerForNormalization, req.Model, req.ReasoningEffort)
-		}
+		req.Model, req.ReasoningEffort = normalizeProviderModelEffort(provider, req.Model, req.ReasoningEffort)
+	}
+	if !s.validateRuntimePreviousResponse(w, ctx, sessionID, previousID, rr.previousDurable, runtime, stateful, rr.inputMessages) {
+		return resolvedResponseRuntime{}, false
+	}
+	selected := resolvedResponseRuntime{runtime: runtime, stateful: stateful, claimOwner: runtime, claimOwnerStateful: stateful}
+	if !plan.swap.enabled {
+		return selected, true
+	}
+	swap, err := s.beginResponseModelSwap(ctx, sessionID, plan.swap, rr.inputMessages)
+	if s.handleResponseRuntimeError(w, r, ctx, *req, sessionID, previousID, err) {
+		return resolvedResponseRuntime{}, false
+	}
+	selected.runtime, selected.stateful, selected.swap = swap.candidate, true, swap
+	if swap.previous != nil {
+		selected.claimOwner, selected.claimOwnerStateful = swap.previous, true
+	}
+	return selected, true
+}
 
-		if !s.validateRuntimePreviousResponse(w, ctx, sessionID, previousResponseID, previousDurable, runtime, stateful, inputMessages) {
-			return
-		}
-		followUpOwner = runtime
-		followUpOwnerStateful = stateful
+func (s *serveServer) abortResolvedResponsePreparation(selected resolvedResponseRuntime) {
+	selected.swap.markRolledBack()
+	if !selected.stateful {
+		s.unregisterResponseIDs(selected.runtime)
+		selected.runtime.Close()
 	}
+}
 
-	effectiveProvider := strings.TrimSpace(reqProvider)
-	if effectiveProvider == "" {
-		effectiveProvider = runtimeProviderKey(runtime)
-	}
-	effectiveModel := strings.TrimSpace(req.Model)
-	if effectiveModel == "" {
-		effectiveModel = strings.TrimSpace(runtime.defaultModel)
-	}
-	reasoningMode, clearStaleReasoningMode, swarmModel, turnErr := req.resolveRuntimeTurnOptions(runtime, rr.req.Model, effectiveProvider, effectiveModel, requestedRuntime.reasoningMode != "")
-	if turnErr != nil {
-		if modelSwapExec != nil {
-			modelSwapExec.markRolledBack()
+func (s *serveServer) syncFreshResponseWorkspace(ctx context.Context, rr *resolvedResponsesRequest, runtime *serveRuntime, binding serveWorkspaceBinding, mode string) error {
+	req := &rr.req
+	worktreeDir, useDefaultWorkspace := req.WorktreeDir, req.UseDefaultWorkspace
+	if binding.RuntimeDir != "" || strings.TrimSpace(req.ProjectID) != "" || req.NoProject {
+		// Bind an unconfigured persistence shell first so a conflicting project
+		// bind cannot overwrite the winner's runtime settings.
+		if err := s.ensurePersistedSessionForProjectBinding(ctx, rr.sessionID, runtime, req.Model); err != nil {
+			return workspaceError(http.StatusInternalServerError, "projects_unavailable", err.Error())
 		}
-		if !stateful {
-			s.unregisterResponseIDs(runtime)
-			runtime.Close()
+		if err := s.bindResolvedWorkspace(ctx, rr.sessionID, runtime, binding); err != nil {
+			return err
 		}
-		s.handleResponseRuntimeError(w, r, ctx, req, sessionID, previousResponseID, turnErr)
-		return
+		worktreeDir, useDefaultWorkspace = "", false
 	}
-	if req.Reasoning != nil {
-		req.Reasoning.Mode = reasoningMode
-	}
-	if swapPlan.enabled {
-		swapPlan.requestedReasoningMode = reasoningMode
-		modelSwapExec.plan.requestedReasoningMode = reasoningMode
-	}
-	var claimErr error
-	followUpClaims, claimErr = s.claimUIFollowUp(ctx, isFirstPartyUIResponseRequest(r), req.RecoverUnsent, followUpOwner, followUpOwnerStateful, sessionID, inputMessages)
-	if claimErr != nil {
-		if modelSwapExec != nil {
-			modelSwapExec.markRolledBack()
-		}
-		if !stateful {
-			s.unregisterResponseIDs(runtime)
-			runtime.Close()
-		}
-		if errors.Is(claimErr, errResponseClientMessageAlreadyCommitted) {
-			writeOpenAIError(w, http.StatusConflict, "client_message_already_committed", claimErr.Error())
-		} else if errors.Is(claimErr, errServeSessionBusy) {
-			writeOpenAIError(w, http.StatusConflict, "conflict_error", claimErr.Error())
-		} else {
-			writeOpenAIError(w, http.StatusInternalServerError, "server_error", claimErr.Error())
-		}
-		return
-	}
+	s.syncPersistedSessionRuntime(ctx, rr.sessionID, runtime, req.Model, req.ReasoningEffort, mode, true, worktreeDir, useDefaultWorkspace)
+	return nil
+}
+
+// resolvedTurnOptions keeps the effective model and replay choices separate from
+// the original client request, which is still needed for admission and replay.
+type resolvedTurnOptions struct {
+	provider, model, mode, swarmModel string
+	clearStaleMode                    bool
+	idempotencyScope, idempotencyKey  string
+}
+
+func (s *serveServer) executeResolvedResponse(w http.ResponseWriter, r *http.Request, ctx context.Context, rr *resolvedResponsesRequest, selected resolvedResponseRuntime, binding serveWorkspaceBinding, claims *followUpClaimLease, opts resolvedTurnOptions, releaseAdmission func()) {
+	runtime, stateful, swap := selected.runtime, selected.stateful, selected.swap
+	provider, model, mode := opts.provider, opts.model, opts.mode
+	sessionID, req, inputMessages := rr.sessionID, rr.req, rr.inputMessages
 	claimsTransferred := false
 	defer func() {
 		if !claimsTransferred {
-			followUpClaims.Release()
+			claims.Release()
 		}
 	}()
-	if freshConversation {
-		if workspaceBinding.RuntimeDir != "" || strings.TrimSpace(req.ProjectID) != "" || req.NoProject {
-			// Create only an unbound persistence shell first. Runtime/model metadata is
-			// updated after the selected project or explicit No project workspace is
-			// applied, so a conflicting project bind cannot mutate the winner's settings.
-			if err := s.ensurePersistedSessionForProjectBinding(ctx, sessionID, runtime, req.Model); err != nil {
-				if modelSwapExec != nil {
-					modelSwapExec.markRolledBack()
-				}
-				if !stateful {
-					s.unregisterResponseIDs(runtime)
-					runtime.Close()
-				}
-				writeProjectError(w, http.StatusInternalServerError, "projects_unavailable", err.Error())
-				return
-			}
-			if err := s.bindResolvedWorkspace(ctx, sessionID, runtime, workspaceBinding); err != nil {
-				if modelSwapExec != nil {
-					modelSwapExec.markRolledBack()
-				}
-				if !stateful {
-					s.unregisterResponseIDs(runtime)
-					runtime.Close()
-				}
-				writeWorkspaceError(w, err)
-				return
-			}
-			s.syncPersistedSessionRuntime(ctx, sessionID, runtime, req.Model, req.ReasoningEffort, reasoningMode, true, "", false)
-		} else {
-			s.syncPersistedSessionRuntime(ctx, sessionID, runtime, req.Model, req.ReasoningEffort, reasoningMode, true, req.WorktreeDir, req.UseDefaultWorkspace)
+	if rr.freshConversation {
+		if err := s.syncFreshResponseWorkspace(ctx, rr, runtime, binding, mode); err != nil {
+			s.abortResolvedResponsePreparation(selected)
+			writeWorkspaceError(w, err)
+			return
 		}
 	}
 
+	// After preparation an ephemeral runtime belongs to this request until a
+	// stream starts. Pre-admission failures use the rollback order above.
 	cleanupRuntime := !stateful
 	if cleanupRuntime {
 		defer func() {
-			if !cleanupRuntime {
-				return
+			if cleanupRuntime {
+				runtime.Close()
+				s.unregisterResponseIDs(runtime)
 			}
-			runtime.Close()
-			s.unregisterResponseIDs(runtime)
 		}()
 	}
-
-	if isFirstPartyUIResponseRequest(r) {
+	firstPartyUI := isFirstPartyUIResponseRequest(r)
+	if firstPartyUI {
 		s.augmentMessagesWithMentions(ctx, runtime, sessionID, req.WorktreeDir, inputMessages)
-	}
-
-	// Idempotency is currently backed by response-run event replay, so only
-	// streaming stateful requests register keys. Non-streaming responses are not
-	// cached/replayed here.
-	runIdempotencyKey := idempotencyKey
-	if !stateful {
-		runIdempotencyKey = ""
 	}
 	peer, _ := linkeddevices.DeviceFromRequest(r)
 	ctx = withServeRuntimeSetup(ctx, linkedMCPRunGuard(peer, runtime, serveRuntimeSetupFromContext(ctx)))
 	r = r.WithContext(ctx)
-	llmReq := s.buildResponsesLLMRequest(req, runtime, sessionID, isFirstPartyUIResponseRequest(r))
-	llmReq.SwarmModel = swarmModel
-	if !freshConversation && req.Reasoning != nil {
-		if clearStaleReasoningMode || ((reasoningMode == "standard" || reasoningMode == "pro") && llm.SupportsReasoningMode(effectiveProvider, effectiveModel)) {
-			s.syncPersistedSessionReasoningMode(ctx, sessionID, runtime, reasoningMode)
-		}
+	llmReq := s.buildResponsesLLMRequest(req, runtime, sessionID, firstPartyUI)
+	llmReq.SwarmModel = opts.swarmModel
+	if !rr.freshConversation && req.Reasoning != nil &&
+		(opts.clearStaleMode || ((mode == "standard" || mode == "pro") && llm.SupportsReasoningMode(provider, model))) {
+		s.syncPersistedSessionReasoningMode(ctx, sessionID, runtime, mode)
 	}
-
 	if runtime.toolMgr != nil && runtime.toolMgr.Registry != nil {
 		runtime.toolMgr.Registry.SetUIBrowserContext(req.UIContext)
 	}
-	resetResponseIDsOnSuccess := freshConversation || swapPlan.enabled
-	if req.Stream && s.store != nil {
-		if num, created := runtime.ensureSessionInStore(r.Context(), sessionID, inputMessages); num > 0 {
-			w.Header().Set("x-session-number", strconv.FormatInt(num, 10))
-			if created {
-				s.publishEvent(serveEventInput{Type: serveEventSessionCreated, SessionID: sessionID, OperationID: runIdempotencyKey})
-			}
-		}
-	}
-	if req.Stream {
-		var claimsDone func()
-		if followUpClaims != nil {
-			claimsDone = followUpClaims.Release
-			claimsTransferred = true
-		}
-		if rr.uiStream && stateful {
-			if selected := ProcessSessionInputs().Ready(s.store, sessionID); selected != nil && runtime.selectedSessionInputs() != selected {
-				if claimsDone != nil {
-					claimsDone()
-				}
-				writeOpenAIError(w, http.StatusConflict, "conflict_error", "session runtime changed before admission")
-				return
-			}
-		}
-		ctx, runner, closeForeground := s.typedForegroundClientToolRunner(ctx, runtime, llmReq.Tools, rr.firstParty)
-		defer closeForeground()
-		turn := s.notifications.TurnAdmission(s, ctx, inputMessages, previousResponseID)
-		inputMessages = s.attachDictationHandoverMessages(ctx, runtime, effectiveProvider, effectiveModel, idempotencyScope, sessionID, req, inputMessages, rr.firstParty && stateful)
-		started := s.streamResponseRun(ctx, w, runtime, stateful, replaceHistory, inputMessages, llmReq, sessionID, startResponseRunOptions{
-			idleContextPolicy:         s.responseIdleContextPolicy(ctx, r, rr, stateful, modelSwapExec, followUpClaims),
-			clientToolRunner:          runner,
-			previousResponseID:        previousResponseID,
-			uiSession:                 rr.uiStream && stateful,
-			firstParty:                rr.firstParty,
-			ownerWeb:                  s.ownerWebHistory(ctx, rr.firstParty && stateful),
-			recoverUnsent:             req.RecoverUnsent,
-			resetResponseIDsOnSuccess: resetResponseIDsOnSuccess,
-			modelSwap:                 modelSwapExec,
-			idempotencyKey:            runIdempotencyKey,
-			idempotencyScope:          rr.idempotencyScope,
-			requestFingerprint:        rr.requestFingerprint,
-			notificationTurn:          turn,
-			startsActiveTurn:          turn != nil && turn.Human,
-			onDone:                    claimsDone,
-			onAdmissionDone:           releaseAdmission,
-		})
-		if !stateful && started {
-			cleanupRuntime = false
-		}
+	resetResponseIDs := rr.freshConversation || swap != nil
+	firstPartyStateful := rr.firstParty && stateful
+	if !req.Stream {
+		inputMessages = s.attachDictationHandoverMessages(ctx, runtime, provider, model, opts.idempotencyScope, sessionID, req, inputMessages, firstPartyStateful)
+		s.executeSynchronousResponse(ctx, w, runtime, stateful, rr.replaceHistory, inputMessages, llmReq, sessionID, rr.previousResponseID, swap, resetResponseIDs, releaseAdmission)
 		return
 	}
 
-	inputMessages = s.attachDictationHandoverMessages(ctx, runtime, effectiveProvider, effectiveModel, idempotencyScope, sessionID, req, inputMessages, rr.firstParty && stateful)
-	s.executeSynchronousResponse(ctx, w, runtime, stateful, replaceHistory, inputMessages, llmReq, sessionID, previousResponseID, modelSwapExec, resetResponseIDsOnSuccess, releaseAdmission)
+	// Only stateful streams register keys for event replay.
+	if !stateful {
+		opts.idempotencyKey = ""
+	}
+	s.publishResolvedResponseSession(ctx, w, runtime, sessionID, opts.idempotencyKey, inputMessages)
+	var claimsDone func()
+	if claims != nil {
+		claimsDone = claims.Release
+		claimsTransferred = true
+	}
+	uiSession := rr.uiStream && stateful
+	if uiSession {
+		if selectedInputs := ProcessSessionInputs().Ready(s.store, sessionID); selectedInputs != nil && runtime.selectedSessionInputs() != selectedInputs {
+			claims.Release()
+			writeOpenAIError(w, http.StatusConflict, "conflict_error", "session runtime changed before admission")
+			return
+		}
+	}
+	ctx, runner, closeForeground := s.typedForegroundClientToolRunner(ctx, runtime, llmReq.Tools, rr.firstParty)
+	defer closeForeground()
+	turn := s.notifications.TurnAdmission(s, ctx, inputMessages, rr.previousResponseID)
+	inputMessages = s.attachDictationHandoverMessages(ctx, runtime, provider, model, opts.idempotencyScope, sessionID, req, inputMessages, firstPartyStateful)
+	if s.streamResponseRun(ctx, w, runtime, stateful, rr.replaceHistory, inputMessages, llmReq, sessionID, startResponseRunOptions{
+		idleContextPolicy:         s.responseIdleContextPolicy(ctx, r, *rr, stateful, swap, claims),
+		clientToolRunner:          runner,
+		previousResponseID:        rr.previousResponseID,
+		uiSession:                 uiSession,
+		firstParty:                rr.firstParty,
+		ownerWeb:                  s.ownerWebHistory(ctx, firstPartyStateful),
+		recoverUnsent:             req.RecoverUnsent,
+		resetResponseIDsOnSuccess: resetResponseIDs,
+		modelSwap:                 swap,
+		idempotencyKey:            opts.idempotencyKey,
+		idempotencyScope:          rr.idempotencyScope,
+		requestFingerprint:        rr.requestFingerprint,
+		notificationTurn:          turn,
+		startsActiveTurn:          turn != nil && turn.Human,
+		onDone:                    claimsDone,
+		onAdmissionDone:           releaseAdmission,
+	}) {
+		cleanupRuntime = false
+	}
 }
+
+func (s *serveServer) publishResolvedResponseSession(ctx context.Context, w http.ResponseWriter, runtime *serveRuntime, sessionID, idempotencyKey string, inputMessages []core.Message) {
+	if s.store == nil {
+		return
+	}
+	num, created := runtime.ensureSessionInStore(ctx, sessionID, inputMessages)
+	if num <= 0 {
+		return
+	}
+	w.Header().Set("x-session-number", strconv.FormatInt(num, 10))
+	if created {
+		s.publishEvent(serveEventInput{Type: serveEventSessionCreated, SessionID: sessionID, OperationID: idempotencyKey})
+	}
+}
+
 func (s *serveServer) populateResponsesToolResultNames(ctx context.Context, sessionID string, runtime *serveRuntime, messages []core.Message) {
 	var snapshot func() []core.Message
 	if runtime != nil {

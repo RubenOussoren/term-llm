@@ -598,17 +598,8 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 	}
 	mgr := s.ensureResponseRuns()
 
-	if t := mgr.steeringTransition(sessionID); t != nil && (options.rush == nil || options.rush.RequestID != t.owner.OperationID) {
-		return nil, errServeSessionBusy
-	}
-	if options.rush == nil {
-		if store, ok := session.AsRushStore(s.store); ok {
-			if _, err := store.ActiveRush(context.Background(), sessionID); err == nil {
-				return nil, errServeSessionBusy
-			} else if !errors.Is(err, session.ErrNotFound) {
-				return nil, err
-			}
-		}
+	if err := s.checkResponseRunSteering(mgr, sessionID, options.rush); err != nil {
+		return nil, err
 	}
 
 	respID := "resp_" + randomSuffix()
@@ -624,16 +615,9 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 	}
 	created := time.Now().Unix()
 
-	// Intentionally detached from the HTTP request context. Runs must survive
-	// client disconnects so that:
-	//  - SSE connections are fragile (network blips, mobile tab switches, etc.);
-	//    killing a run on disconnect would waste partial work.
-	//  - Clients reconnect via GET /v1/responses/{id}/events?after=N and replay
-	//    events they missed, which only works if the run kept going.
-	//  - Explicit cancellation is available via POST /v1/responses/{id}/cancel.
-	//  - serve.response_timeout bounds inactivity until the next completed LLM
-	//    response, excluding time spent waiting for an interactive answer.
-	// Hosted runs inherit their caller's lifetime; HTTP runs use a detached root.
+	// HTTP runs survive client disconnects so GET /v1/responses/{id}/events
+	// can replay missed events. Explicit cancellation and the inactivity timer
+	// still apply. Hosted runs inherit their caller's lifetime.
 	runCtx, runTimer := newResponseRunTimerFrom(options.parentContext, s.responseTimeout(), realResponseRunClock{})
 	if options.effortChange != nil {
 		runCtx = context.WithValue(runCtx, responseEffortChangeKey{}, options.effortChange)
@@ -650,14 +634,16 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		return nil, reloadErr
 	}
 	cancel := runTimer.stop
-	run := newResponseRun(respID, sessionID, options.previousResponseID, model, created, cancel)
-	run.linkedDeviceID = options.linkedDeviceID
-	run.ownerWeb = options.ownerWeb
-	run.idleContextPolicy = options.idleContextPolicy
+	var run *responseRun
 	if saved := options.resume; saved != nil {
 		run = restoreWebRun(saved, cancel)
 		run.ownerWeb = s.ownerWebHistory(runCtx, saved.OwnerWeb && saved.Stateful && saved.LinkedDeviceID == "")
 		created = run.created
+	} else {
+		run = newResponseRun(respID, sessionID, options.previousResponseID, model, created, cancel)
+		run.linkedDeviceID = options.linkedDeviceID
+		run.ownerWeb = options.ownerWeb
+		run.idleContextPolicy = options.idleContextPolicy
 	}
 	run.activeNow = s.responseActiveNow
 	closeTask := func() {}
@@ -676,6 +662,58 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 			releaseReload()
 		}
 	}()
+	runCtx = prepareStartingResponseRunContext(runCtx, run, inputMessages, &llmReq, stateful, replaceHistory, &options)
+	registered, duplicate, err := s.registerStartingResponseRun(mgr, run, sessionID, &options)
+	if err != nil {
+		return nil, err
+	}
+	if duplicate {
+		return registered, nil
+	}
+	defer func() {
+		if !launched {
+			mgr.delete(respID)
+		}
+	}()
+	if err := s.admitStartingResponseRun(mgr, run, sessionID, respID, &options); err != nil {
+		return nil, err
+	}
+	if err := announceStartingResponseRun(run, runtime, respID, model, created, llmReq.ReasoningEffort, inputMessages, &options); err != nil {
+		return nil, err
+	}
+
+	if err := mgr.start(func() {
+		s.executeResponseRun(runCtx, releaseReload, closeTask, cancel, runTimer, mgr, runtime, run, stateful, replaceHistory, inputMessages, llmReq, sessionID, respID, model, created, options)
+	}); err != nil {
+		return nil, err
+	}
+
+	launched = true
+	return run, nil
+}
+
+func (s *serveServer) checkResponseRunSteering(mgr *responseRunManager, sessionID string, rush *session.RushOperation) error {
+	if t := mgr.steeringTransition(sessionID); t != nil && (rush == nil || rush.RequestID != t.owner.OperationID) {
+		return errServeSessionBusy
+	}
+	if rush != nil {
+		return nil // The replacement already owns the steering operation.
+	}
+	store, ok := session.AsRushStore(s.store)
+	if !ok {
+		return nil
+	}
+	_, err := store.ActiveRush(context.Background(), sessionID)
+	if err == nil {
+		return errServeSessionBusy
+	}
+	if errors.Is(err, session.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+func prepareStartingResponseRunContext(runCtx context.Context, run *responseRun, inputMessages []core.Message, llmReq *core.Request, stateful, replaceHistory bool, options *startResponseRunOptions) context.Context {
 	run.agentEvents = append([]session.AgentRun(nil), options.agentEvents...)
 	run.agentWatches = append([]session.AgentWatchClaim(nil), options.agentWatches...)
 	run.recoverableNotification = options.agentCompletion
@@ -683,7 +721,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		runCtx, run.agentCollectionScope = tools.WithAgentCollectionScope(runCtx)
 	}
 	run.rushStateful = stateful && (options.firstParty || !replaceHistory)
-	run.rushRequest = llmReq
+	run.rushRequest = *llmReq
 	run.rushRequest.SwarmModel = "" // A replacement run carries steering, not the original opt-in.
 	run.recoverUnsent = options.recoverUnsent
 	if options.rush != nil {
@@ -697,82 +735,74 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		run.requestFingerprint = strings.TrimSpace(options.requestFingerprint)
 		run.clientMessageID = wire.LastClientMessageID(inputMessages)
 	}
-	runCtx = withResponseRunContext(withRunApprovalTiming(runCtx, options.parentContext, run), run)
-	if options.resume == nil {
-		s.configureResponseRunRevision(run, sessionID)
-	} else {
-		s.configureResponseRunCallbacks(run, sessionID)
-	}
-	createdRun := run
-	var duplicate bool
-	var err error
+	return withResponseRunContext(withRunApprovalTiming(runCtx, options.parentContext, run), run)
+}
+
+func (s *serveServer) registerStartingResponseRun(mgr *responseRunManager, run *responseRun, sessionID string, options *startResponseRunOptions) (*responseRun, bool, error) {
 	if options.resume != nil {
-		err = mgr.restore(run)
-	} else {
-		createdRun, duplicate, err = mgr.createOrGetByIdempotency(run, options.idempotencyKey)
+		s.configureResponseRunCallbacks(run, sessionID)
+		return run, false, mgr.restore(run)
 	}
-	if err != nil {
-		return nil, err
-	}
-	if duplicate {
-		return createdRun, nil
-	}
-	defer func() {
-		if !launched {
-			mgr.delete(respID)
-		}
-	}()
+	s.configureResponseRunRevision(run, sessionID)
+	return mgr.createOrGetByIdempotency(run, options.idempotencyKey)
+}
+
+// admitStartingResponseRun claims the local slot before touching the durable lease.
+// The caller unregisters the run and its slot if any later startup step fails.
+func (s *serveServer) admitStartingResponseRun(mgr *responseRunManager, run *responseRun, sessionID, respID string, options *startResponseRunOptions) error {
 	if s.commitFeature().ActiveForSession(context.Background(), sessionID) {
-		return nil, fmt.Errorf("%w: commit workflow is active for this session or checkout", errServeSessionBusy)
+		return fmt.Errorf("%w: commit workflow is active for this session or checkout", errServeSessionBusy)
 	}
-	// Reserve the source/replacement slot before durable admission. A losing
-	// start must never enter runOnce merely because the old runtime unlocks.
+	// A losing start must not enter runOnce merely because the old runtime unlocks.
 	if sessionID != "" && !mgr.trySetActiveRunIf(sessionID, respID, options.admissionCheck) {
-		return nil, errServeSessionBusy
+		return errServeSessionBusy
 	}
-
-	if lifecycle, ok := session.AsServeResponseLifecycleStore(s.store); ok && sessionID != "" && s.shutdownCh != nil {
-		timing, timed := session.AsResponseRunTimingStore(s.store)
-		ownerID := s.responseOwnerID()
-		admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var lease session.ResponseRunLease
-		var admitErr error
-		if options.resume != nil {
-			lease, admitErr = renewResponseRunLease(admitCtx, lifecycle, timing, respID, ownerID, run.fencingToken, options.resume.Active.checkpoint())
-		} else {
-			activeStart := run.activeTimeNow()
-			lease, admitErr = lifecycle.AdmitResponseRun(admitCtx, session.ResponseRunAdmission{
-				Timed:           timed,
-				StartsTurn:      options.startsActiveTurn,
-				Turn:            options.notificationTurn,
-				LinkedToolClaim: options.linkedToolClaim,
-				AgentEvents:     options.agentEvents,
-				AgentWatches:    options.agentWatches,
-				AgentBarrier:    options.agentBarrier,
-				ResponseID:      respID,
-				SessionID:       sessionID,
-				RunEpoch:        run.runEpoch,
-				OwnerInstanceID: ownerID,
-				StartedRev:      run.startedRev,
-				StartedAt:       activeStart,
-				LeaseDuration:   30 * time.Second,
-			})
-		}
-		admitCancel()
-		if admitErr != nil {
-			return nil, admitResponseRunError(admitErr)
-		}
-		s.attentionDiagnostics.LifecycleAdmissions.Add(1)
-		if timed {
-			run.startAdmittedActive(lease, options.resume != nil)
-		}
-		s.configureResponseRunLifecycle(run, lifecycle, ownerID, lease)
+	lifecycle, ok := session.AsServeResponseLifecycleStore(s.store)
+	if !ok || sessionID == "" || s.shutdownCh == nil {
+		return nil
 	}
+	timing, timed := session.AsResponseRunTimingStore(s.store)
+	ownerID := s.responseOwnerID()
+	admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var lease session.ResponseRunLease
+	var admitErr error
+	if options.resume != nil {
+		lease, admitErr = renewResponseRunLease(admitCtx, lifecycle, timing, respID, ownerID, run.fencingToken, options.resume.Active.checkpoint())
+	} else {
+		activeStart := run.activeTimeNow()
+		lease, admitErr = lifecycle.AdmitResponseRun(admitCtx, session.ResponseRunAdmission{
+			Timed:           timed,
+			StartsTurn:      options.startsActiveTurn,
+			Turn:            options.notificationTurn,
+			LinkedToolClaim: options.linkedToolClaim,
+			AgentEvents:     options.agentEvents,
+			AgentWatches:    options.agentWatches,
+			AgentBarrier:    options.agentBarrier,
+			ResponseID:      respID,
+			SessionID:       sessionID,
+			RunEpoch:        run.runEpoch,
+			OwnerInstanceID: ownerID,
+			StartedRev:      run.startedRev,
+			StartedAt:       activeStart,
+			LeaseDuration:   30 * time.Second,
+		})
+	}
+	admitCancel()
+	if admitErr != nil {
+		return admitResponseRunError(admitErr)
+	}
+	s.attentionDiagnostics.LifecycleAdmissions.Add(1)
+	if timed {
+		run.startAdmittedActive(lease, options.resume != nil)
+	}
+	s.configureResponseRunLifecycle(run, lifecycle, ownerID, lease)
+	return nil
+}
 
+func announceStartingResponseRun(run *responseRun, runtime *serveRuntime, respID, model string, created int64, reasoningEffort string, inputMessages []core.Message, options *startResponseRunOptions) error {
 	if options.uiSession {
 		runtime.clearLastUIRunError()
 	}
-
 	createdResponse := map[string]any{
 		"id":      respID,
 		"object":  "response",
@@ -780,7 +810,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		"model":   model,
 		"status":  "in_progress",
 	}
-	if effort := strings.TrimSpace(llmReq.ReasoningEffort); effort != "" {
+	if effort := strings.TrimSpace(reasoningEffort); effort != "" {
 		createdResponse["reasoning_effort"] = effort
 	}
 	if options.uiSession && runtimeProviderKey(runtime) != "" {
@@ -800,22 +830,10 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		}
 		break
 	}
-	var createdErr error
-	if options.resume == nil {
-		createdErr = run.appendEvent("response.created", map[string]any{"response": createdResponse})
+	if options.resume != nil {
+		return nil // A resumed run already has a response.created in its replay.
 	}
-	if err := createdErr; err != nil {
-		return nil, err
-	}
-
-	if err := mgr.start(func() {
-		s.executeResponseRun(runCtx, releaseReload, closeTask, cancel, runTimer, mgr, runtime, run, stateful, replaceHistory, inputMessages, llmReq, sessionID, respID, model, created, options)
-	}); err != nil {
-		return nil, err
-	}
-
-	launched = true
-	return run, nil
+	return run.appendEvent("response.created", map[string]any{"response": createdResponse})
 }
 
 // configureResponseRunLifecycle binds callbacks to an existing owner/fence. It

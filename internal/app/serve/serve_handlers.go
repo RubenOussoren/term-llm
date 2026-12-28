@@ -14,6 +14,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -1225,13 +1226,10 @@ func (s *serveServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	selectedOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("selected_only")), "1") ||
-		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("selected_only")), "true")
-	includeWidgetStatus := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_widget_status")), "1") ||
-		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_widget_status")), "true")
-	includeTranscript := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_transcript")), "1") ||
-		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_transcript")), "true")
-	selectedSelector := strings.TrimSpace(r.URL.Query().Get("selected_session"))
+	ctx, query := r.Context(), r.URL.Query()
+	selectedOnly := sessionQueryFlag(query.Get("selected_only"))
+	includeTranscript := sessionQueryFlag(query.Get("include_transcript"))
+	selectedSelector := strings.TrimSpace(query.Get("selected_session"))
 	if selectedOnly && selectedSelector == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "selected_session is required with selected_only")
 		return
@@ -1242,87 +1240,11 @@ func (s *serveServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var sessions []session.SessionSummary
-	nextCursor := ""
+	var nextCursor string
 	if !selectedOnly {
-		categories, err := parseSidebarSessionCategories(r.URL.Query().Get("categories"), false)
-		if err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		sessions, nextCursor, valid = s.listWebSessionPage(w, ctx, query, createdBy)
+		if !valid {
 			return
-		}
-		includeArchived := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_archived")), "1") ||
-			strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_archived")), "true")
-
-		projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
-		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-		if scope != "" && scope != "all" {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "unsupported session scope")
-			return
-		}
-		allProjects := scope == "all"
-		if allProjects && projectID != "" {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "scope=all cannot be combined with project_id")
-			return
-		}
-		projectCursorValue := strings.TrimSpace(r.URL.Query().Get("cursor"))
-		var projectCursor *session.ProjectSessionCursor
-		if projectCursorValue != "" {
-			cursor, decodeErr := session.DecodeProjectSessionCursor(projectCursorValue)
-			wrongScope := (allProjects && cursor.Scope != "all") || (!allProjects && cursor.Scope == "all")
-			if decodeErr != nil || cursor.ProjectID != projectID || wrongScope {
-				writeProjectError(w, http.StatusBadRequest, "invalid_cursor", "session cursor does not belong to this session listing")
-				return
-			}
-			projectCursor = &cursor
-		}
-		groupPage := projectID != "" || projectCursor != nil
-		// An explicit limit opts the flat listing into keyset pagination so
-		// the projects-disabled sidebar can scroll infinitely like project
-		// groups do; legacy callers without a limit keep the bounded snapshot.
-		rawLimit := strings.TrimSpace(r.URL.Query().Get("limit"))
-		paged := groupPage || rawLimit != ""
-		// Ungrouped pages cover the project-less sessions (the "No project"
-		// sidebar group) while projects are enabled, and every session when
-		// projects are disabled and the sidebar is one flat list.
-		noProject := paged && projectID == "" && s.projectsEnabled && !allProjects
-		limit := 100
-		if paged {
-			limit = 13
-			if parsed, parseErr := strconv.Atoi(rawLimit); parseErr == nil && parsed > 0 {
-				limit = min(parsed, 100) + 1
-			}
-		}
-		sessions, err = s.store.List(r.Context(), session.ListOptions{
-			CreatedBy:        createdBy,
-			Limit:            limit,
-			Archived:         includeArchived,
-			Categories:       categories,
-			SortByActivity:   true,
-			ProjectID:        projectID,
-			NoProject:        noProject,
-			ProjectCursor:    projectCursor,
-			ExcludeSubagents: true,
-			// Opt-in: full pages of rows the sidebar renders. Unknown values are
-			// ignored so newer clients degrade gracefully against older nodes.
-			SidebarVisible: r.URL.Query().Get("filter") == "sidebar",
-		})
-		if err != nil {
-			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to list sessions")
-			return
-		}
-		if paged && len(sessions) == limit {
-			pageSize := limit - 1
-			boundary := sessions[pageSize-1]
-			if allProjects {
-				nextCursor = session.EncodeRecentSessionCursor(boundary)
-			} else {
-				if projectID == "" {
-					// Ungrouped-listing cursors stay bound to the ungrouped listing
-					// even when the boundary session carries a legacy project ID.
-					boundary.ProjectID = ""
-				}
-				nextCursor = session.EncodeProjectSessionCursor(boundary)
-			}
-			sessions = sessions[:pageSize]
 		}
 	}
 
@@ -1330,9 +1252,9 @@ func (s *serveServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	for _, sess := range sessions {
 		result = append(result, s.webSessionEntryFromSummary(sess))
 	}
-	s.enrichWebSessionAttention(r.Context(), result)
+	s.enrichWebSessionAttention(ctx, result)
 
-	selected, err := s.selectedWebSession(r.Context(), selectedSelector, sessions)
+	selected, err := s.selectedWebSession(ctx, selectedSelector, sessions)
 	if err != nil {
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to load selected session metadata")
 		return
@@ -1345,7 +1267,7 @@ func (s *serveServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	if nextCursor != "" {
 		payload["next_cursor"] = nextCursor
 	}
-	if includeWidgetStatus {
+	if sessionQueryFlag(query.Get("include_widget_status")) {
 		// The shell HTML is public and process-wide cached so mutable widget
 		// status belongs in this primary authenticated startup response instead.
 		payload["widget_status"] = s.widgetEndpoints.Status()
@@ -1353,12 +1275,90 @@ func (s *serveServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	if includeTranscript && selected != nil {
 		// Only the explicitly selected startup session gets transcript I/O. Keep
 		// ordinary 100-row sidebar listings summary-only and N+1 free.
-		sideload, sideloadErr := s.selectedTranscriptStartupSideload(r.Context(), selected.ID)
+		sideload, sideloadErr := s.selectedTranscriptStartupSideload(ctx, selected.ID)
 		if sideloadErr == nil && sideload != nil {
 			payload["selected_transcript"] = sideload
 		}
 	}
 	writeJSONConditional(w, r, http.StatusOK, payload)
+}
+
+func sessionQueryFlag(raw string) bool {
+	value := strings.TrimSpace(raw)
+	return value == "1" || strings.EqualFold(value, "true")
+}
+
+// listWebSessionPage validates the listing query and writes the response on failure.
+func (s *serveServer) listWebSessionPage(w http.ResponseWriter, ctx context.Context, query url.Values, createdBy string) ([]session.SessionSummary, string, bool) {
+	categories, err := parseSidebarSessionCategories(query.Get("categories"), false)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, "", false
+	}
+	projectID := strings.TrimSpace(query.Get("project_id"))
+	scope := strings.TrimSpace(query.Get("scope"))
+	if scope != "" && scope != "all" {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "unsupported session scope")
+		return nil, "", false
+	}
+	allProjects := scope == "all"
+	if allProjects && projectID != "" {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "scope=all cannot be combined with project_id")
+		return nil, "", false
+	}
+	var projectCursor *session.ProjectSessionCursor
+	if rawCursor := strings.TrimSpace(query.Get("cursor")); rawCursor != "" {
+		cursor, err := session.DecodeProjectSessionCursor(rawCursor)
+		if err != nil || cursor.ProjectID != projectID || cursor.Scope != scope {
+			writeProjectError(w, http.StatusBadRequest, "invalid_cursor", "session cursor does not belong to this session listing")
+			return nil, "", false
+		}
+		projectCursor = &cursor
+	}
+	// Flat listings paginate only with an explicit limit or a continuation cursor.
+	rawLimit := strings.TrimSpace(query.Get("limit"))
+	paged := projectID != "" || projectCursor != nil || rawLimit != ""
+	limit := 100
+	if paged {
+		limit = 13
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = min(parsed, 100) + 1
+		}
+	}
+	// The "No project" group is distinct from the projects-disabled flat list.
+	noProject := paged && projectID == "" && s.projectsEnabled && !allProjects
+	sessions, err := s.store.List(ctx, session.ListOptions{
+		CreatedBy:        createdBy,
+		Limit:            limit,
+		Archived:         sessionQueryFlag(query.Get("include_archived")),
+		Categories:       categories,
+		SortByActivity:   true,
+		ProjectID:        projectID,
+		NoProject:        noProject,
+		ProjectCursor:    projectCursor,
+		ExcludeSubagents: true,
+		// Opt-in: full pages of rows the sidebar renders. Unknown values are
+		// ignored so newer clients degrade gracefully against older nodes.
+		SidebarVisible: query.Get("filter") == "sidebar",
+	})
+	if err != nil {
+		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to list sessions")
+		return nil, "", false
+	}
+	if !paged || len(sessions) != limit {
+		return sessions, "", true
+	}
+	page := sessions[:limit-1]
+	boundary := page[len(page)-1]
+	if allProjects {
+		return page, session.EncodeRecentSessionCursor(boundary), true
+	}
+	if projectID == "" {
+		// Keep ungrouped cursors bound to their listing even if the boundary
+		// session carries a legacy project ID.
+		boundary.ProjectID = ""
+	}
+	return page, session.EncodeProjectSessionCursor(boundary), true
 }
 
 func (s *serveServer) getSessionMessagesPageDescending(ctx context.Context, sessionID string, beforeSeq, limit int) ([]session.Message, error) {
@@ -2997,14 +2997,9 @@ func (s *serveServer) ensurePersistedSessionForProjectBinding(ctx context.Contex
 	return nil
 }
 
-// syncPersistedSessionRuntime pins the provider, model, reasoning_effort, and
-// explicit GPT-5.6 reasoning mode for the current fresh web conversation. A client may start a fresh
-// conversation while reusing an existing session ID, so the persisted session
-// row must be updated to match the replacement runtime instead of leaving
-// stale provider/model metadata behind from the prior conversation. If the row
-// does not yet exist, it is created here so the client-supplied model and
-// effort are persisted (rather than the runtime defaults that rt would
-// otherwise use when Run creates the row).
+// syncPersistedSessionRuntime pins the current runtime's settings in storage,
+// even when a fresh conversation reuses an existing session ID. Persist before
+// publishing the metadata or changing the runtime workspace.
 func (s *serveServer) syncPersistedSessionRuntime(ctx context.Context, sessionID string, rt *serveRuntime, clientModel, clientEffort, reasoningMode string, syncReasoningMode bool, worktreeDir string, useDefaultWorkspace bool) error {
 	if s.store == nil || sessionID == "" || rt == nil {
 		return nil
@@ -3014,179 +3009,50 @@ func (s *serveServer) syncPersistedSessionRuntime(ctx context.Context, sessionID
 	if rt.retiredInputs.Load() {
 		return errServeSessionBusy
 	}
-	providerKey := strings.TrimSpace(rt.providerKey)
-	providerName := providerKey
-	if rt.provider != nil {
-		if name := strings.TrimSpace(rt.provider.Name()); name != "" {
-			providerName = name
-		}
-	}
-	// Prefer the client-requested model: the client's first-message choice is
-	// what gets locked. Fall back to the runtime's default only when the
-	// client didn't send one.
-	modelName := strings.TrimSpace(clientModel)
-	if modelName == "" {
-		modelName = strings.TrimSpace(rt.defaultModel)
-	}
-	effort := strings.TrimSpace(clientEffort)
-	modelName, effort = normalizeProviderModelEffort(providerKey, modelName, effort)
-	reasoningMode = strings.ToLower(strings.TrimSpace(reasoningMode))
-	if syncReasoningMode && ((reasoningMode != "standard" && reasoningMode != "pro") || !llm.SupportsReasoningMode(providerKey, modelName)) {
-		reasoningMode = ""
-	}
 
-	requestedWorktree := strings.TrimSpace(worktreeDir)
-	requestedRoot := ""
-	if requestedWorktree != "" {
-		if wt, wtErr := worktree.Get(requestedWorktree); wtErr == nil {
-			requestedWorktree = wt.Dir
-			if root, rootErr := s.currentGitRoot(); rootErr == nil && sameServePath(requestedWorktree, root) {
-				requestedRoot = root
-				requestedWorktree = ""
-			}
-		} else {
-			log.Printf("[serve] invalid worktree_dir %q for %s: %v", requestedWorktree, sessionID, wtErr)
-			requestedWorktree = ""
-		}
-	}
-
+	settings := resolvePersistedRuntimeModel(rt, clientModel, clientEffort, reasoningMode, syncReasoningMode)
+	root, requestedWorktree := s.resolvePersistedRuntimeWorktree(sessionID, worktreeDir)
 	sess, err := s.store.Get(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	// The first-party web UI explicitly requests the validated Git root for a
-	// new root-checkout session. Omission remains unbound for API clients.
-	if requestedRoot == "" && requestedWorktree == "" && useDefaultWorkspace && s.cfg.ui && (sess == nil || (sess.Origin == session.OriginWeb && strings.TrimSpace(sess.CWD) == "" && strings.TrimSpace(sess.WorktreeDir) == "")) {
-		if root, rootErr := s.currentGitRoot(); rootErr == nil {
-			requestedRoot = root
-		}
+	if root == "" && requestedWorktree == "" && useDefaultWorkspace && s.cfg.ui {
+		root = s.defaultPersistedRuntimeRoot(sess)
 	}
+
 	if sess == nil {
 		if rt.swapCandidate.Load() {
 			return session.ErrNotFound
 		}
 		sess = &session.Session{
-			ID:          sessionID,
-			Provider:    providerName,
-			ProviderKey: providerKey,
-			Model:       modelName,
-			Mode:        session.ModeChat,
-			Origin:      session.OriginWeb,
-			Agent:       rt.agentName,
-			CreatedAt:   time.Now(),
-			UpdatedAt:   time.Now(),
-			Search:      rt.search,
-			Tools:       rt.toolsSetting,
-			MCP:         rt.mcpSetting,
-			Status:      session.StatusActive,
+			ID: sessionID, Provider: settings.providerName, ProviderKey: settings.providerKey, Model: settings.model,
+			ReasoningEffort: settings.effort, ReasoningMode: settings.mode,
+			Mode: session.ModeChat, Origin: session.OriginWeb, Status: session.StatusActive,
+			Agent: rt.agentName, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			Search: rt.search, Tools: rt.toolsSetting, MCP: rt.mcpSetting,
+			CWD: cmp.Or(requestedWorktree, root), WorktreeDir: requestedWorktree,
 		}
-		if effort != "" {
-			sess.ReasoningEffort = effort
-		}
-		if syncReasoningMode && reasoningMode != "" {
-			sess.ReasoningMode = reasoningMode
-		}
-		if requestedWorktree != "" {
-			sess.WorktreeDir = requestedWorktree
-			sess.CWD = requestedWorktree
-		} else if requestedRoot != "" {
-			sess.CWD = requestedRoot
-		}
-		if createErr := s.store.Create(ctx, sess); createErr != nil {
-			if existing, getErr := s.store.Get(ctx, sessionID); getErr == nil && existing != nil {
-				sess = existing
-			} else {
-				log.Printf("[serve] session Create failed for %s: %v", sessionID, createErr)
-				return createErr
-			}
-		} else {
-			if sess.WorktreeDir != "" {
-				applyRuntimeWorktreeBaseDir(ctx, s.store, sessionID, rt, sess.WorktreeDir)
-			} else if sess.CWD != "" {
-				applyRuntimeRootBaseDir(ctx, s.store, sessionID, rt, sess.CWD)
-			}
+		createErr := s.store.Create(ctx, sess)
+		if createErr == nil {
+			applyPersistedRuntimeWorkspace(ctx, s.store, sessionID, rt, sess.CWD, sess.WorktreeDir)
 			rt.sessionMeta = sess
 			return nil
 		}
+		// If another request created the row, reconcile against that row.
+		sess, err = s.store.Get(ctx, sessionID)
+		if err != nil || sess == nil {
+			log.Printf("[serve] session Create failed for %s: %v", sessionID, createErr)
+			return createErr
+		}
 	}
 
-	changed := false
-	if selected := rt.inputs.Load(); selected != nil && sess.Tools != selected.Tools {
-		sess.Tools = selected.Tools
-		changed = true
-	}
-	persistedAgent := normalizeRuntimeAgent(sess.Agent)
-	runtimeAgent := runtimeAgentName(rt)
-	if persistedAgent != runtimeAgent {
-		if persistedAgent != "" && runtimeAgent == "" {
-			// Omission is not an explicit request to clear a named conversation.
-			// Preserve the durable identity so a later daemon restart cannot
-			// silently recreate this session with generic ask defaults.
-			log.Printf("[serve] refusing implicit agent downgrade for %s: persisted=%q runtime=%q", sessionID, persistedAgent, runtimeAgent)
-		} else {
-			sess.Agent = runtimeAgent
-			changed = true
-		}
-	}
-	if strings.TrimSpace(sess.Provider) != providerName || strings.TrimSpace(sess.ProviderKey) != providerKey || strings.TrimSpace(sess.Model) != modelName {
-		sess.Provider, sess.ProviderKey, sess.Model = providerName, providerKey, modelName
-		sess.LastContextWindow = 0
-		changed = true
-	}
-	if strings.TrimSpace(sess.ReasoningEffort) != effort {
-		sess.ReasoningEffort = effort
-		changed = true
-	}
-	if syncReasoningMode && strings.ToLower(strings.TrimSpace(sess.ReasoningMode)) != reasoningMode {
-		sess.ReasoningMode = reasoningMode
-		changed = true
-	}
-	acceptedWorktree := strings.TrimSpace(sess.WorktreeDir)
-	acceptedRoot := ""
-	if requestedRoot != "" {
-		switch {
-		case acceptedWorktree != "":
-			log.Printf("[serve] ignoring conflicting root directory %q for %s already bound to worktree %q", requestedRoot, sessionID, acceptedWorktree)
-		case strings.TrimSpace(sess.CWD) == "" || sameServePath(sess.CWD, requestedRoot):
-			acceptedRoot = requestedRoot
-			if strings.TrimSpace(sess.CWD) == "" || filepath.Clean(sess.CWD) != filepath.Clean(requestedRoot) {
-				sess.CWD = requestedRoot
-				changed = true
-			}
-		default:
-			log.Printf("[serve] ignoring conflicting root directory %q for %s already bound to %q", requestedRoot, sessionID, sess.CWD)
-		}
-	}
-	if requestedWorktree != "" {
-		switch {
-		case acceptedWorktree == "":
-			sess.WorktreeDir = requestedWorktree
-			sess.CWD = requestedWorktree
-			acceptedWorktree = requestedWorktree
-			changed = true
-		case sameServePath(acceptedWorktree, requestedWorktree):
-			acceptedWorktree = requestedWorktree
-			if filepath.Clean(sess.WorktreeDir) != filepath.Clean(requestedWorktree) {
-				sess.WorktreeDir = requestedWorktree
-				changed = true
-			}
-			if strings.TrimSpace(sess.CWD) == "" || (sameServePath(sess.CWD, acceptedWorktree) && filepath.Clean(sess.CWD) != filepath.Clean(requestedWorktree)) {
-				sess.CWD = requestedWorktree
-				changed = true
-			}
-		default:
-			log.Printf("[serve] ignoring conflicting worktree_dir %q for %s already bound to %q", requestedWorktree, sessionID, acceptedWorktree)
-		}
-	}
-	if err := rt.syncSessionMetadata(ctx, s.store, sess, changed); err != nil {
+	settingsChanged := reconcilePersistedRuntimeSettings(sessionID, sess, rt, settings)
+	acceptedRoot, acceptedWorktree, workspaceChanged := reconcilePersistedRuntimeWorkspace(sessionID, sess, root, requestedWorktree)
+	if err := rt.syncSessionMetadata(ctx, s.store, sess, settingsChanged || workspaceChanged); err != nil {
 		log.Printf("[serve] session Update failed for %s: %v", sessionID, err)
 		return err
 	}
-	if acceptedWorktree != "" {
-		applyRuntimeWorktreeBaseDir(ctx, s.store, sessionID, rt, acceptedWorktree)
-	} else if acceptedRoot != "" {
-		applyRuntimeRootBaseDir(ctx, s.store, sessionID, rt, acceptedRoot)
-	}
+	applyPersistedRuntimeWorkspace(ctx, s.store, sessionID, rt, acceptedRoot, acceptedWorktree)
 	rt.sessionMeta = sess
 	return nil
 }

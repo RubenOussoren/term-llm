@@ -270,65 +270,8 @@ func (p *Planner) restoreNativeHistory(req *core.Request, key string) {
 		evicted[name] = true
 	}
 	p.mu.Unlock()
-	calls := make(map[string]bool)
-	for _, msg := range req.Messages {
-		for _, part := range msg.Parts {
-			if part.Type == core.PartDiscoveryCall && part.DiscoveryCall != nil {
-				calls[part.DiscoveryCall.ID] = true
-			}
-		}
-	}
-	staleReason := ""
-	resolved := make(map[string]mcp.CatalogTool)
-	emptyCalls := make(map[string]bool)
-	for mi := range req.Messages {
-		for pi := range req.Messages[mi].Parts {
-			part := &req.Messages[mi].Parts[pi]
-			if part.Type != core.PartDiscoveryOutput || part.DiscoveryOutput == nil {
-				continue
-			}
-			if !calls[part.DiscoveryOutput.CallID] {
-				staleReason = "native discovery output is missing its call replay item"
-				break
-			}
-			output := *part.DiscoveryOutput
-			kept := make([]core.DiscoveredTool, 0, len(output.Tools))
-			for _, discovered := range output.Tools {
-				selected := discovered
-				if evicted[selected.Spec.Name] {
-					continue
-				}
-				tool, ok := current[selected.Spec.Name]
-				if !ok {
-					staleReason = "a native-discovered MCP tool is no longer authorised or available"
-					break
-				}
-				if selected.SchemaHash != tool.SchemaHash {
-					staleReason = "a native-discovered MCP tool schema changed"
-					break
-				}
-				selected.Spec = tool.ToolSpec()
-				resolved[tool.Name] = tool
-				kept = append(kept, selected)
-			}
-			output.Tools = kept
-			output.CatalogueHash = snapshot.Hash
-			output.CatalogueGen = snapshot.Generation
-			part.DiscoveryOutput = &output
-			if len(kept) == 0 {
-				emptyCalls[output.CallID] = true
-			}
-			if staleReason != "" {
-				break
-			}
-		}
-		if staleReason != "" {
-			break
-		}
-	}
-	if staleReason == "" && len(emptyCalls) > 0 {
-		removeNativeDiscoveryPairs(req, emptyCalls)
-	}
+
+	resolved, staleReason := rebindNativeHistory(req, snapshot, current, evicted)
 	p.mu.Lock()
 	state = p.stateLocked(key)
 	if staleReason != "" {
@@ -353,16 +296,68 @@ func (p *Planner) restoreNativeHistory(req *core.Request, key string) {
 	}
 	p.mu.Unlock()
 	if staleReason != "" {
-		for mi := range req.Messages {
-			parts := req.Messages[mi].Parts[:0]
-			for _, part := range req.Messages[mi].Parts {
-				if part.Type != core.PartDiscoveryCall && part.Type != core.PartDiscoveryOutput {
-					parts = append(parts, part)
-				}
+		stripNativeDiscoveryParts(req)
+	}
+}
+
+// rebindNativeHistory refreshes replay outputs against the current catalogue,
+// returning the tools to restore or the reason to invalidate the replay.
+func rebindNativeHistory(req *core.Request, snapshot *mcp.CatalogueSnapshot, current map[string]mcp.CatalogTool, evicted map[string]bool) (map[string]mcp.CatalogTool, string) {
+	calls := make(map[string]bool)
+	for _, msg := range req.Messages {
+		for _, part := range msg.Parts {
+			if part.Type == core.PartDiscoveryCall && part.DiscoveryCall != nil {
+				calls[part.DiscoveryCall.ID] = true
 			}
-			req.Messages[mi].Parts = parts
 		}
 	}
+	resolved := make(map[string]mcp.CatalogTool)
+	emptyCalls := make(map[string]bool)
+	for mi := range req.Messages {
+		for pi := range req.Messages[mi].Parts {
+			part := &req.Messages[mi].Parts[pi]
+			if part.Type != core.PartDiscoveryOutput || part.DiscoveryOutput == nil {
+				continue
+			}
+			output := *part.DiscoveryOutput
+			if !calls[output.CallID] {
+				return nil, "native discovery output is missing its call replay item"
+			}
+			kept, staleReason := rebindNativeReplayTools(output.Tools, current, evicted, resolved)
+			output.Tools = kept
+			output.CatalogueHash = snapshot.Hash
+			output.CatalogueGen = snapshot.Generation
+			part.DiscoveryOutput = &output
+			if staleReason != "" {
+				return nil, staleReason
+			}
+			if len(kept) == 0 {
+				emptyCalls[output.CallID] = true
+			}
+		}
+	}
+	removeNativeDiscoveryPairs(req, emptyCalls)
+	return resolved, ""
+}
+
+func rebindNativeReplayTools(discovered []core.DiscoveredTool, current map[string]mcp.CatalogTool, evicted map[string]bool, resolved map[string]mcp.CatalogTool) ([]core.DiscoveredTool, string) {
+	kept := make([]core.DiscoveredTool, 0, len(discovered))
+	for _, selected := range discovered {
+		if evicted[selected.Spec.Name] {
+			continue
+		}
+		tool, ok := current[selected.Spec.Name]
+		if !ok {
+			return kept, "a native-discovered MCP tool is no longer authorised or available"
+		}
+		if selected.SchemaHash != tool.SchemaHash {
+			return kept, "a native-discovered MCP tool schema changed"
+		}
+		selected.Spec = tool.ToolSpec()
+		resolved[tool.Name] = tool
+		kept = append(kept, selected)
+	}
+	return kept, ""
 }
 
 func (p *Planner) PrepareTurn(_ context.Context, provider core.Provider, req *core.Request, runID string, attempt, maxTurns int) (string, error) {
@@ -547,8 +542,7 @@ func (p *Planner) selectSurface(provider core.Provider, req *core.Request, key, 
 		return "", fmt.Errorf("MCP catalogue is unavailable")
 	}
 	initialToolNames := initialToolNameSet(req.Tools)
-	caps := provider.Capabilities()
-	if !caps.ToolCalls {
+	if !provider.Capabilities().ToolCalls {
 		req.Tools = removeMCPAndSearch(req.Tools, snapshot.Tools)
 		return "", nil
 	}
@@ -563,40 +557,14 @@ func (p *Planner) selectSurface(provider core.Provider, req *core.Request, key, 
 		return "", err
 	}
 	strategy, strategyReason = p.selectRunStrategy(runID, strategy, strategyReason)
-	externalHarness := strategy == StrategyDelegated
-	resolved := ResolveMode(p.mode, p.threshold, len(authorized), externalHarness)
-	removedNativeReplay := false
-	if strategy != StrategyNative {
-		removedNativeReplay = stripNativeDiscoveryParts(req)
-	}
+	resolved := ResolveMode(p.mode, p.threshold, len(authorized), strategy == StrategyDelegated)
+	removedNativeReplay := strategy != StrategyNative && stripNativeDiscoveryParts(req)
 
 	always := p.alwaysLoadSet(snapshot)
-	explicit, explicitPresent := engine.AllowedToolsFilter()
-	explicitSet := make(map[string]bool, len(explicit))
-	if explicitPresent {
-		for _, name := range explicit {
-			explicitSet[name] = true
-		}
-	}
-	if req.Responses != nil && req.Responses.ProgrammaticToolCalling.Enabled {
-		for _, name := range req.Responses.ProgrammaticToolCalling.Tools {
-			explicitSet[name] = true
-		}
-	}
-	forced := ""
-	if req.ToolChoice.Mode == core.ToolChoiceName {
-		forced = req.ToolChoice.Name
-	} else if req.LastTurnToolChoice != nil && req.LastTurnToolChoice.Mode == core.ToolChoiceName {
-		forced = req.LastTurnToolChoice.Name
-	}
-	if forced != "" {
-		if _, isMCP := authorized[forced]; !isMCP && containsMCPName(snapshot.Tools, forced) {
-			return "", fmt.Errorf("selected MCP tool %q is unavailable or denied", forced)
-		}
-	}
-	pinnedNow := make(map[string]bool, len(authorized))
-	for name := range authorized {
-		pinnedNow[name] = resolved == ModeEager || always[name] || explicitSet[name] || forced == name
+	explicit := explicitSurfacePins(engine, req)
+	forced := surfaceToolChoice(req)
+	if _, allowed := authorized[forced]; forced != "" && !allowed && containsMCPName(snapshot.Tools, forced) {
+		return "", fmt.Errorf("selected MCP tool %q is unavailable or denied", forced)
 	}
 
 	p.mu.Lock()
@@ -608,112 +576,43 @@ func (p *Planner) selectSurface(provider core.Provider, req *core.Request, key, 
 	if removedNativeReplay {
 		state.resetRequired = "native discovery replay was removed for the portable strategy"
 	}
-	for name, active := range state.active {
-		tool, ok := authorized[name]
-		if !ok {
-			delete(state.active, name)
-			if _, sent := state.sent[name]; sent {
-				state.resetRequired = "tool policy removed an active MCP tool"
-			}
-			continue
-		}
-		if active.SchemaHash != tool.SchemaHash {
-			active.SchemaHash = tool.SchemaHash
-			state.active[name] = active
-			if _, sent := state.sent[name]; sent {
-				state.resetRequired = "an active MCP tool schema changed"
-			}
-		}
-	}
+	state.reconcileCatalogue(authorized)
+	// Reload against the prior pins before applying this request's pins.
 	if resolved == ModeDeferred && strategy == StrategyPortable {
 		p.reloadToolsLocked(state, authorized)
 	}
-	for name, active := range state.active {
-		if pinnedNow[name] {
-			if !active.Pinned {
-				active.Pinned = true
-				state.active[name] = active
-			}
-			continue
-		}
-		if !active.Pinned {
-			continue
-		}
-		if isDynamicActivation(active.ActivatedBy) {
-			active.Pinned = false
-			state.active[name] = active
-			continue
-		}
-		delete(state.active, name)
-		if _, sent := state.sent[name]; sent {
-			state.resetRequired = "an MCP tool is no longer pinned"
-		}
-	}
-	for name, tool := range authorized {
-		if pinnedNow[name] {
-			delete(state.evicted, name)
-			active := state.active[name]
-			active.SchemaHash = tool.SchemaHash
-			active.Pinned = true
-			if active.ActivatedBy == "" {
-				active.ActivatedBy = pinReason(always[name], explicitSet[name], forced == name, resolved == ModeEager)
-				active.ActivatedAt = time.Now().UTC()
-			}
-			state.active[name] = active
-		}
-	}
+	state.reconcilePins(authorized, always, explicit, forced)
 	if strategy == StrategyNative {
 		pruneNativeDiscoveryTools(req, state.active)
 	}
-	if beginning && priorMode != "" && priorMode != resolved && len(state.sent) > 0 {
-		state.resetRequired = fmt.Sprintf("tool discovery mode changed from %s to %s", priorMode, resolved)
-	}
-	if beginning && priorStrategy != "" && priorStrategy != strategy && len(state.sent) > 0 {
-		state.resetRequired = fmt.Sprintf("tool discovery strategy changed from %s to %s", priorStrategy, strategy)
+	if beginning && len(state.sent) > 0 {
+		if priorMode != "" && priorMode != resolved {
+			state.resetRequired = fmt.Sprintf("tool discovery mode changed from %s to %s", priorMode, resolved)
+		}
+		if priorStrategy != "" && priorStrategy != strategy {
+			state.resetRequired = fmt.Sprintf("tool discovery strategy changed from %s to %s", priorStrategy, strategy)
+		}
 	}
 
 	base := removeMCPAndSearch(req.Tools, snapshot.Tools)
 	selection := buildToolSurfaceSelection(authorized, state.active, resolved, strategy)
 	delegatedDeferral := p.delegatedDeferral(provider, strategy, len(authorized))
-	markDeferLoading(&selection, authorized, delegatedDeferral, always, explicitSet, forced)
+	markDeferLoading(&selection, authorized, delegatedDeferral, always, explicit, forced)
 	if err := p.applyToolSurfaceSelection(req, engine, snapshot, initialToolNames, base, resolved, strategy, selection); err != nil {
 		p.searchAllowed[runID] = false
 		p.mu.Unlock()
 		return "", err
 	}
 
-	resetReason := state.resetRequired
-	if resetReason == "" {
-		for name, oldHash := range state.sent {
-			newHash, ok := selection.activeHashes[name]
-			if !ok {
-				resetReason = "an already-sent MCP tool is no longer visible"
-				break
-			}
-			if newHash != oldHash {
-				resetReason = "an already-sent MCP tool schema changed"
-				break
-			}
-		}
-	}
-	state.resetRequired = ""
-	for name, hash := range selection.activeHashes {
-		state.sent[name] = hash
-	}
-	for name := range state.sent {
-		if _, ok := selection.activeHashes[name]; !ok {
-			delete(state.sent, name)
-		}
-	}
+	resetReason := state.recordSurface(selection.activeHashes)
 	state.catalogueHash = snapshot.Hash
 	state.inspection = capturePlan(snapshot, authorized, state, selection, req)
-	reason := p.selectionReason(resolved, delegatedDeferral, len(authorized))
 	state.lastDiagnostics = core.ToolDiscoveryDiagnostics{
 		ConfiguredMode:     string(p.mode),
 		ResolvedMode:       string(resolved),
 		ConfiguredStrategy: string(p.strategy),
 		Strategy:           string(strategy),
-		Reason:             reason,
+		Reason:             p.selectionReason(resolved, delegatedDeferral, len(authorized)),
 		StrategyReason:     strategyReason,
 		FallbackCount:      state.fallbackCount,
 		FallbackReason:     state.fallbackReason,
@@ -740,6 +639,102 @@ func (p *Planner) selectSurface(provider core.Provider, req *core.Request, key, 
 		return "", fmt.Errorf("selected MCP tool %q could not be made provider-visible", forced)
 	}
 	return resetReason, nil
+}
+
+func explicitSurfacePins(eng *engine.Engine, req *core.Request) map[string]bool {
+	allowed, _ := eng.AllowedToolsFilter() // An absent filter returns no names.
+	explicit := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		explicit[name] = true
+	}
+	if req.Responses != nil && req.Responses.ProgrammaticToolCalling.Enabled {
+		for _, name := range req.Responses.ProgrammaticToolCalling.Tools {
+			explicit[name] = true
+		}
+	}
+	return explicit
+}
+
+func surfaceToolChoice(req *core.Request) string {
+	if req.ToolChoice.Mode == core.ToolChoiceName {
+		return req.ToolChoice.Name
+	}
+	if last := req.LastTurnToolChoice; last != nil && last.Mode == core.ToolChoiceName {
+		return last.Name
+	}
+	return ""
+}
+
+// The caller holds p.mu.
+func (state *sessionState) reconcileCatalogue(authorized map[string]mcp.CatalogTool) {
+	for name, active := range state.active {
+		var reason string
+		switch tool, allowed := authorized[name]; {
+		case !allowed:
+			delete(state.active, name)
+			reason = "tool policy removed an active MCP tool"
+		case active.SchemaHash != tool.SchemaHash:
+			active.SchemaHash = tool.SchemaHash
+			state.active[name] = active
+			reason = "an active MCP tool schema changed"
+		default:
+			continue
+		}
+		if _, sent := state.sent[name]; sent {
+			state.resetRequired = reason
+		}
+	}
+}
+
+// reconcilePins requires an active set already reconciled with the catalogue.
+// A formerly pinned tool remains active only if it was independently discovered.
+// The caller holds p.mu.
+func (state *sessionState) reconcilePins(authorized map[string]mcp.CatalogTool, always, explicit map[string]bool, forced string) {
+	eager := state.mode == ModeEager
+	for name, tool := range authorized {
+		active := state.active[name]
+		switch {
+		case eager || always[name] || explicit[name] || name == forced:
+			delete(state.evicted, name)
+			active.SchemaHash = tool.SchemaHash
+			active.Pinned = true
+			if active.ActivatedBy == "" {
+				active.ActivatedBy = pinReason(always[name], explicit[name], name == forced, eager)
+				active.ActivatedAt = time.Now().UTC()
+			}
+			state.active[name] = active
+		case active.Pinned && isDynamicActivation(active.ActivatedBy):
+			active.Pinned = false
+			state.active[name] = active
+		case active.Pinned:
+			delete(state.active, name)
+			if _, sent := state.sent[name]; sent {
+				state.resetRequired = "an MCP tool is no longer pinned"
+			}
+		}
+	}
+}
+
+// recordSurface consumes any pending reset and takes ownership of the new
+// surface's hash map. Only call this after applying the selection, under p.mu.
+func (state *sessionState) recordSurface(activeHashes map[string]string) string {
+	resetReason := state.resetRequired
+	if resetReason == "" {
+		for name, oldHash := range state.sent {
+			switch newHash, visible := activeHashes[name]; {
+			case !visible:
+				resetReason = "an already-sent MCP tool is no longer visible"
+			case newHash != oldHash:
+				resetReason = "an already-sent MCP tool schema changed"
+			default:
+				continue
+			}
+			break
+		}
+	}
+	state.resetRequired = ""
+	state.sent = activeHashes
+	return resetReason
 }
 
 func (p *Planner) ResolveNativeToolDiscovery(_ context.Context, runID string, call core.ToolDiscoveryCall) (core.ToolDiscoveryOutput, error) {

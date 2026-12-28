@@ -1244,159 +1244,69 @@ func extractSessionIDFromSpawnAgentResult(content string) string {
 	return inspect.ExtractSessionIDFromSpawnAgentResult(content)
 }
 
-// renderSubagentSession renders the internal turns of a subagent session
+// renderSubagentSession renders the internal turns of a subagent session.
 func (r *ContentRenderer) renderSubagentSession(sessionID string, startLine int) (string, []ContentItem) {
 	if r.store == nil || sessionID == "" {
 		return "", nil
 	}
 
 	theme := r.styles.Theme()
-	var b strings.Builder
-	var items []ContentItem
-	currentLine := startLine
-
-	// Fetch session messages
-	ctx := context.Background()
-	messages, err := r.store.GetMessages(ctx, sessionID, 0, 0)
+	messages, err := r.store.GetMessages(context.Background(), sessionID, 0, 0)
 	if err != nil || len(messages) == 0 {
 		return "", nil
 	}
 
-	// Header for subagent section
-	headerStyle := lipgloss.NewStyle().
-		Foreground(theme.Muted).
-		Bold(true).
-		Italic(true)
-
-	borderColor := theme.Muted
 	innerWidth := max(r.width-6, 20)
-
-	b.WriteString("\n")
-	currentLine++
-	b.WriteString(lipgloss.NewStyle().Foreground(borderColor).Render("  ┌─ "))
-	b.WriteString(headerStyle.Render("Subagent Internal Turns"))
-	b.WriteString(lipgloss.NewStyle().Foreground(borderColor).Render(" ─────"))
-	b.WriteString("\n")
-	currentLine++
-
-	// Render each message - use readable text color for content, muted for borders
+	borderStyle := lipgloss.NewStyle().Foreground(theme.Muted)
 	textStyle := lipgloss.NewStyle().Foreground(theme.Text)
 	roleStyle := lipgloss.NewStyle().Foreground(theme.Secondary)
-	borderStyle := lipgloss.NewStyle().Foreground(borderColor)
+	rolePrefix := borderStyle.Render("  │ ")
+	bodyPrefix := borderStyle.Render("  │   ")
 
+	var b strings.Builder
+	b.WriteByte('\n')
+	b.WriteString(borderStyle.Render("  ┌─ "))
+	b.WriteString(borderStyle.Bold(true).Italic(true).Render("Subagent Internal Turns"))
+	b.WriteString(borderStyle.Render(" ─────"))
+	b.WriteByte('\n')
+
+	currentLine := startLine + 2
+	items := make([]ContentItem, 0, len(messages))
 	for i, msg := range messages {
 		msgID := fmt.Sprintf("subagent-%s-msg-%d", sessionID, i)
-
-		// Determine role label
-		var roleLabel string
-		switch msg.Role {
-		case core.RoleUser:
-			roleLabel = "User"
-			if msg.IsStallGuardNudge() {
-				roleLabel = "Harness notice"
-			}
-		case core.RoleAssistant:
-			roleLabel = "Assistant"
-		case core.RoleSystem:
-			roleLabel = "System"
-		case core.RoleTool:
-			roleLabel = "Tool"
-		case core.RoleDeveloper:
-			roleLabel = "Developer"
-		default:
-			roleLabel = string(msg.Role)
-		}
-
-		// Role header within subagent section
-		b.WriteString(borderStyle.Render("  │ "))
-		b.WriteString(roleStyle.Render("─── " + roleLabel + " ───"))
-		b.WriteString("\n")
+		b.WriteString(rolePrefix)
+		b.WriteString(roleStyle.Render("─── " + subagentRoleLabel(msg) + " ───"))
+		b.WriteByte('\n')
 		currentLine++
 
-		// Render message content based on type
-		var contentText string
-		for _, part := range msg.Parts {
-			switch part.Type {
-			case core.PartText:
-				if part.Text != "" {
-					contentText += part.Text
-				}
-			case core.PartImage:
-				if part.ImageData != nil {
-					contentText += fmt.Sprintf("[Image: %s]", part.ImageData.MediaType)
-				}
-			case core.PartToolCall:
-				if part.ToolCall != nil {
-					contentText += fmt.Sprintf("[Tool Call: %s]", part.ToolCall.Name)
-				}
-			case core.PartToolResult:
-				if part.ToolResult != nil {
-					status := "✓"
-					if part.ToolResult.IsError {
-						status = "✗"
-					}
-					// Truncate long results
-					resultText := part.ToolResult.Content
-					if len(resultText) > 200 {
-						resultText = resultText[:200] + "..."
-					}
-					contentText += fmt.Sprintf("[Tool Result: %s %s]\n%s", part.ToolResult.Name, status, resultText)
-				}
-			}
-		}
-
-		if contentText == "" {
-			contentText = "(empty)"
-		}
-
-		// Apply truncation to subagent content as well
-		lines := strings.Split(contentText, "\n")
-
-		// Count total lines after wrapping
-		var wrappedLineCount int
-		for _, line := range lines {
-			wrappedLineCount += len(wrapLine(line, innerWidth))
-		}
-
-		isExpanded := r.expandedIDs[msgID]
-		isTruncated := false
-		truncatedLines := 0
-
-		if !isExpanded && wrappedLineCount > maxContentLines {
-			isTruncated = true
-			truncatedLines = wrappedLineCount - maxContentLines
-		}
-
 		itemStartLine := currentLine
-		renderedLines := 0
-		for _, line := range lines {
-			wrappedLines := wrapLine(line, innerWidth)
-			for _, wl := range wrappedLines {
-				if isTruncated && renderedLines >= maxContentLines {
-					break
-				}
-				b.WriteString(borderStyle.Render("  │   "))
+		isExpanded := r.expandedIDs[msgID]
+		wrappedLineCount := 0
+		// Count hidden lines for the expand hint without wrapping visible lines twice.
+		for line := range strings.SplitSeq(subagentMessageText(msg), "\n") {
+			wrapped := wrapLine(line, innerWidth)
+			shown := len(wrapped)
+			if !isExpanded {
+				shown = min(shown, max(0, maxContentLines-wrappedLineCount))
+			}
+			wrappedLineCount += len(wrapped)
+			for _, wl := range wrapped[:shown] {
+				b.WriteString(bodyPrefix)
 				b.WriteString(textStyle.Render(wl))
-				b.WriteString("\n")
-				currentLine++
-				renderedLines++
+				b.WriteByte('\n')
 			}
-			if isTruncated && renderedLines >= maxContentLines {
-				break
-			}
+			currentLine += shown
 		}
 
-		// Add truncation indicator if needed
+		isTruncated := !isExpanded && wrappedLineCount > maxContentLines
 		if isTruncated {
-			truncateMsg := fmt.Sprintf("... (%d more lines, press 'e' to expand)", truncatedLines)
-			truncateStyle := lipgloss.NewStyle().Foreground(theme.Secondary).Italic(true)
-			b.WriteString(borderStyle.Render("  │   "))
-			b.WriteString(truncateStyle.Render(truncateMsg))
-			b.WriteString("\n")
+			truncateMsg := fmt.Sprintf("... (%d more lines, press 'e' to expand)", wrappedLineCount-maxContentLines)
+			b.WriteString(bodyPrefix)
+			b.WriteString(roleStyle.Italic(true).Render(truncateMsg))
+			b.WriteByte('\n')
 			currentLine++
 		}
 
-		// Track this subagent message as a content item
 		items = append(items, ContentItem{
 			ID:          msgID,
 			ItemType:    "subagent_message",
@@ -1407,9 +1317,63 @@ func (r *ContentRenderer) renderSubagentSession(sessionID string, startLine int)
 		})
 	}
 
-	// Footer
-	b.WriteString(lipgloss.NewStyle().Foreground(borderColor).Render("  └───────────────────────"))
-	currentLine++
-
+	b.WriteString(borderStyle.Render("  └───────────────────────"))
 	return b.String(), items
+}
+
+func subagentRoleLabel(msg session.Message) string {
+	switch msg.Role {
+	case core.RoleUser:
+		if msg.IsStallGuardNudge() {
+			return "Harness notice"
+		}
+		return "User"
+	case core.RoleAssistant:
+		return "Assistant"
+	case core.RoleSystem:
+		return "System"
+	case core.RoleTool:
+		return "Tool"
+	case core.RoleDeveloper:
+		return "Developer"
+	default:
+		return string(msg.Role)
+	}
+}
+
+// subagentMessageText summarizes rich parts in transcript order without rendering nested turns.
+func subagentMessageText(msg session.Message) string {
+	chunks := make([]string, 0, 4)
+	for _, part := range msg.Parts {
+		switch part.Type {
+		case core.PartText:
+			if part.Text != "" {
+				chunks = append(chunks, part.Text)
+			}
+		case core.PartImage:
+			if part.ImageData != nil {
+				chunks = append(chunks, "[Image: "+part.ImageData.MediaType+"]")
+			}
+		case core.PartToolCall:
+			if part.ToolCall != nil {
+				chunks = append(chunks, "[Tool Call: "+part.ToolCall.Name+"]")
+			}
+		case core.PartToolResult:
+			if part.ToolResult != nil {
+				status := "✓"
+				if part.ToolResult.IsError {
+					status = "✗"
+				}
+				resultText := part.ToolResult.Content
+				if len(resultText) > 200 {
+					resultText = resultText[:200] + "..."
+				}
+				chunks = append(chunks, fmt.Sprintf("[Tool Result: %s %s]\n%s", part.ToolResult.Name, status, resultText))
+			}
+		}
+	}
+	if len(chunks) == 0 {
+		return "(empty)"
+	}
+	return strings.Join(chunks, "")
 }

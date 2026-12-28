@@ -12,13 +12,8 @@ import (
 	"github.com/term-llm/term-llm/internal/terminaltext"
 )
 
-// PrintUnifiedDiff prints a clean unified diff between old and new content
-// If multiFile is true, shows the filename header (for multi-file diffs)
+// PrintUnifiedDiff prints a clean unified diff between old and new content.
 func PrintUnifiedDiff(filePath, oldContent, newContent string) {
-	printUnifiedDiffInternal(filePath, oldContent, newContent, false)
-}
-
-func printUnifiedDiffInternal(filePath, oldContent, newContent string, _ bool) {
 	if oldContent == newContent {
 		return
 	}
@@ -27,163 +22,93 @@ func printUnifiedDiffInternal(filePath, oldContent, newContent string, _ bool) {
 
 	styles := DefaultStyles()
 	displayPath := terminaltext.EscapeControls(filePath)
-
-	// Print header
 	fmt.Printf("%s %s\n", styles.Bold.Render("Edit:"), displayPath)
 
-	// Generate unified diff
 	diffBytes := diff.Diff(displayPath, []byte(oldContent), displayPath, []byte(newContent))
 	if len(diffBytes) == 0 {
 		return
 	}
-
 	diffText := string(diffBytes)
-
-	// Create highlighter for syntax highlighting
 	highlighter := NewHighlighter(filePath)
+	maxLine := max(strings.Count(oldContent, "\n"), strings.Count(newContent, "\n")) + 1
+	lineNumWidth := max(3, len(strconv.Itoa(maxLine)))
 
-	// Calculate line number width based on file sizes
-	oldLines := strings.Count(oldContent, "\n") + 1
-	newLines := strings.Count(newContent, "\n") + 1
-	maxLine := oldLines
-	if newLines > maxLine {
-		maxLine = newLines
-	}
-	lineNumWidth := len(strconv.Itoa(maxLine))
-	if lineNumWidth < 3 {
-		lineNumWidth = 3
-	}
-
-	// Track current line numbers
 	var oldLineNum, newLineNum int
-	hunkCount := 0
+	seenHunk := false
+	var removals []bufferedRemoval
 
-	// Buffer for removal lines (to pair with additions)
-	type removal struct {
-		content string
-		lineNum int
+	printRemoval := func(rem bufferedRemoval) {
+		highlighted := highlightDiffChange(highlighter, rem.content, diffRemoveBg)
+		fmt.Printf("\x1b[38;2;160;80;80m%*d- \x1b[0m%s\n", lineNumWidth, rem.lineNum, highlighted)
 	}
-	var remBuf []removal
-
-	// Flush buffered removals as plain red lines
 	flushRemovals := func() {
-		for _, rem := range remBuf {
-			highlighted := rem.content
-			if highlighter != nil {
-				highlighted = highlighter.HighlightLineWithBg(rem.content, diffRemoveBg)
-			} else {
-				highlighted = fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", diffRemoveBg[0], diffRemoveBg[1], diffRemoveBg[2], rem.content)
-			}
-			fmt.Printf("\x1b[38;2;160;80;80m%*d- \x1b[0m%s\n", lineNumWidth, rem.lineNum, highlighted)
+		for _, rem := range removals {
+			printRemoval(rem)
 		}
-		remBuf = nil
+		removals = nil
 	}
 
-	// Regex to parse hunk header: @@ -start,count +start,count @@
+	// Parse the old and new starting line numbers from each hunk header.
 	hunkRe := regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
-
-	// Parse and colorize the diff
-	lines := strings.Split(diffText, "\n")
-	for _, line := range lines {
-		// Skip the "diff" line and --- / +++ headers
-		if strings.HasPrefix(line, "diff ") ||
-			strings.HasPrefix(line, "--- ") ||
-			strings.HasPrefix(line, "+++ ") {
+	for _, line := range strings.Split(diffText, "\n") {
+		if len(line) == 0 || strings.HasPrefix(line, "diff ") ||
+			strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
 			continue
 		}
-
-		if len(line) == 0 {
-			continue
-		}
-
-		prefix := line[0]
-		content := ""
-		if len(line) > 1 {
-			content = line[1:]
-		}
-
-		switch prefix {
+		content := line[1:]
+		switch line[0] {
 		case '@':
 			flushRemovals()
-			// Parse hunk header to get starting line numbers
 			if matches := hunkRe.FindStringSubmatch(line); matches != nil {
 				oldLineNum, _ = strconv.Atoi(matches[1])
 				newLineNum, _ = strconv.Atoi(matches[2])
 			}
-			// Show "..." separator between hunks (not before first one)
-			if hunkCount > 0 {
+			if seenHunk {
 				fmt.Printf("\x1b[38;2;100;100;100m%s\x1b[0m\n", strings.Repeat(" ", lineNumWidth)+"  ...")
 			}
-			hunkCount++
+			seenHunk = true
 
 		case '-':
-			// Buffer removal for pairing with additions
-			remBuf = append(remBuf, removal{content: content, lineNum: oldLineNum})
+			removals = append(removals, bufferedRemoval{content: content, lineNum: oldLineNum})
 			oldLineNum++
 
 		case '+':
-			if len(remBuf) > 0 {
-				rem := remBuf[0]
-				remBuf = remBuf[1:]
-
-				if isWhitespaceOnlyChange(rem.content, content) {
-					// Whitespace-only: single ~ line
-					highlighted := content
-					if highlighter != nil {
-						highlighted = highlighter.HighlightLineWithBg(content, diffWsBg)
-					} else {
-						highlighted = fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", diffWsBg[0], diffWsBg[1], diffWsBg[2], content)
-					}
-					fmt.Printf("\x1b[38;2;100;100;140m%*d~ \x1b[0m%s\n", lineNumWidth, newLineNum, highlighted)
-				} else {
-					// Different content: render removal then addition
-					highlighted := rem.content
-					if highlighter != nil {
-						highlighted = highlighter.HighlightLineWithBg(rem.content, diffRemoveBg)
-					} else {
-						highlighted = fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", diffRemoveBg[0], diffRemoveBg[1], diffRemoveBg[2], rem.content)
-					}
-					fmt.Printf("\x1b[38;2;160;80;80m%*d- \x1b[0m%s\n", lineNumWidth, rem.lineNum, highlighted)
-
-					highlighted = content
-					if highlighter != nil {
-						highlighted = highlighter.HighlightLineWithBg(content, diffAddBg)
-					} else {
-						highlighted = fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", diffAddBg[0], diffAddBg[1], diffAddBg[2], content)
-					}
-					fmt.Printf("\x1b[38;2;80;160;80m%*d+ \x1b[0m%s\n", lineNumWidth, newLineNum, highlighted)
-				}
-			} else {
-				// Pure addition
-				highlighted := content
-				if highlighter != nil {
-					highlighted = highlighter.HighlightLineWithBg(content, diffAddBg)
-				} else {
-					highlighted = fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", diffAddBg[0], diffAddBg[1], diffAddBg[2], content)
-				}
-				fmt.Printf("\x1b[38;2;80;160;80m%*d+ \x1b[0m%s\n", lineNumWidth, newLineNum, highlighted)
-			}
+			lineNum := newLineNum
 			newLineNum++
+			// Pair with the earliest pending removal, collapsing whitespace-only changes.
+			if len(removals) > 0 {
+				rem := removals[0]
+				removals = removals[1:]
+				if isWhitespaceOnlyChange(rem.content, content) {
+					highlighted := highlightDiffChange(highlighter, content, diffWsBg)
+					fmt.Printf("\x1b[38;2;100;100;140m%*d~ \x1b[0m%s\n", lineNumWidth, lineNum, highlighted)
+					continue
+				}
+				printRemoval(rem)
+			}
+			highlighted := highlightDiffChange(highlighter, content, diffAddBg)
+			fmt.Printf("\x1b[38;2;80;160;80m%*d+ \x1b[0m%s\n", lineNumWidth, lineNum, highlighted)
 
 		case ' ':
 			flushRemovals()
-			// Context line - no background, show line number in grey
-			highlighted := content
-			if highlighter != nil {
-				highlighted = highlighter.HighlightLine(content)
-			}
+			highlighted := highlighter.HighlightLine(content)
 			fmt.Printf("\x1b[38;2;100;100;100m%*d  \x1b[0m%s\n", lineNumWidth, newLineNum, highlighted)
 			oldLineNum++
 			newLineNum++
 
 		default:
-			// Unknown prefix - just print as-is
+			// Preserve metadata such as the missing-newline marker as-is.
 			fmt.Println(line)
 		}
 	}
-
-	// Flush any remaining buffered removals
 	flushRemovals()
+}
+
+func highlightDiffChange(highlighter *Highlighter, content string, bg [3]int) string {
+	if highlighter != nil {
+		return highlighter.HighlightLineWithBg(content, bg)
+	}
+	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", bg[0], bg[1], bg[2], content)
 }
 
 // maxDiffLines is the maximum number of diff lines to render inline

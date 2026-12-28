@@ -842,7 +842,7 @@ func (d *DialogModel) viewBranchTree() string {
 	if d.width > 0 {
 		dialogWidth = min(dialogWidth, max(20, d.width-4))
 	}
-	bodyWidth := max(12, dialogWidth-6)
+	descriptionWidth := dialogWidth - 10 // Border, padding, and description indent.
 	maxItems := 10
 	if d.height > 0 {
 		maxItems = max(3, min(maxItems, (d.height-9)/2))
@@ -857,14 +857,6 @@ func (d *DialogModel) viewBranchTree() string {
 	selectedStyle := lipgloss.NewStyle().Background(theme.Primary).Foreground(lipgloss.Color("0"))
 	mutedStyle := lipgloss.NewStyle().Foreground(theme.Muted)
 	categoryStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Secondary)
-	userRoleStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Primary).Background(theme.UserMsgBg)
-	userPreviewStyle := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.UserMsgBg)
-	assistantRoleStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Secondary)
-	toolRoleStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Muted)
-	previewStyle := lipgloss.NewStyle().Foreground(theme.Text)
-	activePathStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Success)
-	activeSelectedPathStyle := activePathStyle.Background(theme.Primary)
-	unvisitedPathStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Primary)
 
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(d.title))
@@ -877,82 +869,25 @@ func (d *DialogModel) viewBranchTree() string {
 		b.WriteString(mutedStyle.Render(fmt.Sprintf("No matches for %q", d.query)))
 	} else {
 		startIdx, endIdx := ui.VisibleRange(len(d.filtered), d.cursor, maxItems)
-		items := d.filtered[startIdx:endIdx]
 		lastCategory := ""
-		for i, item := range items {
+		for i, item := range d.filtered[startIdx:endIdx] {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
 			if item.Category != "" && item.Category != lastCategory {
 				if i > 0 {
-					b.WriteString("\n")
+					b.WriteByte('\n')
 				}
 				b.WriteString(categoryStyle.Render(item.Category))
-				b.WriteString("\n")
+				b.WriteByte('\n')
 				lastCategory = item.Category
 			}
 
-			actualIdx := startIdx + i
-			prefix := "  "
-			disclosure := ""
-			suffix := ""
-			if toolCount := d.treeTurnToolCount(item.TreeTurnID); item.TreeUserTurn && toolCount > 0 {
-				disclosure = "▸ "
-				if d.treeTurnExpanded(item) {
-					disclosure = "▾ "
-				}
-				noun := "tools"
-				if toolCount == 1 {
-					noun = "tool"
-				}
-				suffix = fmt.Sprintf(" · %d %s", toolCount, noun)
-			}
-			label := disclosure + item.Label + suffix
-			if item.TreePath {
-				marker := mutedStyle.Render("○")
-				if item.TreePathActive {
-					marker = activePathStyle.Render("●")
-				} else if item.TreePathUnvisited {
-					marker = unvisitedPathStyle.Render("●")
-				}
-				if actualIdx == d.cursor {
-					b.WriteString(selectedStyle.Render("❯ "))
-					if item.TreePathActive {
-						b.WriteString(activeSelectedPathStyle.Render("●"))
-					} else if item.TreePathUnvisited {
-						b.WriteString(selectedStyle.Bold(true).Render("●"))
-					} else {
-						b.WriteString(selectedStyle.Render("○"))
-					}
-					b.WriteString(selectedStyle.Render(" " + label))
-				} else {
-					b.WriteString(prefix + marker + " " + label)
-				}
-			} else if actualIdx == d.cursor {
-				prefix = "❯ "
-				b.WriteString(selectedStyle.Render(prefix + label))
-			} else if item.TreeRoleLabel != "" {
-				b.WriteString(prefix)
-				roleText := disclosure + item.TreeRoleLabel + ":"
-				previewText := " " + item.TreePreview + suffix
-				switch item.TreeRole {
-				case core.RoleUser:
-					b.WriteString(userRoleStyle.Render(roleText))
-					b.WriteString(userPreviewStyle.Render(previewText))
-				case core.RoleAssistant:
-					b.WriteString(assistantRoleStyle.Render(roleText))
-					b.WriteString(previewStyle.Render(previewText))
-				default:
-					b.WriteString(toolRoleStyle.Render(roleText))
-					b.WriteString(previewStyle.Render(previewText))
-				}
-			} else {
-				b.WriteString(prefix + label)
-			}
+			d.writeBranchTreeRow(&b, item, startIdx+i == d.cursor, theme, selectedStyle)
 			if item.Description != "" {
-				b.WriteString("\n")
-				description := wrap.String(item.Description, bodyWidth-4)
+				b.WriteByte('\n')
+				description := wrap.String(item.Description, descriptionWidth)
 				b.WriteString(mutedStyle.Render("    " + strings.ReplaceAll(description, "\n", "\n    ")))
-			}
-			if i < len(items)-1 {
-				b.WriteString("\n")
 			}
 		}
 	}
@@ -964,6 +899,71 @@ func (d *DialogModel) viewBranchTree() string {
 	}
 	b.WriteString(mutedStyle.Render("type to search · ↑/↓ item · pgup/pgdn user turn · →/← expand/collapse tools · ctrl+t " + toolsState + " · enter select · esc clear/close"))
 	return borderStyle.Render(b.String())
+}
+
+func (d *DialogModel) writeBranchTreeRow(b *strings.Builder, item DialogItem, selected bool, theme *ui.Theme, selection lipgloss.Style) {
+	disclosure, suffix := "", ""
+	if item.TreeUserTurn {
+		if count := d.treeTurnToolCount(item.TreeTurnID); count > 0 {
+			disclosure = "▸ "
+			if d.treeTurnExpanded(item) {
+				disclosure = "▾ "
+			}
+			suffix = " · 1 tool"
+			if count > 1 {
+				suffix = fmt.Sprintf(" · %d tools", count)
+			}
+		}
+	}
+
+	label := disclosure + item.Label + suffix
+	switch {
+	case item.TreePath:
+		marker := branchTreePathMarker(item, selected, theme, selection)
+		if selected {
+			b.WriteString(selection.Render("❯ "))
+			b.WriteString(marker)
+			b.WriteString(selection.Render(" " + label))
+		} else {
+			b.WriteString("  " + marker + " " + label)
+		}
+	case selected:
+		b.WriteString(selection.Render("❯ " + label))
+	case item.TreeRoleLabel == "":
+		b.WriteString("  " + label)
+	default:
+		role := lipgloss.NewStyle().Bold(true).Foreground(theme.Muted)
+		preview := lipgloss.NewStyle().Foreground(theme.Text)
+		switch item.TreeRole {
+		case core.RoleUser:
+			role = role.Foreground(theme.Primary).Background(theme.UserMsgBg)
+			preview = preview.Background(theme.UserMsgBg)
+		case core.RoleAssistant:
+			role = role.Foreground(theme.Secondary)
+		}
+		b.WriteString("  ")
+		b.WriteString(role.Render(disclosure + item.TreeRoleLabel + ":"))
+		b.WriteString(preview.Render(" " + item.TreePreview + suffix))
+	}
+}
+
+func branchTreePathMarker(item DialogItem, selected bool, theme *ui.Theme, selection lipgloss.Style) string {
+	style := selection
+	if !selected {
+		style = lipgloss.NewStyle().Foreground(theme.Muted)
+	}
+	// Active status takes precedence over unvisited attention.
+	switch {
+	case item.TreePathActive:
+		return style.Bold(true).Foreground(theme.Success).Render("●")
+	case item.TreePathUnvisited:
+		if !selected {
+			style = style.Foreground(theme.Primary)
+		}
+		return style.Bold(true).Render("●")
+	default:
+		return style.Render("○")
+	}
 }
 
 func (d *DialogModel) viewStandardDialog() string {

@@ -286,31 +286,67 @@ func quoteEvalSource(source string) []string {
 	return chunks
 }
 
+type terminalControl byte
+
+const (
+	terminalText terminalControl = iota
+	terminalEscape
+	terminalCSI
+	terminalString
+	terminalStringEscape
+)
+
+// consume advances past a byte in a terminal control sequence. OSC and other
+// control strings have the same terminators for text sanitization.
+func (state terminalControl) consume(b byte) terminalControl {
+	switch state {
+	case terminalEscape:
+		switch b {
+		case '[':
+			return terminalCSI
+		case ']', 'P', 'X', '^', '_':
+			return terminalString
+		default:
+			return terminalText
+		}
+	case terminalCSI:
+		if b >= 0x40 && b <= 0x7e {
+			return terminalText
+		}
+	case terminalString:
+		switch b {
+		case 0x07, 0x9c:
+			return terminalText
+		case 0x1b:
+			return terminalStringEscape
+		}
+	case terminalStringEscape:
+		switch b {
+		case '\\':
+			return terminalText
+		case 0x1b:
+			return terminalStringEscape
+		default:
+			return terminalString
+		}
+	}
+	return state
+}
+
 // SanitizeText strips terminal control protocols and models carriage
 // returns as line overwrites, producing bounded plain UTF-8 for model context.
 func SanitizeText(raw []byte, limit int) (string, bool) {
 	var plain bytes.Buffer
-	state := byte(0) // 0 text, 1 ESC, 2 CSI, 3 OSC, 4 string control, 5 string ESC
+	state := terminalText
 	line := make([]byte, 0, 256)
-	pendingCR := false
 	utf8Remain := 0
-	flushLine := func(newline bool) {
-		plain.Write(line)
-		line = line[:0]
-		if newline {
-			plain.WriteByte('\n')
+	for i, b := range raw {
+		if state != terminalText {
+			state = state.consume(b)
+			continue
 		}
-	}
-	for _, b := range raw {
-		if state == 0 && pendingCR {
-			pendingCR = false
-			if b == '\n' {
-				flushLine(true)
-				continue
-			}
-			line = line[:0]
-		}
-		if state == 0 && utf8Remain > 0 {
+		// Do not interpret UTF-8 continuation bytes as C1 controls.
+		if utf8Remain > 0 {
 			if b >= 0x80 && b <= 0xbf {
 				line = append(line, b)
 				utf8Remain--
@@ -318,77 +354,39 @@ func SanitizeText(raw []byte, limit int) (string, bool) {
 			}
 			utf8Remain = 0
 		}
-		if state == 0 {
+		switch b {
+		case 0x1b:
+			state = terminalEscape
+		case 0x9b:
+			state = terminalCSI
+		case 0x90, 0x98, 0x9d, 0x9e, 0x9f:
+			state = terminalString
+		case '\r':
+			if i+1 == len(raw) || raw[i+1] != '\n' {
+				line = line[:0]
+			}
+		case '\n':
+			plain.Write(line)
+			plain.WriteByte('\n')
+			line = line[:0]
+		case '\t':
+			line = append(line, b)
+		default:
+			if b < 0x20 || b == 0x7f {
+				continue
+			}
+			line = append(line, b)
 			switch {
 			case b >= 0xc2 && b <= 0xdf:
-				line = append(line, b)
 				utf8Remain = 1
-				continue
 			case b >= 0xe0 && b <= 0xef:
-				line = append(line, b)
 				utf8Remain = 2
-				continue
 			case b >= 0xf0 && b <= 0xf4:
-				line = append(line, b)
 				utf8Remain = 3
-				continue
-			}
-		}
-		switch state {
-		case 0:
-			switch b {
-			case 0x1b:
-				state = 1
-			case 0x9b:
-				state = 2
-			case 0x9d:
-				state = 3
-			case 0x90, 0x98, 0x9e, 0x9f:
-				state = 4
-			case '\r':
-				pendingCR = true
-			case '\n':
-				flushLine(true)
-			case '\t':
-				line = append(line, b)
-			default:
-				if b >= 0x20 && b != 0x7f {
-					line = append(line, b)
-				}
-			}
-		case 1:
-			switch b {
-			case '[':
-				state = 2
-			case ']':
-				state = 3
-			case 'P', 'X', '^', '_':
-				state = 4
-			default:
-				state = 0
-			}
-		case 2:
-			if b >= 0x40 && b <= 0x7e {
-				state = 0
-			}
-		case 3, 4:
-			if b == 0x07 || b == 0x9c {
-				state = 0
-			} else if b == 0x1b {
-				state = 5
-			}
-		case 5:
-			if b == '\\' {
-				state = 0
-			} else if b != 0x1b {
-				state = 4
 			}
 		}
 	}
-	if pendingCR {
-		line = line[:0]
-	}
-	flushLine(false)
+	plain.Write(line)
 	valid := strings.ToValidUTF8(plain.String(), "")
 	var cleaned strings.Builder
 	cleaned.Grow(len(valid))
@@ -399,13 +397,11 @@ func SanitizeText(raw []byte, limit int) (string, bool) {
 		cleaned.WriteRune(r)
 	}
 	text := cleaned.String()
-	truncated := false
-	if limit > 0 && len(text) > limit {
-		text = text[:limit]
-		for !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-		truncated = true
+	if limit <= 0 || len(text) <= limit {
+		return text, false
 	}
-	return text, truncated
+	for !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit], true
 }

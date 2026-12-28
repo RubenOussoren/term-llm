@@ -1374,142 +1374,120 @@ func fromKittyMod(mod int) KeyMod {
 //	CSI unicode-key-code:alternate-key-codes ; modifiers:event-type ; text-as-codepoints u
 //
 // See https://sw.kovidgoyal.net/kitty/keyboard-protocol/
-func parseKittyKeyboard(params ansi.Params) (Event Event) {
-	var isRelease bool
-	var key Key
-
-	// The index of parameters separated by semicolons ';'. Sub parameters are
-	// separated by colons ':'.
-	var paramIdx int
-	var sudIdx int // The sub parameter index
-	for _, p := range params {
-		// Kitty Keyboard Protocol has 3 optional components.
-		switch paramIdx {
-		case 0:
-			switch sudIdx {
-			case 0:
-				var foundKey bool
-				code := p.Param(1) // CSI u has a default value of 1
-				key, foundKey = kittyKeyMap[code]
-				if !foundKey {
-					r := rune(code)
-					if !utf8.ValidRune(r) {
-						r = utf8.RuneError
-					}
-
-					key.Code = r
-				}
-
-			case 2:
-				// shifted key + base key
-				if b := rune(p.Param(1)); unicode.IsPrint(b) {
-					// XXX: When alternate key reporting is enabled, the protocol
-					// can return 3 things, the unicode codepoint of the key,
-					// the shifted codepoint of the key, and the standard
-					// PC-101 key layout codepoint.
-					// This is useful to create an unambiguous mapping of keys
-					// when using a different language layout.
-					key.BaseCode = b
-				}
-				fallthrough
-
-			case 1:
-				// shifted key
-				if s := rune(p.Param(1)); unicode.IsPrint(s) {
-					// XXX: We swap keys here because we want the shifted key
-					// to be the Rune that is returned by the event.
-					// For example, shift+a should produce "A" not "a".
-					// In such a case, we set AltRune to the original key "a"
-					// and Rune to "A".
-					key.ShiftedCode = s
-				}
-			}
-		case 1:
-			switch sudIdx {
-			case 0:
-				mod := p.Param(1)
-				if mod > 1 {
-					key.Mod = fromKittyMod(mod - 1)
-					if key.Mod > ModShift {
-						// XXX: We need to clear the text if we have a modifier key
-						// other than a [ModShift] key.
-						key.Text = ""
-					}
-				}
-
-			case 1:
-				switch p.Param(1) {
-				case 2:
-					key.IsRepeat = true
-				case 3:
-					isRelease = true
-				}
-			case 2:
-			}
-		case 2:
-			if code := p.Param(0); code != 0 {
-				key.Text += string(rune(code))
+func parseKittyKeyboard(params ansi.Params) Event {
+	if len(params) == 0 {
+		return KeyPressEvent{}
+	}
+	codes, rest := splitKittyParameter(params)
+	key := parseKittyKeyCodes(codes)
+	modifiers, text := splitKittyParameter(rest)
+	if len(modifiers) > 0 {
+		if mod := modifiers[0].Param(1); mod > 1 {
+			key.Mod = fromKittyMod(mod - 1)
+			if key.Mod > ModShift {
+				key.Text = ""
 			}
 		}
+	}
 
-		sudIdx++
+	// Explicit text is honored even with modifiers that suppress fallback text.
+	for _, p := range text {
+		if code := p.Param(0); code != 0 {
+			key.Text += string(rune(code))
+		}
 		if !p.HasMore() {
-			paramIdx++
-			sudIdx = 0
+			break // Ignore any further semicolon-separated fields.
 		}
 	}
+	if key.Text == "" {
+		key.Text = kittyFallbackText(key)
+	}
 
-	keyMod := key.Mod
-
-	// Remove these lock modifiers from now on since they don't affect the text.
-	keyMod &^= ModNumLock
-	// keyMod &^= ModScrollLock // Kitty doesn't support scroll lock
-
-	printMod := keyMod <= ModShift || keyMod == ModCapsLock || keyMod == (ModShift|ModCapsLock)
-	printKeyPad := key.Code >= KeyKpEqual && key.Code <= KeyKpSep
-	if len(key.Text) == 0 && printKeyPad && printMod {
-		switch {
-		case key.Code >= KeyKp0 && key.Code <= KeyKp9:
-			key.Text = string('0' + key.Code - KeyKp0)
-		case key.Code == KeyKpEqual:
-			key.Text = "="
-		case key.Code == KeyKpMultiply:
-			key.Text = "*"
-		case key.Code == KeyKpPlus:
-			key.Text = "+"
-		case key.Code == KeyKpMinus:
-			key.Text = "-"
-		case key.Code == KeyKpDecimal:
-			key.Text = "."
-		case key.Code == KeyKpDivide:
-			key.Text = "/"
-		case key.Code == KeyKpSep:
-			key.Text = ","
+	if len(modifiers) > 1 {
+		switch modifiers[1].Param(1) {
+		case 2:
+			key.IsRepeat = true
+		case 3:
+			return KeyReleaseEvent(key)
 		}
 	}
-
-	//nolint:nestif
-	if len(key.Text) == 0 && unicode.IsPrint(key.Code) && printMod {
-		if keyMod == 0 {
-			key.Text = string(key.Code)
-		} else {
-			desiredCase := unicode.ToLower
-			if keyMod.Contains(ModShift) || keyMod.Contains(ModCapsLock) {
-				desiredCase = unicode.ToUpper
-			}
-			if key.ShiftedCode != 0 {
-				key.Text = string(key.ShiftedCode)
-			} else {
-				key.Text = string(desiredCase(key.Code))
-			}
-		}
-	}
-
-	if isRelease {
-		return KeyReleaseEvent(key)
-	}
-
 	return KeyPressEvent(key)
+}
+
+// splitKittyParameter cuts the first semicolon-separated field, including all
+// of its colon-separated subparameters, without copying the underlying slice.
+func splitKittyParameter(params ansi.Params) (field, rest ansi.Params) {
+	for i, p := range params {
+		if !p.HasMore() {
+			return params[:i+1], params[i+1:]
+		}
+	}
+	return params, nil
+}
+
+func parseKittyKeyCodes(codes ansi.Params) Key {
+	code := codes[0].Param(1) // CSI u defaults to 1.
+	key, found := kittyKeyMap[code]
+	if !found {
+		key.Code = rune(code)
+		if !utf8.ValidRune(key.Code) {
+			key.Code = utf8.RuneError
+		}
+	}
+	if len(codes) > 1 {
+		if shifted := rune(codes[1].Param(1)); unicode.IsPrint(shifted) {
+			key.ShiftedCode = shifted
+		}
+	}
+	if len(codes) > 2 {
+		if base := rune(codes[2].Param(1)); unicode.IsPrint(base) {
+			key.BaseCode = base    // Standard PC-101 layout codepoint.
+			key.ShiftedCode = base // Preserve the historical base-code override.
+		}
+	}
+	return key
+}
+
+func kittyFallbackText(key Key) string {
+	mod := key.Mod &^ ModNumLock
+	switch mod {
+	case 0, ModShift, ModCapsLock, ModShift | ModCapsLock:
+	default:
+		return ""
+	}
+
+	code := key.Code
+	if code >= KeyKp0 && code <= KeyKp9 {
+		return string('0' + code - KeyKp0)
+	}
+	switch code {
+	case KeyKpEqual:
+		return "="
+	case KeyKpMultiply:
+		return "*"
+	case KeyKpPlus:
+		return "+"
+	case KeyKpMinus:
+		return "-"
+	case KeyKpDecimal:
+		return "."
+	case KeyKpDivide:
+		return "/"
+	case KeyKpSep:
+		return ","
+	}
+
+	if !unicode.IsPrint(code) {
+		return ""
+	}
+	if mod == 0 {
+		return string(code)
+	}
+	if key.ShiftedCode != 0 {
+		return string(key.ShiftedCode)
+	}
+	// Any remaining modifier combination contains Shift or Caps Lock.
+	return string(unicode.ToUpper(code))
 }
 
 // parseKittyKeyboardExt parses a Kitty Keyboard Protocol sequence extensions

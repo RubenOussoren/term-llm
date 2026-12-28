@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/testutil/must"
 )
 
 // Agents stop keeping their prompts cached while a person is being asked, so
@@ -36,7 +37,7 @@ func TestPromptsReportThatAPersonIsAsked(t *testing.T) {
 		}
 		return mgr
 	}
-	file := filepath.FromSlash("/var/lib/example/file.txt") // Temporary files need no approval.
+	file := filepath.Join(t.TempDir(), "file.txt")
 	for name, run := range map[string]func(t *testing.T){
 		"ask_user": func(t *testing.T) {
 			ctx := ContextWithAskUserUIFunc(ctx, func(context.Context, []AskUserQuestion) ([]AskUserAnswer, error) { asked(); return nil, nil })
@@ -47,11 +48,13 @@ func TestPromptsReportThatAPersonIsAsked(t *testing.T) {
 			_, _ = (&InitiateHandoverTool{}).Execute(ctx, json.RawMessage(`{"agent":"developer"}`))
 		},
 		"path": func(t *testing.T) {
-			_, _ = current(t).CheckPathApprovalWithContext(ctx, WriteFileToolName, file, "", true)
+			_, err := current(t).CheckPathApprovalWithContext(ctx, WriteFileToolName, file, "", true)
+			must.NoErr(t, err)
 		},
 		"shell": func(t *testing.T) { _, _ = current(t).CheckShellApprovalWithContext(ctx, "rm -rf build", "", nil) },
 		"legacy path": func(t *testing.T) {
-			_, _ = legacy(t).CheckPathApprovalWithContext(ctx, WriteFileToolName, file, "", true)
+			_, err := legacy(t).CheckPathApprovalWithContext(ctx, WriteFileToolName, file, "", true)
+			must.NoErr(t, err)
 		},
 		"legacy shell": func(t *testing.T) { _, _ = legacy(t).CheckShellApprovalWithContext(ctx, "rm -rf build", "", nil) },
 	} {

@@ -232,13 +232,11 @@ func (r *cmdRunner) resolveRunModel(ctx context.Context, req runpkg.Request) (*c
 	return cfg, agent, selected, runModelPolicies{Effective: effective, Inherited: inherited}, nil
 }
 
-func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg.EventSink) (*cmdRunEnvironment, error) {
+func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg.EventSink) (prepared *cmdRunEnvironment, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if req.Platform == "" {
-		req.Platform = runpkg.PlatformConsole
-	}
+	req.Platform = cmp.Or(req.Platform, runpkg.PlatformConsole)
 	if err := appruntime.ValidateRunnerEngine(req); err != nil {
 		return nil, err
 	}
@@ -246,91 +244,62 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 	if err != nil {
 		return nil, err
 	}
-	policy := policies.Effective
 	if req.Persistent != nil {
-		if err := policy.CheckPersistent(cfg, agents.PolicyIdentity(agent), selected.Provider, selected.Model); err != nil {
+		if err := policies.Effective.CheckPersistent(cfg, agents.PolicyIdentity(agent), selected.Provider, selected.Model); err != nil {
 			return nil, err
 		}
 	}
 	req.ModelPolicy = policies.Inherited
 	agent, _, _, agentSkills, agentName := prepareRunnerAgent(agent, req)
-	providerFlag := strings.TrimSpace(req.Provider)
-	if providerFlag == "" && req.ParentModel.Provider == "" && !req.IsSubagent {
-		providerFlag = strings.TrimSpace(r.defaults.Provider)
-	}
-	// The host checks in-place model changes for injected runtimes.
 	if strings.TrimSpace(req.SessionID) == "" && !req.DeferSession {
 		req.SessionID = session.NewID()
 	}
 
-	settings, err := r.resolveSettings(cfg, agent, req, providerFlag)
+	settings, err := r.prepareRunnerSettings(cfg, agent, &req)
 	if err != nil {
 		return nil, err
 	}
 
-	if prior := r.defaults.RestoreSettings; prior != nil && req.Engine == nil {
-		selected := settings
-		settings = *prior
-		settings.MemoryPaths = selected.MemoryPaths
-		settings.SystemPrompt, settings.Tools = selected.SystemPrompt, selected.Tools
-		settings.BaseDir, settings.ShellWorkingDir = selected.BaseDir, selected.ShellWorkingDir
-		settings.PrimaryWorkspace = selected.PrimaryWorkspace
-		settings.Workspace = selected.Workspace
-		settings.RequireExplicitWorkingDir = selected.RequireExplicitWorkingDir
-	}
 	if r.defaults.RestoreAgentSkills != nil {
 		agentSkills = *r.defaults.RestoreAgentSkills
 	}
 	agentSkills = runnerFirstNonEmpty(req.Skills, agentSkills)
 	mcpLoad := mcpstart.ProxyLoader(cfg, r.defaults.LoadMCPConfig)
-	var preparedMCP *mcpstart.PreparedSelection
-	if req.Engine == nil {
-		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, req.MCPExplicit, r.errWriter(), mcpLoad, mcpstart.PrepareOptions{Overlay: r.defaults.MCPOverlay})
-		if err != nil {
-			return nil, err
-		}
-		settings.MCP = preparedMCP.Durable
-		if r.defaults.CheckMCPSelection != nil {
-			if err := r.defaults.CheckMCPSelection(preparedMCP); err != nil {
-				return nil, err
-			}
-		}
+	preparedMCP, err := r.prepareRunnerMCP(mcpLoad, agents.PolicyIdentity(agent), &req, &settings)
+	if err != nil {
+		return nil, err
 	}
 	settings.SessionID = req.SessionID
 	baseSystemPrompt := applyRunnerChildPolicy(&settings, req)
 	skillsSetup := SetupSkillsInDir(&cfg.Skills, "", agentSkills, r.errWriter(), settings.BaseDir)
-	settings.SystemPrompt = baseSystemPrompt
-	if req.Engine != nil {
+	borrowedEngine := req.Engine != nil
+	switch {
+	case borrowedEngine:
 		settings.SystemPrompt = req.SystemMessage
-	} else if r.defaults.Inputs != nil {
+	case r.defaults.Inputs != nil:
 		settings.SystemPrompt = r.defaults.Inputs.Prompt
+	default:
+		settings.SystemPrompt = baseSystemPrompt
 	}
 
-	modelName := selected.Model
-	provider := req.ProviderInstance
-	providerOwned := provider == nil
-	if provider == nil {
-		provider, err = newChildAwareProvider(cfg, selected.Provider, selected.Model, req.ChildKind)
-		if err != nil {
-			return nil, fmt.Errorf("create selected provider %s:%s: %w", selected.Provider, selected.Model, err)
-		}
+	provider, err := selectedRunnerProvider(cfg, selected, &req)
+	if err != nil {
+		return nil, err
 	}
 	AlignSettingsToActiveProvider(&settings, cfg, provider)
 
-	var store session.Store
+	store := r.defaults.Store
 	var closeStore func()
-	if r.defaults.Store != nil {
-		store = r.defaults.Store
-	} else if req.Persist {
+	if store == nil && req.Persist {
 		store, closeStore = appruntime.InitSessionStoreWith(cfg, r.errWriter(), r.defaults.SessionStore)
 	}
 	var runtime *serveRuntime
 	var spawnRunner *SpawnAgentRunner
-	cleanupOnError := true
 	defer func() {
-		if !cleanupOnError {
+		if prepared != nil {
 			return
 		}
+		// Once assembled, the runtime owns the spawn runner. Close the store last.
 		if runtime != nil {
 			runtime.Close()
 		} else if spawnRunner != nil {
@@ -341,76 +310,39 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		}
 	}()
 
-	approvalMode := resolvedRunnerApprovalMode(r.defaults, req)
-	yoloMode := approvalMode == tools.ModeYolo
+	approval := runapproval.ResolvedMode{
+		Mode: resolvedRunnerApprovalMode(r.defaults, req), Source: cmp.Or(r.defaults.ApprovalSource, runapproval.ModeSourceCLI),
+	}
+	yoloMode := approval.Mode == tools.ModeYolo
 	wireSpawn := r.defaults.WireSpawn
 	if wireSpawn == nil {
 		wireSpawn = func(cfg *config.Config, toolMgr *tools.ToolManager, _ bool) error {
 			var err error
 			spawnRunner, err = wireSpawnAgentWithBudget(cfg, toolMgr, yoloMode, store, req.SessionID, req.Depth, req.RemainingDepth, r.defaults.SessionStore, r.defaults.MemoryPaths)
-			// Propagate the host observer down the nesting chain here rather than
-			// inside the wiring helper: a grandchild runner is built by a child's
-			// own cmdRunner, which would otherwise lose the host entirely.
-			if err == nil && spawnRunner != nil {
-				spawnRunner.SetChildRunObserver(r.defaults.ChildRunObserver)
-				spawnRunner.SetModelPolicySource(func() ParentModelState {
-					return ParentModelState{Policy: policy, Provider: selected.Provider, Model: selected.Model}
-				})
-			}
-			return err
-		}
-	}
-	engine := req.Engine
-	var toolMgr *tools.ToolManager
-	borrowedEngine := engine != nil
-	if borrowedEngine {
-		engine.ConfigureContextManagement(provider, cfg.DefaultProvider, modelName, cfg.AutoCompact)
-	} else {
-		source := r.defaults.ApprovalSource
-		if source == "" {
-			source = runapproval.ModeSourceCLI
-		}
-		engine, toolMgr, err = prepareChildAwareEngine(req, cfg, settings, provider, selected.Provider, modelName, runapproval.ResolvedMode{Mode: approvalMode, Source: source}, runapproval.RuntimeOptions{
-			Headless:         r.defaults.ApprovalHeadless,
-			PrepareCallbacks: r.defaults.ApprovalPrepare,
-			WarningWriter:    r.errWriter(),
-		}, wireSpawn, skillsSetup)
-		if err != nil {
-			return nil, err
-		}
-		wireRunnerSessionHooks(cfg, store, req, provider, engine, toolMgr)
-		if toolMgr != nil {
-			state := func() (modelpolicy.Policy, runpkg.ParentModel) {
-				return policy, runpkg.ParentModel{Provider: selected.Provider, Model: selected.Model}
-			}
-			toolMgr.Registry.SetAgentModelAdmission(state, func(ctx context.Context, name, model string, inherited modelpolicy.Policy, parent runpkg.ParentModel) error {
-				checker := &cmdRunner{baseCfg: r.baseCfg}
-				_, _, _, _, err := checker.resolveRunModel(ctx, runpkg.Request{AgentName: name, Model: model, ModelPolicy: inherited, ParentModel: parent})
+			if err != nil || spawnRunner == nil {
 				return err
+			}
+			// A child's cmdRunner must pass the host observer on to grandchildren.
+			spawnRunner.SetChildRunObserver(r.defaults.ChildRunObserver)
+			spawnRunner.SetModelPolicySource(func() ParentModelState {
+				return ParentModelState{Policy: policies.Effective, Provider: selected.Provider, Model: selected.Model}
 			})
-			toolMgr.Registry.SetPlanStore(store)
-		}
-		if runnerHasAgentOutputTool(agent, req.Platform, settings.ExcludeTools) {
-			appruntime.RegisterAgentOutputTool(agent.OutputTool, toolMgr, engine)
+			return nil
 		}
 	}
-	if req.Engine == nil && r.defaults.Inputs == nil {
+	engine, toolMgr, err := r.prepareRunnerEngine(cfg, &req, agent, &settings, provider, selected, policies.Effective, store, approval, wireSpawn, skillsSetup)
+	if err != nil {
+		return nil, err
+	}
+	if !borrowedEngine && r.defaults.Inputs == nil {
 		settings.SystemPrompt = InjectSkillsMetadata(baseSystemPrompt, skillsSetup)
 	}
 	if err := applyChildSkillRuntime(engine, toolMgr, req.ChildSkill); err != nil {
 		return nil, err
 	}
 	req.ContextEstimate.Restore(engine)
-	if toolMgr != nil && r.defaults.ParentApprovalMgr != nil {
-		if err := toolMgr.ApprovalMgr.SetParent(r.defaults.ParentApprovalMgr); err != nil {
-			return nil, fmt.Errorf("set parent approval manager: %w", err)
-		}
-	} else if toolMgr != nil {
-		source := r.defaults.ApprovalSource
-		if source == "" {
-			source = runapproval.ModeSourceCLI
-		}
-		runapproval.Report(r.errWriter(), r.defaults.ApprovalDiagnostics || r.defaults.Debug || req.Debug, runapproval.ResolvedMode{Mode: approvalMode, Source: source}, toolMgr.ApprovalMgr)
+	if err := r.configureRunnerApproval(toolMgr, approval, req.Debug); err != nil {
+		return nil, err
 	}
 	configureInteractiveSink(toolMgr, sink)
 
@@ -430,7 +362,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		serveRuntimeSkills:  serveRuntimeSkills{agentSkills: agentSkills, skillsDir: settings.BaseDir, skillsSetup: skillsSetup},
 		provider:            provider,
 		providerKey:         cfg.DefaultProvider,
-		modelPolicy:         policy,
+		modelPolicy:         policies.Effective,
 		modelPolicyConfig:   cfg,
 		engine:              engine,
 		toolMgr:             toolMgr,
@@ -447,9 +379,9 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		debugRaw:            r.defaults.DebugRaw || req.DebugRaw,
 		autoCompact:         cfg.AutoCompact,
 		borrowedEngine:      borrowedEngine,
-		skipProviderCleanup: !providerOwned,
-		defaultModel:        modelName,
-		approvalDefault:     approvalMode,
+		skipProviderCleanup: req.ProviderInstance != nil,
+		defaultModel:        selected.Model,
+		approvalDefault:     approval.Mode,
 		yoloMode:            yoloMode,
 		toolsSetting:        settings.Tools,
 		mcpSetting:          settings.MCP,
@@ -459,118 +391,17 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		extensionBuilder:    agent != nil && agent.Name == "extension-builder" && agent.Source == agents.SourceBuiltin,
 		platform:            templatePlatform(req.Platform),
 	}
-	if runtime.platform == "web" && req.Engine == nil {
-		runtime.promptRenderer = r.newCompactionPromptRenderer(runtime, req.SystemMessage)
-	}
-	runtime.platformMessages = runnerChildPlatformMessages(agent, req.ChildKind)
-	if askUser, ok := sink.(runpkg.AskUserPrompter); ok {
-		gate, gated := sink.(runpkg.AskUserPrompterGate)
-		if !gated || gate.AskUserAvailable() {
-			runtime.askUserFunc = askUser.AskUser
-		}
-	}
-	runtime.assistantSnapshotCB = req.OnAssistantSnapshot
-	runtime.responseCompletedCB = req.OnResponseCompleted
-	runtime.turnCompletedCB = req.OnTurnCompleted
-	runtime.compactionCB = req.OnCompaction
-	if childSink, ok := sink.(*spawnRunSink); ok {
-		childSink.SetResolvedModel(cfg.DefaultProvider, modelName)
-		if toolMgr != nil {
-			if spawn := toolMgr.GetSpawnAgentTool(); spawn != nil {
-				spawn.SetEventCallback(childSink.ChildEvent)
-			}
-		}
-		runtime.statsCompactionCB = childSink.CompactionUsage
-	}
-	runtime.syntheticUserCB = req.OnSyntheticUserMessage
-
-	var sess *session.Session
-	if store != nil && !req.DeferSession {
-		sess, err = r.ensureRunSession(ctx, store, req, provider, cfg.DefaultProvider, modelName, agentName, settings)
-		if err != nil {
-			return nil, err
-		}
-		runtime.sessionMeta = sess
-	}
-	if toolMgr != nil {
-		workspaceSessionID := strings.TrimSpace(req.SessionID)
-		if sess != nil {
-			workspaceSessionID = sess.ID
-		}
-		if err := toolMgr.ConfigureWorkspacePersistence(ctx, store, workspaceSessionID); err != nil {
-			return nil, err
-		}
+	r.bindRunnerSink(runtime, &req, agent, sink)
+	if err := r.bindRunnerSession(ctx, runtime, &req, store); err != nil {
+		return nil, err
 	}
 
-	// Preserve the requested policy even when there is no manager or Auto had
-	// nothing to review. An inactive policy must not be written into the manager.
-	if toolMgr == nil || (approvalMode == tools.ModeAuto && !toolMgr.ApprovalMgr.GuardianReviewerAvailable()) {
-		runtime.approvalModeWithoutTools = &approvalMode
-	}
-
-	caps := provider.Capabilities()
-	if !borrowedEngine {
-		if err := runtime.prepareSkillServers(ctx, preparedMCP, req.ChildSkill, r.errWriter(), mcpstart.MCPOptions{
-			PolicyIdentity: runtime.mcpIdentity, ImplicitSelection: !req.MCPExplicit, Overlay: r.defaults.MCPOverlay, LoadConfig: mcpLoad,
-			Provider: provider, Model: modelName, YoloMode: yoloMode, ToolDiscovery: cfg.ToolDiscovery,
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	toolSpecs, err := runnerToolSpecs(runtime, req, agent, caps.ToolCalls)
+	llmReq, err := r.prepareRunnerRequest(ctx, runtime, &req, agent, preparedMCP, mcpLoad)
 	if err != nil {
 		return nil, err
 	}
-	toolChoice := core.ToolChoice{}
-	if len(toolSpecs) > 0 {
-		toolChoice = core.ToolChoice{Mode: core.ToolChoiceAuto}
-	}
-	if req.ForceToolName != "" && caps.SupportsToolChoice {
-		toolChoice = core.ToolChoice{Mode: core.ToolChoiceName, Name: req.ForceToolName}
-	}
-	var lastTurnToolChoice *core.ToolChoice
-	if req.LastTurnForceToolName != "" && caps.SupportsToolChoice {
-		choice := core.ToolChoice{Mode: core.ToolChoiceName, Name: req.LastTurnForceToolName}
-		lastTurnToolChoice = &choice
-	}
+	inputMessages := runnerApprovalInputs(&req)
 
-	mcpDiscovery := (borrowedEngine && strings.TrimSpace(settings.MCP) != "") || runtime.mcpManager != nil
-	llmReq := core.Request{
-		SwarmModel:               req.SwarmModel,
-		Model:                    modelName,
-		SessionID:                req.SessionID,
-		CacheRoutingID:           runnerCacheRoutingID(sess, req.CacheRoutingID),
-		WorkingDir:               settings.BaseDir,
-		Tools:                    toolSpecs,
-		ToolChoice:               toolChoice,
-		LastTurnToolChoice:       lastTurnToolChoice,
-		EnableToolDiscovery:      caps.ToolCalls && (req.EnableToolDiscovery || mcpDiscovery),
-		ParallelToolCalls:        true,
-		Search:                   settings.Search,
-		ForceExternalSearch:      forceExternalSearch,
-		DisableExternalWebFetch:  req.DisableExternalWebFetch,
-		MaxTurns:                 settings.MaxTurns,
-		MaxOutputTokens:          settings.MaxOutputTokens,
-		ServiceTier:              req.ServiceTier,
-		ServiceTierSet:           req.ServiceTierSet,
-		Debug:                    runtime.debug,
-		DebugRaw:                 runtime.debugRaw,
-		ApprovalTranscriptPrefix: append([]core.Message(nil), req.ApprovalTranscriptPrefix...),
-	}
-
-	llmReq.Persistent, llmReq.Resume = req.Persistent, req.Continuation
-	applyRecoveryRequestPolicy(&llmReq, req)
-	inputMessages := requestInputMessages(req)
-	if role := strings.TrimSpace(req.ApprovalRole); role != "" {
-		for i := range inputMessages {
-			if inputMessages[i].Role == core.RoleUser {
-				inputMessages[i].ApprovalRole = role
-			}
-		}
-	}
-
-	cleanupOnError = false
 	return &cmdRunEnvironment{
 		runCtx:        ctx,
 		agentOwner:    r.defaults.AgentOwner,
@@ -579,11 +410,11 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		runtime:       runtime,
 		engine:        engine,
 		provider:      provider,
-		modelName:     modelName,
+		modelName:     selected.Model,
 		settings:      settings,
 		store:         store,
 		closeStore:    closeStore,
-		sess:          sess,
+		sess:          runtime.sessionMeta,
 		llmReq:        llmReq,
 		inputMessages: inputMessages,
 	}, nil

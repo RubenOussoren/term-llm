@@ -1372,30 +1372,27 @@ func (m *telegramSessionMgr) handleMessageWithAdmission(ctx context.Context, bot
 	if !admission.wait(ctx) {
 		return
 	}
-
 	if msg.IsCommand() && m.handleTelegramCommand(ctx, bot, msg) {
 		return
 	}
 
-	// Build the user message: photo or text.
 	var (
-		userMsg         core.Message
-		tempImagePath   string // non-empty when we wrote a temp file for this message
-		uploadMediaType string
-		uploadCaption   string
+		userMsg                                       core.Message
+		tempImagePath, uploadMediaType, uploadCaption string
 	)
-	if msg.Photo != nil && len(msg.Photo) > 0 {
+	switch {
+	case len(msg.Photo) > 0:
 		mediaType, base64Data, imgPath, err := downloadTelegramPhoto(bot, msg.Photo)
 		if err != nil {
 			log.Printf("[telegram] failed to download photo for chat %d: %v", chatID, err)
 			_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Failed to process photo: "+err.Error()))
 			return
 		}
-		tempImagePath = imgPath
-		uploadMediaType = mediaType
-		uploadCaption = strings.TrimSpace(msg.Caption)
+		tempImagePath, uploadMediaType, uploadCaption = imgPath, mediaType, strings.TrimSpace(msg.Caption)
 		userMsg = core.UserImageMessageWithPath(mediaType, base64Data, imgPath, uploadCaption)
-	} else if msg.Voice != nil {
+		// Keep the file through reply delivery and upload recording.
+		defer os.Remove(imgPath)
+	case msg.Voice != nil:
 		voicePath, err := downloadTelegramVoice(bot, msg.Voice)
 		if err != nil {
 			log.Printf("telegram: download voice error: %v", err)
@@ -1403,174 +1400,25 @@ func (m *telegramSessionMgr) handleMessageWithAdmission(ctx context.Context, bot
 			return
 		}
 		defer os.Remove(voicePath)
-
-		transcriptionTimeout := m.transcriptionTimeout
-		if transcriptionTimeout <= 0 {
-			transcriptionTimeout = telegramTranscriptionTimeout
-		}
-		transcriptionCtx, cancelTranscription := context.WithTimeout(ctx, transcriptionTimeout)
-		transcript, err := llm.TranscribeWithConfig(transcriptionCtx, m.cfg, voicePath, "", "")
-		cancelTranscription()
-		if err != nil {
-			log.Printf("telegram: transcribe error: %v", err)
-			// Check if it's a config/key issue vs a transient error
-			if strings.Contains(err.Error(), "not configured") || strings.Contains(err.Error(), "no API key") || strings.Contains(err.Error(), "not found in providers") {
-				_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Voice transcription is not configured. Set up a transcription provider in your config."))
-			} else {
-				_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Sorry, couldn't transcribe your voice message."))
-			}
+		transcript, ok := m.transcribeTelegramVoice(ctx, bot, chatID, voicePath)
+		if !ok {
 			return
 		}
-
 		userMsg = core.UserText("🎤 " + transcript)
-	} else {
+	default:
 		text := strings.TrimSpace(msg.Text)
 		if text == "" {
 			return
 		}
 		userMsg = core.UserText(text)
 	}
-	// Clean up the temp image file once the reply is fully delivered.
-	// We defer here so it covers all return paths below (error exits, interrupts, etc.).
-	if tempImagePath != "" {
-		defer os.Remove(tempImagePath)
-	}
 
-	sess, err := m.getOrCreate(ctx, chatID)
-	if err != nil {
-		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Error creating session: "+err.Error()))
+	sess := m.prepareTelegramMessageSession(ctx, bot, chatID, msg, userMsg, tempImagePath != "")
+	if sess == nil {
 		return
 	}
 
-	// Snapshot interrupt state before touching session activity. streamReplyContinuation holds
-	// sess.mu for its full lifetime, but cancelMu remains available to new
-	// messages specifically so they can interrupt it.
-	sess.cancelMu.Lock()
-	doneCh := sess.replyDone
-	cancelFn := sess.streamCancel
-	sess.cancelMu.Unlock()
-
-	// lastActivity has its own lock so this check does not wait behind the
-	// session mutex held for the full active stream. Active streams are not
-	// expired out from under their runtime; the interrupt policy below decides
-	// whether the incoming message cancels or steers.
-	sess.activityMu.Lock()
-	expired := cancelFn == nil && time.Since(sess.lastActivity) > m.idleTimeout
-	if !expired {
-		sess.lastActivity = time.Now()
-	}
-	sess.activityMu.Unlock()
-	runtimeStale := sess.runtimeStale.Load()
-	if expired || runtimeStale {
-		sess, _, err = m.resetSessionIfCurrent(ctx, chatID, sess)
-		if err != nil {
-			_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Error resetting session: "+err.Error()))
-			return
-		}
-	}
-
-	// If a stream is active, decide whether to cancel, steer, or queue.
-	if cancelFn != nil && doneCh != nil {
-		newMsgText := strings.TrimSpace(extractPlainTextFromMsg(msg))
-		if newMsgText == "" {
-			newMsgText = strings.TrimSpace(collectUserText(userMsg))
-		}
-
-	activeWait:
-		select {
-		case <-doneCh:
-			// Stream finished naturally within the grace period.
-		case <-time.After(m.interruptGrace()):
-			sess.cancelMu.Lock()
-			activity := engine.InterruptActivity{
-				CurrentTask: strings.TrimSpace(sess.currentTask),
-				ToolsRun:    append([]string(nil), sess.toolsRanNames...),
-				ProseLen:    int(sess.streamProseLen.Load()),
-				ActiveTool:  "",
-			}
-			if v := sess.streamToolName.Load(); v != nil {
-				if name, ok := v.(string); ok {
-					activity.ActiveTool = name
-				}
-			}
-			sess.cancelMu.Unlock()
-
-			// Steering carry text only, so a photo would lose both its image
-			// content and this handler's temporary path. Process photos as replacement
-			// turns so the structured message remains available to the provider.
-			action := engine.InterruptCancel
-			if tempImagePath == "" {
-				action = m.classifyInterrupt(ctx, newMsgText, activity)
-			}
-			switch action {
-			case engine.InterruptCancel:
-				_, _ = bot.Send(tgbotapi.NewMessage(chatID, "↩️ Stopping current work and switching to your new request."))
-				cancelFn()
-				stopWait := max(5*time.Second, telegramCleanupTimeout()+time.Second)
-				if m.interruptTimeout > stopWait {
-					stopWait = m.interruptTimeout
-				}
-				select {
-				case <-doneCh:
-				case <-time.After(stopWait):
-					log.Printf("[telegram] stream for chat %d did not stop within hard timeout", chatID)
-					_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Still processing, please try again."))
-					return
-				case <-ctx.Done():
-					return
-				}
-			case engine.InterruptSteer:
-				sess.cancelMu.Lock()
-				activeEngine := sess.streamEngine
-				if activeEngine == nil && m.settings.Runner == nil && sess.runtime != nil {
-					activeEngine = sess.runtime.Engine
-				}
-				sess.cancelMu.Unlock()
-				if activeEngine == nil {
-					log.Printf("[telegram] no active stream engine for steering in chat %d; cancelling stream", chatID)
-					_, _ = bot.Send(tgbotapi.NewMessage(chatID, "↩️ I could not attach that note to the active response, so I am stopping and switching to your new request."))
-					cancelFn()
-					return
-				}
-				steeringID, queueStatus := activeEngine.QueueSteeringWithStatus(engine.QueuedSteering{
-					Message:     core.UserText(newMsgText),
-					DisplayText: newMsgText,
-				})
-				switch queueStatus {
-				case engine.SteeringQueueQueued, engine.SteeringQueueAlreadyQueued:
-					_, _ = bot.Send(tgbotapi.NewMessage(chatID, "📝 Noted. I will incorporate that while I continue."))
-					// Do not persist here: the engine persists the steering exactly once
-					// when it drains it into the conversation via TurnCompletedCallback.
-					return
-				case engine.SteeringQueueTransitioning, engine.SteeringQueueRushOwned:
-					_, _ = bot.Send(tgbotapi.NewMessage(chatID, "The conversation is transitioning. Your message was not sent; please retry it after the transition."))
-					return
-				case engine.SteeringQueueRunFinished:
-					log.Printf("[telegram] stream for chat %d reached its final boundary before steering %s; handling message as a new turn", chatID, steeringID)
-					break activeWait
-				default:
-					log.Printf("[telegram] steering %s for chat %d is already %s; not resubmitting it", steeringID, chatID, queueStatus)
-					return
-				}
-			}
-		case <-ctx.Done():
-			return
-		}
-	}
-
-	// Cleanup can quarantine the runtime while this message waits for the
-	// interrupted reply. Never start another turn on detached producer state.
-	if sess.runtimeStale.Load() {
-		sess, _, err = m.resetSessionIfCurrent(ctx, chatID, sess)
-		if err != nil {
-			_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Error resetting session: "+err.Error()))
-			return
-		}
-	}
-
-	// Send "typing…" indicator.
 	_, _ = bot.Send(tgbotapi.NewChatAction(chatID, tgbotapi.ChatTyping))
-
 	sess.cancelMu.Lock()
 	sess.currentTask = collectUserText(userMsg)
 	sess.toolsRanNames = nil
@@ -1583,14 +1431,166 @@ func (m *telegramSessionMgr) handleMessageWithAdmission(ctx context.Context, bot
 		log.Printf("[telegram] error streaming reply for chat %d: %v", chatID, err)
 		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Sorry, an error occurred: "+err.Error()))
 	}
-
-	if tempImagePath != "" {
-		sessionID := ""
-		if sess.meta != nil {
-			sessionID = sess.meta.ID
-		}
-		recordTelegramUpload(m.cfg, m.settings.Agent, sessionID, uploadMediaType, uploadCaption, tempImagePath)
+	if tempImagePath == "" {
+		return
 	}
+	sessionID := ""
+	if sess.meta != nil {
+		sessionID = sess.meta.ID
+	}
+	recordTelegramUpload(m.cfg, m.settings.Agent, sessionID, uploadMediaType, uploadCaption, tempImagePath)
+}
+
+func (m *telegramSessionMgr) transcribeTelegramVoice(ctx context.Context, bot botSender, chatID int64, voicePath string) (string, bool) {
+	timeout := m.transcriptionTimeout
+	if timeout <= 0 {
+		timeout = telegramTranscriptionTimeout
+	}
+	transcriptionCtx, cancel := context.WithTimeout(ctx, timeout)
+	transcript, err := llm.TranscribeWithConfig(transcriptionCtx, m.cfg, voicePath, "", "")
+	cancel()
+	if err == nil {
+		return transcript, true
+	}
+	log.Printf("telegram: transcribe error: %v", err)
+	reply := "Sorry, couldn't transcribe your voice message."
+	detail := err.Error()
+	if strings.Contains(detail, "not configured") || strings.Contains(detail, "no API key") || strings.Contains(detail, "not found in providers") {
+		reply = "Voice transcription is not configured. Set up a transcription provider in your config."
+	}
+	_, _ = bot.Send(tgbotapi.NewMessage(chatID, reply))
+	return "", false
+}
+
+// prepareTelegramMessageSession returns nil if no new turn should start.
+func (m *telegramSessionMgr) prepareTelegramMessageSession(ctx context.Context, bot botSender, chatID int64, msg *tgbotapi.Message, userMsg core.Message, hasPhoto bool) *telegramSession {
+	sess, err := m.getOrCreate(ctx, chatID)
+	if err != nil {
+		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Error creating session: "+err.Error()))
+		return nil
+	}
+
+	// Neither the interrupt snapshot nor the idle check takes sess.mu: a
+	// streaming reply holds it for its lifetime. Keep this cancel/done pair
+	// even if the session is replaced below, so it still refers to that reply.
+	sess.cancelMu.Lock()
+	doneCh, cancelFn := sess.replyDone, sess.streamCancel
+	sess.cancelMu.Unlock()
+	sess.activityMu.Lock()
+	expired := cancelFn == nil && time.Since(sess.lastActivity) > m.idleTimeout
+	if !expired {
+		sess.lastActivity = time.Now()
+	}
+	sess.activityMu.Unlock()
+	runtimeStale := sess.runtimeStale.Load()
+	if expired || runtimeStale {
+		sess, _, err = m.resetSessionIfCurrent(ctx, chatID, sess)
+		if err != nil {
+			_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Error resetting session: "+err.Error()))
+			return nil
+		}
+	}
+
+	if cancelFn != nil && doneCh != nil {
+		text := strings.TrimSpace(extractPlainTextFromMsg(msg))
+		if text == "" {
+			text = strings.TrimSpace(collectUserText(userMsg))
+		}
+		if !m.awaitTelegramTurn(ctx, bot, sess, chatID, cancelFn, doneCh, text, hasPhoto) {
+			return nil
+		}
+	}
+
+	// Cleanup can quarantine the runtime while we wait for the active reply.
+	if sess.runtimeStale.Load() {
+		sess, _, err = m.resetSessionIfCurrent(ctx, chatID, sess)
+		if err != nil {
+			_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Error resetting session: "+err.Error()))
+			return nil
+		}
+	}
+	return sess
+}
+
+// awaitTelegramTurn reports whether the incoming message should start a new turn.
+func (m *telegramSessionMgr) awaitTelegramTurn(ctx context.Context, bot botSender, sess *telegramSession, chatID int64, cancel context.CancelFunc, done <-chan struct{}, text string, hasPhoto bool) bool {
+	select {
+	case <-done:
+		return true // The active reply finished within the grace period.
+	case <-time.After(m.interruptGrace()):
+	case <-ctx.Done():
+		return false
+	}
+
+	sess.cancelMu.Lock()
+	activity := engine.InterruptActivity{
+		CurrentTask: strings.TrimSpace(sess.currentTask),
+		ToolsRun:    append([]string(nil), sess.toolsRanNames...),
+		ProseLen:    int(sess.streamProseLen.Load()),
+	}
+	activity.ActiveTool, _ = sess.streamToolName.Load().(string)
+	sess.cancelMu.Unlock()
+
+	// Steering only carries text, so photos need a replacement turn to
+	// preserve the image and its temporary path for the provider.
+	action := engine.InterruptCancel
+	if !hasPhoto {
+		action = m.classifyInterrupt(ctx, text, activity)
+	}
+	switch action {
+	case engine.InterruptSteer:
+		return m.steerTelegramReply(bot, sess, chatID, cancel, text)
+	case engine.InterruptCancel:
+		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "↩️ Stopping current work and switching to your new request."))
+		cancel()
+		stopWait := max(5*time.Second, telegramCleanupTimeout()+time.Second, m.interruptTimeout)
+		select {
+		case <-done:
+			return true
+		case <-time.After(stopWait):
+			log.Printf("[telegram] stream for chat %d did not stop within hard timeout", chatID)
+			_, _ = bot.Send(tgbotapi.NewMessage(chatID, "Still processing, please try again."))
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	default:
+		return true
+	}
+}
+
+// steerTelegramReply reports whether steering missed a finished run and the
+// message should instead start a new turn.
+func (m *telegramSessionMgr) steerTelegramReply(bot botSender, sess *telegramSession, chatID int64, cancel context.CancelFunc, text string) bool {
+	sess.cancelMu.Lock()
+	activeEngine := sess.streamEngine
+	if activeEngine == nil && m.settings.Runner == nil && sess.runtime != nil {
+		activeEngine = sess.runtime.Engine
+	}
+	sess.cancelMu.Unlock()
+	if activeEngine == nil {
+		log.Printf("[telegram] no active stream engine for steering in chat %d; cancelling stream", chatID)
+		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "↩️ I could not attach that note to the active response, so I am stopping and switching to your new request."))
+		cancel()
+		return false
+	}
+	steeringID, status := activeEngine.QueueSteeringWithStatus(engine.QueuedSteering{
+		Message:     core.UserText(text),
+		DisplayText: text,
+	})
+	switch status {
+	case engine.SteeringQueueQueued, engine.SteeringQueueAlreadyQueued:
+		// The engine persists steering when it drains it via TurnCompletedCallback.
+		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "📝 Noted. I will incorporate that while I continue."))
+	case engine.SteeringQueueTransitioning, engine.SteeringQueueRushOwned:
+		_, _ = bot.Send(tgbotapi.NewMessage(chatID, "The conversation is transitioning. Your message was not sent; please retry it after the transition."))
+	case engine.SteeringQueueRunFinished:
+		log.Printf("[telegram] stream for chat %d reached its final boundary before steering %s; handling message as a new turn", chatID, steeringID)
+		return true
+	default:
+		log.Printf("[telegram] steering %s for chat %d is already %s; not resubmitting it", steeringID, chatID, status)
+	}
+	return false
 }
 
 // handleTelegramCommand reports whether this message was handled as a command.
@@ -1793,29 +1793,8 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	defer streamCancel()
 
-	replyDone := make(chan struct{})
-	streamToken := make(chan struct{})
-	sess.cancelMu.Lock()
-	sess.streamCancel = streamCancel
-	sess.replyDone = replyDone
-	sess.streamToken = streamToken
-	sess.cancelMu.Unlock()
-	defer func() {
-		sess.cancelMu.Lock()
-		if sess.streamToken == streamToken {
-			sess.streamCancel = nil
-			sess.replyDone = nil
-			sess.streamEngine = nil
-			sess.streamToken = nil
-			sess.currentTask = ""
-			sess.toolsRanNames = nil
-			sess.streamProseLen.Store(0)
-			sess.streamToolCnt.Store(0)
-			sess.streamToolName.Store("")
-		}
-		sess.cancelMu.Unlock()
-		close(replyDone)
-	}()
+	reply := beginTelegramReplyStream(sess, chatID, streamCancel)
+	defer reply.clear()
 
 	// Extract text from the user message for persistence and display.
 	userText := collectUserText(userMsg)
@@ -1875,7 +1854,9 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 			sess.activeHistory = append(sess.activeHistory, core.AssistantText(fallback))
 		}
 	}
+	var continuation *core.Continuation
 	if resume != nil {
+		continuation = resume.Engine
 		turnMetrics = resume.Metrics
 		turnCount = resume.Turns
 	}
@@ -1916,21 +1897,18 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		return nil
 	}
 	turnCompletedCB := func(cbCtx context.Context, _ int, msgs []core.Message, metrics core.TurnMetrics) error {
-		appendStart := 0
 		producedMu.Lock()
 		if assistantCapturedForTurnCB && len(msgs) > 0 && msgs[0].Role == core.RoleAssistant {
-			appendStart = 1
+			msgs = msgs[1:]
 		}
-		if appendStart < len(msgs) {
-			produced = append(produced, msgs[appendStart:]...)
-		}
+		produced = append(produced, msgs...)
 		turnMetrics.ToolCalls += metrics.ToolCalls
 		turnMetrics.AddUsage(metrics.Usage())
 		turnCount++
 		assistantCapturedForTurnCB = false
 		producedMu.Unlock()
 		if callbackStoreQueue != nil {
-			for _, msg := range msgs[appendStart:] {
+			for _, msg := range msgs {
 				sessionMsg := session.NewMessage(sess.meta.ID, msg, -1)
 				callbackStoreQueue.enqueue(cbCtx, "AddMessage(turn)", func(storeCtx context.Context) error {
 					return m.store.AddMessage(storeCtx, sess.meta.ID, sessionMsg)
@@ -1951,58 +1929,19 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 	streamDone := make(chan error, 1)
 	var streamDoneOnce sync.Once
 
-	var stream core.Stream
-	var runnerDone <-chan struct{}
-	var streamConsumerDone chan struct{}
-	streamCloseDone := make(chan struct{})
-	var streamCloseOnce sync.Once
-	startStreamClose := func() {
-		startTelegramStreamClose(stream, streamCloseDone, &streamCloseOnce)
-	}
-	cleanupDetached := false
-	markCleanupDetached := func() {
-		if cleanupDetached {
-			return
-		}
-		cleanupDetached = true
-		sess.runtimeStale.Store(true)
-		log.Printf("[telegram] stream for chat %d did not stop after cancellation; detaching and resetting runtime before reuse", chatID)
-	}
-	waitForCleanup := func(waitCtx context.Context) bool {
-		for _, done := range []<-chan struct{}{streamCloseDone, streamConsumerDone, runnerDone} {
-			if done == nil {
-				continue
-			}
-			select {
-			case <-done:
-			case <-waitCtx.Done():
-				markCleanupDetached()
-				return false
-			}
-		}
-		return true
-	}
 	if m.settings.Runner != nil {
 		pipe := runpkg.NewEventPipe(streamCtx, ui.DefaultStreamBufferSize)
-		stream = pipe
+		reply.stream = pipe
 		done := make(chan struct{})
-		runnerDone = done
-		sess.cancelMu.Lock()
-		if sess.streamToken == streamToken {
-			sess.runnerDone = done
-		}
-		sess.cancelMu.Unlock()
+		reply.runnerDone = done
+		reply.exposeRunnerDone(done)
+		streamToken := reply.token
 		search := m.settings.Search
 		forceExternalSearch := m.settings.ForceExternalSearch
 		_ = startTelegramRunnerWithCoordinator(restart.Default, streamCtx, pipe, done, func(streamCtx context.Context) error {
 			_, runErr := m.settings.Runner.Run(streamCtx, runpkg.Request{
-				Platform: runpkg.PlatformTelegram,
-				Continuation: func() *core.Continuation {
-					if resume != nil {
-						return resume.Engine
-					}
-					return nil
-				}(),
+				Platform:                  runpkg.PlatformTelegram,
+				Continuation:              continuation,
 				AgentName:                 m.settings.Agent,
 				Messages:                  messages,
 				Engine:                    sess.runtime.Engine,
@@ -2041,12 +1980,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		})
 	} else {
 		req := core.Request{
-			Resume: func() *core.Continuation {
-				if resume != nil {
-					return resume.Engine
-				}
-				return nil
-			}(),
+			Resume:              continuation,
 			SessionID:           sessionID,
 			CacheRoutingID:      cacheRoutingID,
 			Messages:            messages,
@@ -2064,7 +1998,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		}
 
 		var err error
-		stream, err = sess.runtime.Engine.Stream(streamCtx, req)
+		reply.stream, err = sess.runtime.Engine.Stream(streamCtx, req)
 		if err != nil {
 			if m.store != nil && sess.meta != nil {
 				m.runStoreOpWithTimeout(sess.meta.ID, "UpdateStatus(error)", func(storeCtx context.Context) error {
@@ -2073,22 +2007,9 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 			}
 			return fmt.Errorf("stream: %w", err)
 		}
-		sess.cancelMu.Lock()
-		if sess.streamToken == streamToken {
-			sess.runnerDone = streamCloseDone
-		}
-		sess.cancelMu.Unlock()
+		reply.exposeRunnerDone(reply.closeDone)
 	}
-	defer func() {
-		streamCancel()
-		startStreamClose()
-		if cleanupDetached {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), telegramCleanupTimeout())
-		defer cancel()
-		waitForCleanup(cleanupCtx)
-	}()
+	defer reply.cleanup()
 
 	// Send placeholder message to obtain a message ID for live editing.
 	var placeholder tgbotapi.Message
@@ -2114,24 +2035,9 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 
 	startTelegramStreamWatchdog(streamCtx, streamCancel, watchdogTimeout, lastEventPing, streamDone, &streamDoneOnce, &watchdogTimedOut)
 
-	// Goroutine: consume stream events.
-	streamConsumerDone = make(chan struct{})
-	if runnerDone == nil {
-		streamCleanupDone := make(chan struct{})
-		go func() {
-			<-streamConsumerDone
-			<-streamCloseDone
-			close(streamCleanupDone)
-		}()
-		sess.cancelMu.Lock()
-		if sess.streamToken == streamToken {
-			sess.runnerDone = streamCleanupDone
-		}
-		sess.cancelMu.Unlock()
-	}
 	// Consumer admission failure is delivered through streamDone so the common
 	// finalizer can reconcile the durable user turn and clear presentation state.
-	_ = launchTelegramStreamConsumer(streamCtx, stream, events, sess, lastEventPing, streamDone, &streamDoneOnce, streamConsumerDone)
+	_ = launchTelegramStreamConsumer(streamCtx, reply.stream, events, sess, lastEventPing, streamDone, &streamDoneOnce, reply.prepareConsumer())
 	interval := m.tickerInterval
 	if interval <= 0 {
 		interval = 500 * time.Millisecond
@@ -2167,11 +2073,9 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 			assistantMsg := core.AssistantText(partial)
 			if queueDrained && m.store != nil && sess.meta != nil && !m.persistedAssistantTextMatches(persistCtx, sess.meta.ID, partial) {
 				storeMsg := session.NewMessage(sess.meta.ID, assistantMsg, -1)
-				if !m.runStoreOpWithoutCancel(persistCtx, sess.meta.ID, fallbackOp, func(storeCtx context.Context) error {
+				fallbackPersistenceDegraded = !m.runStoreOpWithoutCancel(persistCtx, sess.meta.ID, fallbackOp, func(storeCtx context.Context) error {
 					return m.store.AddMessage(storeCtx, sess.meta.ID, storeMsg)
-				}) {
-					fallbackPersistenceDegraded = true
-				}
+				})
 			}
 			if !assistantTextCaptured {
 				newHistory = append(newHistory, assistantMsg)
@@ -2192,92 +2096,15 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		}
 	}
 
-	var streamErr error
-	userInterrupted := false
-	stopStreamAndWait := func(waitCtx context.Context) bool {
-		streamCancel()
-		startStreamClose()
-
-		return waitForCleanup(waitCtx)
-	}
-	stopStreamWithCleanupTimeout := func() bool {
-		waitCtx, cancel := context.WithTimeout(context.Background(), telegramCleanupTimeout())
-		defer cancel()
-		return stopStreamAndWait(waitCtx)
-	}
-loop:
-	for {
-		select {
-		case err := <-streamDone:
-			// If streamCtx was cancelled by user interrupt (not parent ctx, not
-			// watchdog), the error from Recv is a consequence of the cancel, not
-			// a real stream failure. Treat as interrupt instead.
-			if ctx.Err() == nil && !watchdogTimedOut.Load() && streamCtx.Err() != nil {
-				userInterrupted = true
-				break loop
-			}
-			streamErr = err
-			break loop
-		case <-ticker.C:
-			snapshot := events.Snapshot()
-			presentation.renderTick(snapshot.Text, snapshot.ToolDisplay, snapshot.Phase)
-		case <-streamCtx.Done():
-			// Distinguish server shutdown (parent ctx cancelled) from watchdog timeouts and user interrupt.
-			if ctx.Err() != nil {
-				// Bound shutdown cleanup, but reconcile any complete snapshot obtained
-				// after the stream consumer and callback queue have stopped.
-				drainCtx, cancel := context.WithTimeout(context.Background(), telegramCleanupTimeout())
-				drained := stopStreamAndWait(drainCtx)
-				cancel()
-				if drained {
-					salvagePartialHistory(streamCtx, "AddMessage(assistant_shutdown_fallback)")
-				}
-				if m.store != nil && sess.meta != nil {
-					status := session.StatusInterrupted
-					if ctx.Err() != context.Canceled {
-						status = session.StatusError
-					}
-					m.runStoreOpWithTimeout(sess.meta.ID, "UpdateStatus(done)", func(storeCtx context.Context) error {
-						return m.store.UpdateStatus(storeCtx, sess.meta.ID, status)
-					})
-				}
-				return ctx.Err()
-			}
-
-			if watchdogTimedOut.Load() {
-				select {
-				case streamErr = <-streamDone:
-				default:
-					streamErr = fmt.Errorf("stream timed out: no events for %s", watchdogTimeout)
-				}
-				break loop
-			}
-
-			// User interrupt: handled below after the loop exits.
-			userInterrupted = true
-			break loop
-		}
-	}
-
 	finalizer := telegramReplyFinalizer{
 		manager: m, bot: bot, sess: sess, chatID: chatID, user: userMsg, resume: resume,
 		events: events, presentation: presentation, producedMu: &producedMu, produced: &produced,
 		metrics: &turnMetrics, turnCount: &turnCount, callbackStoreQueue: callbackStoreQueue,
 		drainCallbackStoreQueue: drainCallbackStoreQueue, updateActiveHistory: updateActiveHistory,
-		salvagePartialHistory: salvagePartialHistory, stopStreamWithCleanupTimeout: stopStreamWithCleanupTimeout,
+		salvagePartialHistory: salvagePartialHistory, stopStreamWithCleanupTimeout: reply.stopWithTimeout,
 		turnPersistenceDegraded: &turnPersistenceDegraded, includeSystemPromptOnReconcile: includeSystemPromptOnReconcile,
 	}
-	var suspended *engine.SuspendedError
-	if errors.As(streamErr, &suspended) {
-		return finalizer.finishSuspension(ctx, suspended)
-	}
-	if userInterrupted {
-		return finalizer.finishInterrupt(streamCtx)
-	}
-	if streamErr != nil {
-		return finalizer.finishStreamError(streamCtx, streamErr)
-	}
-	return finalizer.finishSuccess(ctx)
+	return finalizer.awaitStream(ctx, streamCtx, ticker.C, streamDone, &watchdogTimedOut, watchdogTimeout)
 }
 
 func containsSystemMsg(msgs []core.Message) bool {

@@ -50,74 +50,27 @@ func exportToMarkdown(sess *session.Session, messages []session.Message, opts Op
 	var b strings.Builder
 	messages = VisibleMessages(messages)
 	mediaReferences := htmlMediaReferences(messages, opts.Media)
-	assets := images.assetsMode()
+	var assetImages *exportImages
+	if images.assetsMode() {
+		assetImages = images
+	}
 	rewriteText := func(text string) string {
 		if images == nil {
 			return replaceMarkdownPresentationReferences(text, mediaReferences)
 		}
-		if !assets {
-			return replaceHTMLMediaReferences(text, mediaReferences, nil)
-		}
-		return replaceHTMLMediaReferences(text, mediaReferences, images)
+		return replaceHTMLMediaReferences(text, mediaReferences, assetImages)
 	}
+	writeMarkdownHeader(&b, sess, opts)
 
-	title := sess.PreferredShortTitle()
-	if title == "" {
-		title = session.ShortID(sess.ID)
-	}
-	heading := "Session"
-	if opts.ResponseOnly {
-		heading = "Assistant response"
-	}
-	fmt.Fprintf(&b, "# %s: %s\n\n", heading, escapeTableCell(title))
-
-	b.WriteString("> Exported from [term-llm](https://github.com/term-llm/term-llm)\n\n")
-
-	if !opts.ResponseOnly {
-		b.WriteString("## Setup\n\n| | |\n|---|---|\n")
-		if sess.Agent != "" {
-			b.WriteString(fmt.Sprintf("| **Agent** | %s |\n", escapeTableCell(sess.Agent)))
-		}
-		fmt.Fprintf(&b, "| **Provider** | %s |\n| **Model** | %s |\n", escapeTableCell(sess.Provider), escapeTableCell(sess.Model))
-
-		mode := string(sess.Mode)
-		if mode == "" {
-			mode = "chat"
-		}
-		fmt.Fprintf(&b, "| **Mode** | %s |\n| **Created** | %s |\n", mode, sess.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
-		if sess.CWD != "" {
-			b.WriteString(fmt.Sprintf("| **Working Directory** | `%s` |\n", escapeTableCell(sess.CWD)))
-		}
-
-		b.WriteString("\n")
-
-		if sess.Tools != "" {
-			fmt.Fprintf(&b, "<details>\n<summary>Tools</summary>\n\n%s\n\n</details>\n\n", sess.Tools)
-		}
-		if sess.MCP != "" {
-			fmt.Fprintf(&b, "<details>\n<summary>MCP Servers</summary>\n\n%s\n\n</details>\n\n", sess.MCP)
-		}
-	}
-
-	if !opts.Partial && !opts.ResponseOnly {
-		fmt.Fprintf(&b, "## Metrics\n\n| Turns | Tool Calls | Tokens |\n|-------|------------|--------|\n| %d user / %d LLM | %d | %s |\n\n",
-			sess.UserTurns, sess.LLMTurns, sess.ToolCalls, formatTokens(sess.InputTokens, sess.OutputTokens))
-	}
-
-	if !opts.ResponseOnly {
-		b.WriteString("---\n\n## Conversation\n\n")
-	}
-
-	// Pair calls with results as they arrive.
+	// Results pair with the latest call for an ID. At the turn boundary, the
+	// ordered slice emits the first call for each ID still awaiting a result.
 	toolCalls := make(map[string]*core.ToolCall)
 	var pendingToolCalls []*core.ToolCall
 	inAssistantTurn := false
-
 	flushAssistant := func() {
 		if !inAssistantTurn {
 			return
 		}
-		// Write any orphan tool calls (no results received)
 		for _, tc := range pendingToolCalls {
 			if _, exists := toolCalls[tc.ID]; exists {
 				writeToolCall(&b, tc, nil, nil)
@@ -129,77 +82,124 @@ func exportToMarkdown(sess *session.Session, messages []session.Message, opts Op
 		inAssistantTurn = false
 	}
 
-	for _, msg := range messages {
-		if msg.Role == core.RoleSystem {
-			if opts.IncludeSystem {
-				flushAssistant()
-				fmt.Fprintf(&b, "### System\n\n%s\n\n---\n\n", replaceMarkdownPresentationReferences(msg.TextContent, mediaReferences))
+	for i := range messages {
+		msg := &messages[i]
+		switch msg.Role {
+		case core.RoleSystem:
+			if !opts.IncludeSystem {
+				continue
 			}
-			continue
-		}
-
-		if msg.Role == core.RoleUser {
 			flushAssistant()
-			fmt.Fprintf(&b, "### User\n\n%s\n\n", replaceMarkdownPresentationReferences(msg.TextContent, mediaReferences))
-			if assets {
-				for _, part := range msg.Parts {
-					if part.Type == core.PartImage {
-						writeMarkdownExportImage(&b, images, partImageSource(part, "Attached image", true))
-					}
-				}
-			}
-			b.WriteString("---\n\n")
-			continue
-		}
-
-		if msg.Role == core.RoleAssistant {
+			writeMarkdownTextTurn(&b, "System", msg, mediaReferences, nil)
+		case core.RoleUser:
+			flushAssistant()
+			writeMarkdownTextTurn(&b, "User", msg, mediaReferences, assetImages)
+		case core.RoleAssistant:
 			flushAssistant()
 			inAssistantTurn = true
-			b.WriteString("### Assistant\n\n")
-
-			for _, part := range msg.Parts {
-				if part.Type == core.PartText {
-					if rendered := RenderReasoning(part, opts); rendered != "" {
-						b.WriteString(rendered)
-					}
-					if part.Text != "" {
-						b.WriteString(rewriteText(part.Text))
-						b.WriteString("\n\n")
-					}
-				}
-				if part.Type == core.PartImage && assets {
-					writeMarkdownExportImage(&b, images, partImageSource(part, "Image", false))
-				}
-				if part.Type == core.PartToolCall && part.ToolCall != nil {
-					pendingToolCalls = append(pendingToolCalls, part.ToolCall)
-					toolCalls[part.ToolCall.ID] = part.ToolCall
-				}
-			}
-			continue
+			pendingToolCalls = writeMarkdownAssistant(&b, msg.Parts, opts, assetImages, rewriteText, toolCalls)
+		case core.RoleTool:
+			writeMarkdownToolMessage(&b, msg.Parts, toolCalls, images, assetImages)
 		}
+	}
+	flushAssistant()
+	return b.String()
+}
 
-		if msg.Role == core.RoleTool {
+func writeMarkdownHeader(b *strings.Builder, sess *session.Session, opts Options) {
+	title := sess.PreferredShortTitle()
+	if title == "" {
+		title = session.ShortID(sess.ID)
+	}
+	heading := "Session"
+	if opts.ResponseOnly {
+		heading = "Assistant response"
+	}
+	fmt.Fprintf(b, "# %s: %s\n\n", heading, escapeTableCell(title))
+	b.WriteString("> Exported from [term-llm](https://github.com/term-llm/term-llm)\n\n")
+	if opts.ResponseOnly {
+		return
+	}
 
-			for _, part := range msg.Parts {
-				result := part.ToolResult
-				if part.Type != core.PartToolResult || result == nil {
-					continue
-				}
-				call := toolCalls[result.ID]
-				writeToolCall(&b, call, result, images)
-				delete(toolCalls, result.ID)
-				if assets {
-					for _, source := range toolResultDisplayedImages(result, true) {
-						writeMarkdownExportImage(&b, images, source)
-					}
-				}
+	b.WriteString("## Setup\n\n| | |\n|---|---|\n")
+	if sess.Agent != "" {
+		fmt.Fprintf(b, "| **Agent** | %s |\n", escapeTableCell(sess.Agent))
+	}
+	fmt.Fprintf(b, "| **Provider** | %s |\n| **Model** | %s |\n", escapeTableCell(sess.Provider), escapeTableCell(sess.Model))
+	mode := string(sess.Mode)
+	if mode == "" {
+		mode = "chat"
+	}
+	fmt.Fprintf(b, "| **Mode** | %s |\n| **Created** | %s |\n", mode, sess.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
+	if sess.CWD != "" {
+		fmt.Fprintf(b, "| **Working Directory** | `%s` |\n", escapeTableCell(sess.CWD))
+	}
+	b.WriteString("\n")
+	if sess.Tools != "" {
+		fmt.Fprintf(b, "<details>\n<summary>Tools</summary>\n\n%s\n\n</details>\n\n", sess.Tools)
+	}
+	if sess.MCP != "" {
+		fmt.Fprintf(b, "<details>\n<summary>MCP Servers</summary>\n\n%s\n\n</details>\n\n", sess.MCP)
+	}
+	if !opts.Partial {
+		fmt.Fprintf(b, "## Metrics\n\n| Turns | Tool Calls | Tokens |\n|-------|------------|--------|\n| %d user / %d LLM | %d | %s |\n\n",
+			sess.UserTurns, sess.LLMTurns, sess.ToolCalls, formatTokens(sess.InputTokens, sess.OutputTokens))
+	}
+	b.WriteString("---\n\n## Conversation\n\n")
+}
+
+func writeMarkdownTextTurn(b *strings.Builder, heading string, msg *session.Message, mediaReferences map[string]htmlMediaReference, assetImages *exportImages) {
+	fmt.Fprintf(b, "### %s\n\n%s\n\n", heading, replaceMarkdownPresentationReferences(msg.TextContent, mediaReferences))
+	if assetImages != nil {
+		for _, part := range msg.Parts {
+			if part.Type == core.PartImage {
+				writeMarkdownExportImage(b, assetImages, partImageSource(part, "Attached image", true))
 			}
 		}
 	}
+	b.WriteString("---\n\n")
+}
 
-	flushAssistant()
+func writeMarkdownAssistant(b *strings.Builder, parts []core.Part, opts Options, assetImages *exportImages, rewriteText func(string) string, toolCalls map[string]*core.ToolCall) []*core.ToolCall {
+	b.WriteString("### Assistant\n\n")
+	var pending []*core.ToolCall
+	for _, part := range parts {
+		switch part.Type {
+		case core.PartText:
+			b.WriteString(RenderReasoning(part, opts))
+			if part.Text != "" {
+				b.WriteString(rewriteText(part.Text))
+				b.WriteString("\n\n")
+			}
+		case core.PartImage:
+			if assetImages != nil {
+				writeMarkdownExportImage(b, assetImages, partImageSource(part, "Image", false))
+			}
+		case core.PartToolCall:
+			if tc := part.ToolCall; tc != nil {
+				pending = append(pending, tc)
+				toolCalls[tc.ID] = tc
+			}
+		}
+	}
+	return pending
+}
 
-	return b.String()
+func writeMarkdownToolMessage(b *strings.Builder, parts []core.Part, toolCalls map[string]*core.ToolCall, images, assetImages *exportImages) {
+	for _, part := range parts {
+		result := part.ToolResult
+		if part.Type != core.PartToolResult || result == nil {
+			continue
+		}
+		writeToolCall(b, toolCalls[result.ID], result, images)
+		delete(toolCalls, result.ID)
+		if assetImages == nil {
+			continue
+		}
+		for _, source := range toolResultDisplayedImages(result, true) {
+			writeMarkdownExportImage(b, assetImages, source)
+		}
+	}
 }
 
 // RenderReasoning renders non-encrypted reasoning metadata according to

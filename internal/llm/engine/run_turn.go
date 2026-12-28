@@ -14,7 +14,6 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
 	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
-	internalreasoning "github.com/term-llm/term-llm/internal/reasoning"
 	"github.com/term-llm/term-llm/internal/restart"
 )
 
@@ -44,15 +43,8 @@ type providerTurnRunFrame struct {
 // providerTurnFrame owns output accumulated during one provider attempt. It
 // never outlives runProviderTurn and does not own the stream or cancellation.
 type providerTurnFrame struct {
-	toolCalls                      []core.ToolCall
-	textBuilder                    strings.Builder
-	reasoningBuilder               strings.Builder
-	reasoningTextItemID            string
-	reasoningItemID                string
-	reasoningEncryptedContent      string
-	reasoningSummaryParts          []string
-	reasoningKind                  core.ReasoningKind
-	providerReplayParts            []core.Part
+	toolCalls []core.ToolCall
+	attemptOutput
 	turnMetrics                    core.TurnMetrics
 	syncToolsExecuted              bool
 	hasScriptObservation           bool
@@ -378,14 +370,6 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 			turn.reasoningKind,
 		)
 	}
-	stageOrSendModelEvent := func(event core.Event) error {
-		event.ProviderTurnIndex = attempt
-		event.ProviderTurnIndexSet = true
-		if !turn.scratchpadCommitted {
-			turn.scratchpadHasDiscardableOutput = true
-		}
-		return send.Send(event)
-	}
 	flushScratchpad := func() error {
 		turn.scratchpadHasDiscardableOutput = false
 		turn.scratchpadCommitted = true
@@ -496,28 +480,6 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 		if preserveInlineToolOrder {
 			turn.observeInlineReasoning(event)
 		}
-		if event.Type == core.EventAttemptDiscard {
-			*state.doneEvent = core.Event{Type: core.EventDone}
-			turn.textBuilder.Reset()
-			turn.reasoningBuilder.Reset()
-			turn.reasoningTextItemID = ""
-			turn.reasoningItemID = ""
-			turn.reasoningEncryptedContent = ""
-			turn.reasoningSummaryParts = nil
-			turn.reasoningKind = ""
-			turn.providerReplayParts = nil
-			turn.turnMetrics = core.TurnMetrics{}
-			turn.pendingUsage, turn.checkpointedUsage = core.Usage{}, core.Usage{}
-			if compaction.softActive {
-				compaction.softUsage = core.Usage{}
-				turn.briefToolCall = false
-				continue
-			}
-			if err := stageOrSendModelEvent(event); err != nil {
-				return err
-			}
-			continue
-		}
 		if compaction.softActive && isCompactionToolEvent(event) {
 			turn.briefToolCall = true
 			if event.ToolResponse != nil {
@@ -527,128 +489,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 			}
 			continue
 		}
-		if event.Type == core.EventToolActivity {
-			if event.ToolActivity != nil {
-				turn.providerReplayParts = upsertToolActivityPart(turn.providerReplayParts, event.ToolActivity)
-				fireSnapshot(turn.toolCalls)
-			}
-			continue
-		}
-		if event.Type == core.EventProviderReplay {
-			if event.ProviderReplay != nil && len(event.ProviderReplay.Raw) > 0 {
-				replay := core.CloneProviderReplayItem(event.ProviderReplay)
-				turn.providerReplayParts = append(turn.providerReplayParts, core.Part{Type: core.PartProviderReplay, ProviderReplay: replay})
-			}
-			continue
-		}
-		if event.Type == core.EventDiscoveryCall && event.DiscoveryCall != nil {
-			nativePlanner, ok := planner.(core.NativeToolDiscoveryPlanner)
-			if !ok || run.req.NativeToolDiscovery == nil {
-				return fmt.Errorf("provider emitted native tool discovery without active planner support")
-			}
-			if err := flushScratchpad(); err != nil {
-				return err
-			}
-			call := core.ToolDiscoveryCall{ID: event.DiscoveryCall.ID, Arguments: append(json.RawMessage(nil), event.DiscoveryCall.Arguments...)}
-			output, err := nativePlanner.ResolveNativeToolDiscovery(ctx, runID, call)
-			if err != nil {
-				return fmt.Errorf("resolve native tool discovery: %w", err)
-			}
-			turn.providerReplayParts = append(turn.providerReplayParts,
-				core.Part{Type: core.PartDiscoveryCall, DiscoveryCall: &call},
-				core.Part{Type: core.PartDiscoveryOutput, DiscoveryOutput: core.CloneToolDiscoveryOutput(&output)},
-			)
-			if err := send.Send(core.Event{Type: core.EventDiscoveryCall, DiscoveryCall: &call}); err != nil {
-				return err
-			}
-			if err := send.Send(core.Event{Type: core.EventDiscoveryOutput, DiscoveryOutput: core.CloneToolDiscoveryOutput(&output)}); err != nil {
-				return err
-			}
-			fireSnapshot(turn.toolCalls)
-			continue
-		}
-		if event.Type == core.EventUsageCheckpoint {
-			if event.Use != nil && !compaction.softActive && state.usageCheckpoint != nil {
-				turn.usageReported(ctx, attempt, state.usageCheckpoint, *event.Use)
-			}
-			continue
-		}
-		// Track usage metrics
-		if event.Type == core.EventUsage && event.Use != nil {
-			if compaction.softActive {
-				compaction.softUsage.Add(*event.Use)
-			} else {
-				turn.addUncheckpointedUsage(*event.Use)
-			}
-			// Update token tracking for compaction threshold and status line display.
-			// All providers normalise usage to additive input/cached/cache-write
-			// counters — see Usage type docs.
-			e.recordUsageBaseline(compaction.inputLimit, event.Use, len(run.req.Messages), turn.hasProvisionalOutput())
-			if compaction.softActive {
-				continue
-			}
-			if err := stageOrSendModelEvent(event); err != nil {
-				return err
-			}
-			continue
-		}
-		// Accumulate text for callback
-		if event.Type == core.EventTextDelta && event.Text != "" {
-			turn.textBuilder.WriteString(event.Text)
-			if preserveInlineToolOrder {
-				turn.appendInlineText(event.Text)
-			}
-			if compaction.softActive {
-				continue
-			}
-			if err := stageOrSendModelEvent(event); err != nil {
-				return err
-			}
-			continue
-		}
-		// Accumulate reasoning for thinking models (OpenRouter)
-		if event.Type == core.EventReasoningDelta {
-			internalreasoning.AppendStreamItemText(&turn.reasoningBuilder, &turn.reasoningTextItemID, event.Text, event.ReasoningItemID)
-			if event.Text != "" {
-				turn.reasoningKind = core.MergeReasoningKind(turn.reasoningKind, event.ReasoningKind)
-			}
-			if len(event.ReasoningSummaryParts) > 0 {
-				turn.reasoningSummaryParts = append([]string(nil), event.ReasoningSummaryParts...)
-				turn.reasoningKind = core.MergeReasoningKind(turn.reasoningKind, core.ReasoningKindSummary)
-			}
-			if event.ReasoningItemID != "" {
-				turn.reasoningItemID = event.ReasoningItemID
-			}
-			if event.ReasoningEncryptedContent != "" {
-				turn.reasoningEncryptedContent = event.ReasoningEncryptedContent
-				turn.reasoningKind = core.MergeReasoningKind(turn.reasoningKind, event.ReasoningKind)
-			}
-			if compaction.softActive {
-				continue
-			}
-			if err := stageOrSendModelEvent(event); err != nil {
-				return err
-			}
-			continue
-		}
-		if handled, err := toolEvents.handle(event); handled {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if event.Type == core.EventImageGenerated {
-			if err := stageOrSendModelEvent(event); err != nil {
-				return err
-			}
-			continue
-		}
-		if event.Type == core.EventDone {
-			*state.doneEvent = event
-			continue
-		}
-		e.observeReportedContext(event)
-		if err := send.Send(event); err != nil {
+		if err := e.dispatchProviderTurnEvent(&event, toolEvents, compaction, state.doneEvent); err != nil {
 			return err
 		}
 	}
@@ -703,4 +544,111 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 		return err
 	}
 	return e.completeAsyncTurn(completion)
+}
+
+// dispatchProviderTurnEvent handles events from a live attempt. The stream
+// loop handles transport failures and rejects tool events during a soft brief
+// before dispatching here.
+func (e *Engine) dispatchProviderTurnEvent(event *core.Event, tools *providerTurnToolEvents, compaction *runCompactionController, doneEvent *core.Event) error {
+	turn := tools.turn
+	switch {
+	case event.Type == core.EventAttemptDiscard:
+		*doneEvent = core.Event{Type: core.EventDone}
+		turn.discardAttemptOutput()
+		if compaction.softActive {
+			compaction.softUsage = core.Usage{}
+			turn.briefToolCall = false
+		}
+	case event.Type == core.EventToolActivity:
+		if event.ToolActivity != nil {
+			turn.providerReplayParts = upsertToolActivityPart(turn.providerReplayParts, event.ToolActivity)
+			tools.fireSnapshot(turn.toolCalls)
+		}
+		return nil
+	case event.Type == core.EventProviderReplay:
+		if event.ProviderReplay != nil && len(event.ProviderReplay.Raw) > 0 {
+			replay := core.CloneProviderReplayItem(event.ProviderReplay)
+			turn.providerReplayParts = append(turn.providerReplayParts, core.Part{Type: core.PartProviderReplay, ProviderReplay: replay})
+		}
+		return nil
+	case event.Type == core.EventDiscoveryCall && event.DiscoveryCall != nil:
+		return tools.handleDiscovery(event.DiscoveryCall)
+	case event.Type == core.EventUsageCheckpoint:
+		if event.Use != nil && !compaction.softActive && tools.usageCheckpoint != nil {
+			turn.usageReported(tools.ctx, tools.attempt, tools.usageCheckpoint, *event.Use)
+		}
+		return nil
+	case event.Type == core.EventUsage && event.Use != nil:
+		if compaction.softActive {
+			compaction.softUsage.Add(*event.Use)
+		} else {
+			turn.addUncheckpointedUsage(*event.Use)
+		}
+		// All providers normalise usage to additive input/cached/cache-write
+		// counters. Track the baseline even when a brief hides its usage.
+		e.recordUsageBaseline(compaction.inputLimit, event.Use, len(tools.run.req.Messages), turn.hasProvisionalOutput())
+	case event.Type == core.EventTextDelta && event.Text != "":
+		turn.textBuilder.WriteString(event.Text)
+		if tools.preserveInlineToolOrder {
+			turn.appendInlineText(event.Text)
+		}
+	case event.Type == core.EventReasoningDelta:
+		turn.appendReasoningDelta(event)
+	case event.Type == core.EventImageGenerated:
+		// Images are tagged with the attempt index even during a soft brief.
+	case event.Type == core.EventDone:
+		*doneEvent = *event
+		return nil
+	default:
+		if handled, err := tools.handle(*event); handled {
+			return err
+		}
+		e.observeReportedContext(*event)
+		return tools.send.Send(*event)
+	}
+
+	// The remaining cases are attempt-local model output. Briefs keep that
+	// output private (except images); other attempts expose it provisionally.
+	if compaction.softActive && event.Type != core.EventImageGenerated {
+		return nil
+	}
+	event.ProviderTurnIndex = tools.attempt
+	event.ProviderTurnIndexSet = true
+	if !turn.scratchpadCommitted {
+		turn.scratchpadHasDiscardableOutput = true
+	}
+	return tools.send.Send(*event)
+}
+
+func (t *providerTurnFrame) discardAttemptOutput() {
+	t.attemptOutput = attemptOutput{}
+	t.turnMetrics = core.TurnMetrics{}
+	t.pendingUsage, t.checkpointedUsage = core.Usage{}, core.Usage{}
+}
+
+func (h *providerTurnToolEvents) handleDiscovery(discovery *core.ToolDiscoveryCall) error {
+	nativePlanner, ok := h.planner.(core.NativeToolDiscoveryPlanner)
+	if !ok || h.run.req.NativeToolDiscovery == nil {
+		return fmt.Errorf("provider emitted native tool discovery without active planner support")
+	}
+	if err := h.flushScratchpad(); err != nil {
+		return err
+	}
+	call := core.ToolDiscoveryCall{ID: discovery.ID, Arguments: append(json.RawMessage(nil), discovery.Arguments...)}
+	output, err := nativePlanner.ResolveNativeToolDiscovery(h.ctx, h.runID, call)
+	if err != nil {
+		return fmt.Errorf("resolve native tool discovery: %w", err)
+	}
+	h.turn.providerReplayParts = append(h.turn.providerReplayParts,
+		core.Part{Type: core.PartDiscoveryCall, DiscoveryCall: &call},
+		core.Part{Type: core.PartDiscoveryOutput, DiscoveryOutput: core.CloneToolDiscoveryOutput(&output)},
+	)
+	if err := h.send.Send(core.Event{Type: core.EventDiscoveryCall, DiscoveryCall: &call}); err != nil {
+		return err
+	}
+	if err := h.send.Send(core.Event{Type: core.EventDiscoveryOutput, DiscoveryOutput: core.CloneToolDiscoveryOutput(&output)}); err != nil {
+		return err
+	}
+	h.fireSnapshot(h.turn.toolCalls)
+	return nil
 }

@@ -257,14 +257,14 @@ func (s *Style) Diff(from *Style) string {
 // StyleDiff returns the SGR ANSI sequence necessary to transition from the
 // "from" style to the "to" style.
 func StyleDiff(from, to *Style) string {
-	if from == nil && to == nil {
-		return ""
-	}
-	if from != nil && to != nil && from.Equal(to) {
-		return ""
-	}
 	if from == nil {
+		if to == nil {
+			return ""
+		}
 		return to.String()
+	}
+	if to != nil && from.Equal(to) {
+		return ""
 	}
 	if to == nil || to.IsZero() {
 		// Resetting all styles is cheaper than calculating diffs.
@@ -295,113 +295,70 @@ func StyleDiff(from, to *Style) string {
 		b = b.UnderlineColor(to.UnderlineColor)
 	}
 
-	fromBold := from.Attrs&AttrBold != 0
-	fromFaint := from.Attrs&AttrFaint != 0
-	fromItalic := from.Attrs&AttrItalic != 0
-	fromUnderline := from.Underline != UnderlineStyleNone
-	fromBlink := from.Attrs&AttrBlink != 0
-	fromRapidBlink := from.Attrs&AttrRapidBlink != 0
-	fromReverse := from.Attrs&AttrReverse != 0
-	fromConceal := from.Attrs&AttrConceal != 0
-	fromStrikethrough := from.Attrs&AttrStrikethrough != 0
-	toBold := to.Attrs&AttrBold != 0
-	toFaint := to.Attrs&AttrFaint != 0
-	toItalic := to.Attrs&AttrItalic != 0
-	toUnderline := to.Underline != UnderlineStyleNone
-	toBlink := to.Attrs&AttrBlink != 0
-	toRapidBlink := to.Attrs&AttrRapidBlink != 0
-	toReverse := to.Attrs&AttrReverse != 0
-	toConceal := to.Attrs&AttrConceal != 0
-	toStrikethrough := to.Attrs&AttrStrikethrough != 0
+	const (
+		intensityAttrs = AttrBold | AttrFaint
+		blinkAttrs     = AttrBlink | AttrRapidBlink
+	)
+	attrsToClear := from.Attrs &^ to.Attrs
+	attrsToSet := to.Attrs &^ from.Attrs
+	underlineChanged := from.Underline != to.Underline
 
-	// We perform the resets first since they are single attributes and
-	// shouldn't interfere with others being set.
-
-	boldChanged := fromBold != toBold
-	faintChanged := fromFaint != toFaint
-	if boldChanged || faintChanged {
-		if fromBold && !toBold || fromFaint && !toFaint {
-			b = b.Normal()
-			boldChanged = true
-			faintChanged = true
-		}
+	// Emit resets first. The intensity and blink resets clear both attributes
+	// in their group, so any retained attributes in that group must be set again.
+	if attrsToClear&intensityAttrs != 0 {
+		b = b.Normal()
+		attrsToSet |= to.Attrs & intensityAttrs
 	}
-
-	italicChanged := fromItalic != toItalic
-	if italicChanged && !toItalic {
+	if attrsToClear&AttrItalic != 0 {
 		b = b.Italic(false)
 	}
-
-	underlineChanged := fromUnderline != toUnderline || from.Underline != to.Underline
-	if underlineChanged && !toUnderline {
+	if underlineChanged && to.Underline == UnderlineStyleNone {
 		b = b.Underline(false)
 	}
-
-	blinkChanged := fromBlink != toBlink
-	rapidBlinkChanged := fromRapidBlink != toRapidBlink
-	if blinkChanged || rapidBlinkChanged {
-		if fromBlink && !toBlink || fromRapidBlink && !toRapidBlink {
-			b = b.Blink(false)
-			blinkChanged = true
-			rapidBlinkChanged = true
-		}
+	if attrsToClear&blinkAttrs != 0 {
+		b = b.Blink(false)
+		attrsToSet |= to.Attrs & blinkAttrs
 	}
-
-	reverseChanged := fromReverse != toReverse
-	if reverseChanged && !toReverse {
+	if attrsToClear&AttrReverse != 0 {
 		b = b.Reverse(false)
 	}
-
-	concealChanged := fromConceal != toConceal
-	if concealChanged && !toConceal {
+	if attrsToClear&AttrConceal != 0 {
 		b = b.Conceal(false)
 	}
-
-	strikethroughChanged := fromStrikethrough != toStrikethrough
-	if strikethroughChanged && !toStrikethrough {
+	if attrsToClear&AttrStrikethrough != 0 {
 		b = b.Strikethrough(false)
 	}
 
-	if boldChanged && toBold {
+	if attrsToSet&AttrBold != 0 {
 		b = b.Bold()
 	}
-
-	if faintChanged && toFaint {
+	if attrsToSet&AttrFaint != 0 {
 		b = b.Faint()
 	}
-
-	if italicChanged && toItalic {
+	if attrsToSet&AttrItalic != 0 {
 		b = b.Italic(true)
 	}
-
-	if underlineChanged && toUnderline && to.Underline == UnderlineStyleSingle {
-		// We only handle single underline here since others require more
-		// specific handling at the end.
+	if underlineChanged && to.Underline == UnderlineStyleSingle {
 		b = b.Underline(true)
 	}
-
-	if blinkChanged && toBlink {
+	if attrsToSet&AttrBlink != 0 {
 		b = b.Blink(true)
 	}
-
-	if rapidBlinkChanged && toRapidBlink {
+	if attrsToSet&AttrRapidBlink != 0 {
 		b = b.RapidBlink(true)
 	}
-
-	if reverseChanged && toReverse {
+	if attrsToSet&AttrReverse != 0 {
 		b = b.Reverse(true)
 	}
-
-	if concealChanged && toConceal {
+	if attrsToSet&AttrConceal != 0 {
 		b = b.Conceal(true)
 	}
-
-	if strikethroughChanged && toStrikethrough {
+	if attrsToSet&AttrStrikethrough != 0 {
 		b = b.Strikethrough(true)
 	}
 
-	// Handle special underline styles.
-	if underlineChanged && toUnderline && to.Underline > UnderlineStyleSingle {
+	// Keep extended underline styles after the other attributes.
+	if underlineChanged && to.Underline > UnderlineStyleSingle {
 		b = b.UnderlineStyle(to.Underline)
 	}
 

@@ -34,7 +34,9 @@ func setupChatPromptWindowEnv(t *testing.T) (cfgDir, workspace, dbPath string) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	workspace = t.TempDir()
+	// Pin the same physical workspace that session restore uses on macOS (/var → /private/var).
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	must.NoErr(t, err)
 	t.Chdir(workspace)
 
 	cfgDir = filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "term-llm")

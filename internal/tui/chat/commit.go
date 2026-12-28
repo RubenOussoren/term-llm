@@ -292,97 +292,31 @@ func (m *Model) handleCommitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	key := msg.String()
 	if key == "esc" {
-		if s.Phase == CommitCommitting || s.Phase == CommitStaging {
-			if s.Phase == CommitCommitting {
-				s.Error = "Git commit is already running and must reach a known result."
-			} else {
-				s.Error = "Git staging is already running and must reach a known result."
-			}
-			return m, nil
-		}
-		if s.cancel != nil {
-			s.cancel()
-			s.cancel = nil
-			s.Error = "Cancelling agent run…"
-			return m, nil
-		}
-		persisted := s.Phase != CommitLoading && s.Phase != CommitChoosing && s.Phase != CommitPlanning
-		m.commit = nil
-		if persisted {
-			return m, m.footerErrorCmd("Commit cancelled. Any confirmed staging changes remain in the index.")
-		}
-		return m, nil
+		return m, m.cancelCommit()
 	}
 	switch s.Phase {
 	case CommitChoosing:
 		switch key {
 		case "e", "E":
-			if !m.confirmCommitMessageOverwrite("E") {
-				return m, nil
+			if m.confirmCommitMessageOverwrite("E") {
+				return m, m.startCommitStage(gitcommit.StageAll, nil)
 			}
-			return m, m.startCommitStage(gitcommit.StageAll, nil)
 		case "s", "S":
-			if !m.confirmCommitMessageOverwrite("S") {
-				return m, nil
+			if m.confirmCommitMessageOverwrite("S") {
+				return m, m.startCommitDraft()
 			}
-			return m, m.startCommitDraft()
 		case "f", "F":
-			if strings.TrimSpace(s.Intent) != "" {
-				if !m.confirmCommitMessageOverwrite("F") {
-					return m, nil
-				}
+			if strings.TrimSpace(s.Intent) != "" && m.confirmCommitMessageOverwrite("F") {
 				return m, m.startCommitScopePlan()
 			}
 		}
 	case CommitReviewing:
-		paths := m.commitSelectablePaths()
-		if len(paths) == 0 {
-			s.Cursor = 0
-		} else if s.Cursor >= len(paths) {
-			s.Cursor = len(paths) - 1
-		} else if s.Cursor < 0 {
-			s.Cursor = 0
-		}
-		switch key {
-		case "up", "k":
-			if s.Cursor > 0 {
-				s.Cursor--
-			}
-		case "down", "j":
-			if s.Cursor < len(paths)-1 {
-				s.Cursor++
-			}
-		case " ":
-			if len(paths) > 0 {
-				s.Selected[paths[s.Cursor]] = !s.Selected[paths[s.Cursor]]
-			}
-		case "enter":
-			if !m.confirmCommitMessageOverwrite("Enter") {
-				return m, nil
-			}
-			var selected []string
-			for _, p := range paths {
-				if s.Selected[p] {
-					selected = append(selected, p)
-				}
-			}
-			return m, m.startCommitStage(gitcommit.StageExactSelection, selected)
-		case "a", "A":
-			if !m.confirmCommitMessageOverwrite("A") {
-				return m, nil
-			}
-			return m, m.startCommitStage(gitcommit.StageAll, nil)
-		case "r", "R":
-			if !m.confirmCommitMessageOverwrite("R") {
-				return m, nil
-			}
-			return m, m.startCommitScopePlan()
-		}
+		return m, m.handleCommitReviewKey(key)
 	case CommitEditing:
-		if key == "ctrl+s" {
+		switch key {
+		case "ctrl+s":
 			return m, m.startCommitCommit()
-		}
-		if key == "ctrl+r" {
+		case "ctrl+r":
 			if s.Dirty && !s.ConfirmRegenerate {
 				s.ConfirmRegenerate = true
 				s.Error = "Press Ctrl+R again to replace your edited message."
@@ -390,8 +324,7 @@ func (m *Model) handleCommitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			s.ConfirmRegenerate = false
 			return m, m.startCommitDraft()
-		}
-		if key == "ctrl+f" {
+		case "ctrl+f":
 			s.Phase = CommitReviewing
 			s.Cursor = 0
 			s.NeedsReview = strings.TrimSpace(s.Message.Value()) != ""
@@ -407,15 +340,80 @@ func (m *Model) handleCommitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		s.Dirty = s.Message.Value() != s.Generated
 		return m, cmd
 	case CommitError:
-		if key == "r" || key == "R" {
+		switch key {
+		case "r", "R":
 			return m, m.startCommitInspect()
-		}
-		if (key == "m" || key == "M") && !s.NeedsReview {
-			s.Phase = CommitEditing
-			return m, s.Message.Focus()
+		case "m", "M":
+			if !s.NeedsReview {
+				s.Phase = CommitEditing
+				return m, s.Message.Focus()
+			}
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) cancelCommit() tea.Cmd {
+	s := m.commit
+	switch s.Phase {
+	case CommitCommitting:
+		s.Error = "Git commit is already running and must reach a known result."
+		return nil
+	case CommitStaging:
+		s.Error = "Git staging is already running and must reach a known result."
+		return nil
+	}
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+		s.Error = "Cancelling agent run…"
+		return nil
+	}
+	m.commit = nil
+	switch s.Phase {
+	case CommitLoading, CommitChoosing, CommitPlanning:
+		return nil
+	default:
+		return m.footerErrorCmd("Commit cancelled. Any confirmed staging changes remain in the index.")
+	}
+}
+
+func (m *Model) handleCommitReviewKey(key string) tea.Cmd {
+	s := m.commit
+	paths := m.commitSelectablePaths()
+	last := max(0, len(paths)-1)
+	s.Cursor = min(max(0, s.Cursor), last)
+	switch key {
+	case "up", "k":
+		s.Cursor = max(0, s.Cursor-1)
+	case "down", "j":
+		s.Cursor = min(last, s.Cursor+1)
+	case " ":
+		if len(paths) > 0 {
+			path := paths[s.Cursor]
+			s.Selected[path] = !s.Selected[path]
+		}
+	case "enter":
+		if !m.confirmCommitMessageOverwrite("Enter") {
+			return nil
+		}
+		var selected []string
+		for _, p := range paths {
+			if s.Selected[p] {
+				selected = append(selected, p)
+			}
+		}
+		return m.startCommitStage(gitcommit.StageExactSelection, selected)
+	case "a", "A":
+		if m.confirmCommitMessageOverwrite("A") {
+			return m.startCommitStage(gitcommit.StageAll, nil)
+		}
+	case "r", "R":
+		if m.confirmCommitMessageOverwrite("R") {
+			return m.startCommitScopePlan()
+		}
+	}
+	return nil
 }
 
 func (m *Model) confirmCommitMessageOverwrite(action string) bool {
@@ -555,10 +553,9 @@ func (m *Model) renderCommit() string {
 	}
 	width := m.commitBodyWidth()
 	theme := m.styles.Theme()
-	title := lipgloss.NewStyle().Bold(true).Foreground(theme.Primary)
+	accent := lipgloss.NewStyle().Bold(true).Foreground(theme.Primary)
 	muted := lipgloss.NewStyle().Foreground(theme.Muted)
-	selected := lipgloss.NewStyle().Foreground(theme.Primary).Bold(true)
-	// Reserve chrome and help before allocating space to the editor or file list.
+	warning := lipgloss.NewStyle().Foreground(theme.Warning)
 	height := m.height
 	if height <= 0 {
 		height = 32
@@ -579,7 +576,7 @@ func (m *Model) renderCommit() string {
 		bodyHeight = height
 	}
 	line := func(text string) string { return ansi.Truncate(terminaltext.SanitizeSingleLine(text), width, "…") }
-	rows := []string{title.Render("Git commit")}
+	rows := []string{accent.Render("Git commit")}
 	branch := s.Status.Branch
 	if s.Status.Detached {
 		branch = "detached HEAD"
@@ -588,100 +585,17 @@ func (m *Model) renderCommit() string {
 		rows = append(rows, line(branch))
 	}
 	rows = append(rows, muted.Render(line(fmt.Sprintf("%d staged · %d unstaged · %d untracked", s.Status.TotalStaged, s.Status.TotalUnstaged, s.Status.TotalUntracked))))
-	if strings.TrimSpace(s.Intent) != "" {
+	hasIntent := strings.TrimSpace(s.Intent) != ""
+	if hasIntent {
 		rows = append(rows, muted.Render(line("Request: "+s.Intent)))
 	}
 	rows = append(rows, "")
-	help := "esc cancel"
-	var body []string
-	switch s.Phase {
-	case CommitLoading:
-		body = []string{m.spinner.View() + " Inspecting checkout…"}
-	case CommitPlanning:
-		body = []string{m.spinner.View() + " Planning which files to include…"}
-	case CommitStaging:
-		body = []string{m.spinner.View() + " Staging selected changes…"}
-		help = "Please wait · staging cannot be cancelled"
-	case CommitDrafting:
-		body = []string{m.spinner.View() + " Drafting commit message…"}
-	case CommitCommitting:
-		body = []string{m.spinner.View() + " Committing changes…", muted.Render("Running Git hooks and signing")}
-		help = "Please wait · commit cannot be cancelled"
-	case CommitChoosing:
-		body = []string{"You already have staged changes.", "", selected.Render("e") + "  Commit everything", selected.Render("s") + "  Commit staged changes only"}
-		if strings.TrimSpace(s.Intent) != "" {
-			body = append(body, selected.Render("f")+"  Follow request and review files")
-		}
-	case CommitReviewing:
-		help = "↑/↓ move · space toggle · enter apply\na all files · r retry · esc cancel"
-	case CommitEditing:
-		help = "ctrl+s commit · ctrl+r regenerate\nctrl+f review files · esc cancel"
-	case CommitError:
-		body = []string{"Refresh the checkout before continuing."}
-		help = "r refresh · esc cancel"
-		if !s.NeedsReview {
-			body = []string{"Refresh the checkout or write a message manually."}
-			help = "r refresh · m write message · esc cancel"
-		}
-	}
-	// Wrap between shortcuts, never between a key and its action.
-	var helpLines []string
-	for _, group := range strings.Split(help, "\n") {
-		current := ""
-		for _, hint := range strings.Split(group, " · ") {
-			if current != "" && lipgloss.Width(current+" · "+hint) > width {
-				helpLines = append(helpLines, ansi.Truncate(current, width, "…"))
-				current = ""
-			}
-			if current != "" {
-				current += " · "
-			}
-			current += hint
-		}
-		helpLines = append(helpLines, ansi.Truncate(current, width, "…"))
-	}
 
-	var notices []string
-	if s.Phase == CommitReviewing && s.Proposal.Summary != "" {
-		notices = append(notices, muted.Render(line(s.Proposal.Summary)))
-	}
-	if s.Agent != "" {
-		notices = append(notices, muted.Render(line("Agent: "+s.Agent+commitAgentSourceLabel(s.AgentSource))))
-	}
-	optionalNotices := len(notices)
-	if s.Error != "" {
-		// Keep confirmations readable without allowing hook/agent errors to grow the panel.
-		errorLines := strings.Split(ansi.Wrap(terminaltext.SanitizeSingleLine(s.Error), width, ""), "\n")
-		if len(errorLines) > 3 {
-			errorLines = append(errorLines[:2], ansi.Truncate(errorLines[2], max(1, width-1), "")+"…")
-		}
-		for _, text := range errorLines {
-			notices = append(notices, lipgloss.NewStyle().Foreground(theme.Warning).Render(text))
-		}
-	}
-	// Discard optional metadata before sacrificing the active editor/list or help.
-	minimumBody := len(body)
-	if s.Phase == CommitEditing {
-		minimumBody = 2
-	}
-	if s.Phase == CommitReviewing {
-		minimumBody = 3
-	}
-	for len(rows)+len(notices)+minimumBody+len(helpLines)+1 > bodyHeight && len(rows) > 1 {
-		rows = rows[:len(rows)-1]
-	}
-	for len(rows)+len(notices)+minimumBody+len(helpLines)+1 > bodyHeight && len(notices) > 0 {
-		if optionalNotices > 0 {
-			notices = notices[1:]
-			optionalNotices--
-		} else {
-			notices = notices[:len(notices)-1]
-			if len(notices) > 0 {
-				last := len(notices) - 1
-				notices[last] = lipgloss.NewStyle().Foreground(theme.Warning).Render(ansi.Truncate(ansi.Strip(notices[last]), max(0, width-1), "") + "…")
-			}
-		}
-	}
+	body, help, minimumBody := m.commitPhaseContent(accent, muted, hasIntent)
+	helpLines := wrapCommitHelp(help, width)
+	// Reserve the phase's minimum body, all help, and a separator before fitting metadata.
+	metadataRoom := bodyHeight - minimumBody - len(helpLines) - 1
+	rows, notices := s.fitCommitMetadata(rows, metadataRoom, width, line, muted, warning)
 	available := max(1, bodyHeight-len(rows)-len(notices)-len(helpLines)-1)
 	switch s.Phase {
 	case CommitEditing:
@@ -689,43 +603,17 @@ func (m *Model) renderCommit() string {
 		s.Message.SetHeight(max(1, min(8, available-1)))
 		body = append([]string{muted.Render("Commit message")}, strings.Split(s.Message.View(), "\n")...)
 	case CommitReviewing:
-		paths := m.commitSelectablePaths()
-		start, end := ui.VisibleRange(len(paths), s.Cursor, max(1, available-2))
-		body = []string{muted.Render(line(fmt.Sprintf("Files to include · %d selected", countSelectedCommitPaths(paths, s.Selected))))}
-		for i := start; i < end; i++ {
-			mark := "○"
-			if s.Selected[paths[i]] {
-				mark = "●"
-			}
-			text := line("  " + mark + " " + paths[i])
-			if i == s.Cursor {
-				text = selected.Render(line("❯ " + mark + " " + paths[i]))
-			}
-			body = append(body, text)
-		}
-		if len(paths) == 0 {
-			body = append(body, muted.Render("No changed files"))
-		} else {
-			body = append(body, muted.Render(line(fmt.Sprintf("%d–%d of %d files", start+1, end, len(paths)))))
-		}
+		body = m.renderCommitReview(available, line, muted, accent)
 	}
-	for _, text := range body {
-		rows = append(rows, ansi.Truncate(text, width, "…"))
-	}
+	rows = append(rows, body...)
 	rows = append(rows, notices...)
-	// Reserve the footer even on short terminals. If the entire help cannot fit,
-	// retain its first action and final cancellation/wait hint where possible.
-	if len(helpLines) >= bodyHeight {
-		if bodyHeight == 1 {
-			helpLines = helpLines[len(helpLines)-1:]
-		} else {
-			helpLines = append(helpLines[:bodyHeight-1], helpLines[len(helpLines)-1])
-		}
+	// Reserve the footer even on short terminals, keeping its final cancellation/wait hint.
+	if len(helpLines) > bodyHeight {
+		helpLines[bodyHeight-1] = helpLines[len(helpLines)-1]
+		helpLines = helpLines[:bodyHeight]
 	}
 	room := bodyHeight - len(helpLines)
-	if len(rows) > room {
-		rows = rows[:room]
-	}
+	rows = rows[:min(len(rows), room)]
 	if len(rows) < room {
 		rows = append(rows, "")
 	}
@@ -742,6 +630,120 @@ func (m *Model) renderCommit() string {
 	}
 	return lipgloss.NewStyle().Border(border).BorderForeground(theme.Border).
 		Padding(paddingY, paddingX).Width(frameWidth).Render(strings.Join(rows, "\n"))
+}
+
+// Editing and review render their bodies after layout; the other phases use fixed rows.
+func (m *Model) commitPhaseContent(accent, muted lipgloss.Style, hasIntent bool) (body []string, help string, minimumBody int) {
+	s := m.commit
+	help = "esc cancel"
+	switch s.Phase {
+	case CommitLoading:
+		body = []string{m.spinner.View() + " Inspecting checkout…"}
+	case CommitPlanning:
+		body = []string{m.spinner.View() + " Planning which files to include…"}
+	case CommitStaging:
+		body = []string{m.spinner.View() + " Staging selected changes…"}
+		help = "Please wait · staging cannot be cancelled"
+	case CommitDrafting:
+		body = []string{m.spinner.View() + " Drafting commit message…"}
+	case CommitCommitting:
+		body = []string{m.spinner.View() + " Committing changes…", muted.Render("Running Git hooks and signing")}
+		help = "Please wait · commit cannot be cancelled"
+	case CommitChoosing:
+		body = []string{"You already have staged changes.", "", accent.Render("e") + "  Commit everything", accent.Render("s") + "  Commit staged changes only"}
+		if hasIntent {
+			body = append(body, accent.Render("f")+"  Follow request and review files")
+		}
+	case CommitReviewing:
+		return nil, "↑/↓ move · space toggle · enter apply\na all files · r retry · esc cancel", 3
+	case CommitEditing:
+		return nil, "ctrl+s commit · ctrl+r regenerate\nctrl+f review files · esc cancel", 2
+	case CommitError:
+		if s.NeedsReview {
+			return []string{"Refresh the checkout before continuing."}, "r refresh · esc cancel", 1
+		}
+		return []string{"Refresh the checkout or write a message manually."}, "r refresh · m write message · esc cancel", 1
+	}
+	return body, help, len(body)
+}
+
+// wrapCommitHelp wraps between shortcuts, never between a key and its action.
+func wrapCommitHelp(help string, width int) []string {
+	var lines []string
+	for _, group := range strings.Split(help, "\n") {
+		current := ""
+		for _, hint := range strings.Split(group, " · ") {
+			if current == "" {
+				current = hint
+				continue
+			}
+			next := current + " · " + hint
+			if lipgloss.Width(next) > width {
+				lines = append(lines, ansi.Truncate(current, width, "…"))
+				current = hint
+			} else {
+				current = next
+			}
+		}
+		lines = append(lines, ansi.Truncate(current, width, "…"))
+	}
+	return lines
+}
+
+func (s *CommitState) fitCommitMetadata(rows []string, room, width int, line func(string) string, muted, warning lipgloss.Style) ([]string, []string) {
+	var notices []string
+	if s.Phase == CommitReviewing && s.Proposal.Summary != "" {
+		notices = append(notices, muted.Render(line(s.Proposal.Summary)))
+	}
+	if s.Agent != "" {
+		notices = append(notices, muted.Render(line("Agent: "+s.Agent+commitAgentSourceLabel(s.AgentSource))))
+	}
+	optional := len(notices)
+	if s.Error != "" {
+		// Keep confirmations readable without letting hook/agent errors grow the panel.
+		errorLines := strings.Split(ansi.Wrap(terminaltext.SanitizeSingleLine(s.Error), width, ""), "\n")
+		if len(errorLines) > 3 {
+			errorLines = append(errorLines[:2], ansi.Truncate(errorLines[2], max(1, width-1), "")+"…")
+		}
+		for _, text := range errorLines {
+			notices = append(notices, warning.Render(text))
+		}
+	}
+	// Keep the title, then drop optional notices from the front and error rows from the back.
+	excess := max(0, len(rows)+len(notices)-room)
+	dropHeader := min(excess, len(rows)-1)
+	dropOptional := min(excess-dropHeader, optional)
+	dropErrors := excess - dropHeader - dropOptional
+	rows = rows[:len(rows)-dropHeader]
+	notices = notices[dropOptional:max(dropOptional, len(notices)-dropErrors)]
+	if dropErrors > 0 && len(notices) > 0 {
+		last := len(notices) - 1
+		notices[last] = warning.Render(ansi.Truncate(ansi.Strip(notices[last]), max(0, width-1), "") + "…")
+	}
+	return rows, notices
+}
+
+func (m *Model) renderCommitReview(available int, line func(string) string, muted, accent lipgloss.Style) []string {
+	s := m.commit
+	paths := m.commitSelectablePaths()
+	body := []string{muted.Render(line(fmt.Sprintf("Files to include · %d selected", countSelectedCommitPaths(paths, s.Selected))))}
+	if len(paths) == 0 {
+		return append(body, muted.Render("No changed files"))
+	}
+	start, end := ui.VisibleRange(len(paths), s.Cursor, max(1, available-2))
+	for i := start; i < end; i++ {
+		mark := "○"
+		if s.Selected[paths[i]] {
+			mark = "●"
+		}
+		row := mark + " " + paths[i]
+		if i == s.Cursor {
+			body = append(body, accent.Render(line("❯ "+row)))
+		} else {
+			body = append(body, line("  "+row))
+		}
+	}
+	return append(body, muted.Render(line(fmt.Sprintf("%d–%d of %d files", start+1, end, len(paths)))))
 }
 
 func countSelectedCommitPaths(paths []string, selected map[string]bool) int {

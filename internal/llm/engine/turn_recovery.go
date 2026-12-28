@@ -91,26 +91,18 @@ func (e *Engine) recoverCommittedTurn(r *engineTurnRecovery, cause error) (bool,
 		compaction.req = r.req
 	}()
 
-	if len(toolCalls) == 0 && !syncToolsExecuted {
+	syncRecovery := len(toolCalls) == 0
+	if syncRecovery && !syncToolsExecuted {
 		return false, nil
 	}
-
-	// Preflight the whole batch before any retry event, execution, or journal
-	// write so identical already-recovered calls are skipped, single-batch
-	// identical duplicates are deduped, and conflicting ID reuse fails early.
-	var freshToolCalls []core.ToolCall
-	var skippedRecovered bool
-	if len(toolCalls) > 0 {
-		var err error
-		freshToolCalls, skippedRecovered, err = core.PreflightRecoveredToolCalls(toolCalls, recoveredToolCalls, req.ToolMap)
-		if err != nil {
-			// Conflict errors are terminal and intentionally do not wrap cause
-			// (wrapping StreamIncompleteError could invite retries of a conflicting batch).
-			return false, err
-		}
-		if len(freshToolCalls) == 0 {
-			return false, nil
-		}
+	// Validate the whole batch before any retry event, execution, or journal write.
+	freshToolCalls, skippedRecovered, err := core.PreflightRecoveredToolCalls(toolCalls, recoveredToolCalls, req.ToolMap)
+	if err != nil {
+		// Do not wrap the transport cause: a conflicting batch must not retry.
+		return false, err
+	}
+	if !syncRecovery && len(freshToolCalls) == 0 {
+		return false, nil
 	}
 
 	if err := send.Send(core.Event{Type: core.EventRetry, RetryAttempt: 1, RetryMaxAttempts: 1, RetryWaitSecs: 0}); err != nil {
@@ -123,168 +115,73 @@ func (e *Engine) recoverCommittedTurn(r *engineTurnRecovery, cause error) (bool,
 	recoveredAtMessageCount = len(req.Messages)
 	recoveryPriorErr = cause
 
-	if len(toolCalls) == 0 && syncToolsExecuted {
-		var assistantMsg core.Message
-		if preserveInlineToolOrder && len(inlineSyncParts) > 0 {
-			assistantMsg = buildOrderedInlineAssistant(inlineSyncParts)
-		} else {
-			assistantMsg = buildAssistantMessageWithReasoningMetadata(
-				textBuilder.String(),
-				e.withToolPreview(syncToolCalls),
-				reasoningBuilder.String(),
-				reasoningSummaryParts,
-				reasoningItemID,
-				reasoningEncryptedContent,
-				reasoningKind,
-			)
+	callsToJournal := syncToolCalls
+	var registered []core.ToolCall
+	var toolResults []core.Message
+	if syncRecovery {
+		toolResults = syncToolResults
+	} else {
+		toolCalls = ensureToolCallIDs(freshToolCalls)
+		if skippedRecovered {
+			providerReplayParts = core.FilterSkippedFunctionCallReplayParts(providerReplayParts, recoveredToolCalls)
 		}
-		assistantMsg = attachProviderReplayParts(assistantMsg, providerReplayParts)
-		compaction.maybeAfterResponse(append([]core.Message{assistantMsg}, syncToolResults...))
-		req.Messages = append(req.Messages, assistantMsg)
-		req.Messages = append(req.Messages, syncToolResults...)
-		r.advanceCommittedTurn(&req)
-		recoveredAtMessageCount = len(req.Messages)
-		if turnCallback != nil {
-			turnMetrics.ToolCalls = len(syncToolCalls)
-			turnMessages := []core.Message{assistantMsg}
-			turnMessages = append(turnMessages, syncToolResults...)
-			cbCtx, cancel := callbackContext(ctx)
-			_ = turnCallback(cbCtx, attempt, turnMessages, turnMetrics)
-			cancel()
-		}
-		r.syncJournaled = true
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if done, err := finish.settleReplay(send, r.sendDone, attempt+1, getMaxTurns(req)); done {
-			recoveryCompleted = err == nil
-			return true, err
-		}
-		if err := e.applyPendingRequestModelSwitch(ctx, &req, send, runID, &modelSwitchOrdinal, attempt+1); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-
-	toolCalls = ensureToolCallIDs(freshToolCalls)
-	if skippedRecovered {
-		providerReplayParts = core.FilterSkippedFunctionCallReplayParts(providerReplayParts, recoveredToolCalls)
-	}
-
-	var registered, unregistered []core.ToolCall
-	for _, call := range toolCalls {
-		lookupName := call.Name
-		if req.ToolMap != nil {
-			if mapped, ok := req.ToolMap[call.Name]; ok {
-				lookupName = mapped
-			}
-		}
-		if _, ok := e.tools.Get(lookupName); ok {
-			registered = append(registered, call)
-		} else {
-			unregistered = append(unregistered, call)
+		registered = e.locallyRecoverableCalls(toolCalls, req.ToolMap)
+		callsToJournal = registered
+		if len(registered) == 0 {
+			callsToJournal = toolCalls
 		}
 	}
 
-	if len(registered) == 0 {
-		// Nothing local can be executed, but the assistant tool-call item is still
-		// a completed model item. Journal it so a caller/session can resume with
-		// the exact model-visible state that existed at the disconnect.
-		unregisteredWithInfo := e.withToolPreview(unregistered)
-		assistantMsg := buildAssistantMessageWithReasoningMetadata(
-			textBuilder.String(),
-			unregisteredWithInfo,
-			reasoningBuilder.String(),
-			reasoningSummaryParts,
-			reasoningItemID,
-			reasoningEncryptedContent,
-			reasoningKind,
+	var assistantMsg core.Message
+	if syncRecovery && preserveInlineToolOrder && len(inlineSyncParts) > 0 {
+		assistantMsg = buildOrderedInlineAssistant(inlineSyncParts)
+	} else {
+		assistantMsg = buildAssistantMessageWithReasoningMetadata(
+			textBuilder.String(), e.withToolPreview(callsToJournal), reasoningBuilder.String(),
+			reasoningSummaryParts, reasoningItemID, reasoningEncryptedContent, reasoningKind,
 		)
-		assistantMsg = attachProviderReplayParts(assistantMsg, providerReplayParts)
-		if len(assistantMsg.Parts) > 0 {
-			compaction.maybeAfterResponse([]core.Message{assistantMsg})
-			req.Messages = append(req.Messages, assistantMsg)
-			recoveredAtMessageCount = len(req.Messages)
-			if turnCallback != nil {
-				cbCtx, cancel := callbackContext(ctx)
-				_ = turnCallback(cbCtx, attempt, []core.Message{assistantMsg}, turnMetrics)
-				cancel()
-			}
-		}
+	}
+	assistantMsg = attachProviderReplayParts(assistantMsg, providerReplayParts)
+	// A batch with nothing local to execute is journaled but cannot advance.
+	canAdvance := syncRecovery || len(registered) > 0
+	if !canAdvance && len(assistantMsg.Parts) == 0 {
 		return false, cause
 	}
-
-	assistantMsg := buildAssistantMessageWithReasoningMetadata(
-		textBuilder.String(),
-		e.withToolPreview(registered),
-		reasoningBuilder.String(),
-		reasoningSummaryParts,
-		reasoningItemID,
-		reasoningEncryptedContent,
-		reasoningKind,
-	)
-	assistantMsg = attachProviderReplayParts(assistantMsg, providerReplayParts)
-	compaction.maybeAfterResponse([]core.Message{assistantMsg})
-	responseHandled := callResponseCompletedCallback(ctx, responseCallback, attempt, assistantMsg, turnMetrics)
-
-	var origNameByID map[string]string
-	if req.ToolMap != nil {
-		for i := range registered {
-			if mapped, ok := req.ToolMap[registered[i].Name]; ok {
-				if origNameByID == nil {
-					origNameByID = make(map[string]string)
-				}
-				origNameByID[registered[i].ID] = registered[i].Name
-				registered[i].Name = mapped
-			}
-		}
-	}
-
-	for _, call := range registered {
-		env.debugToolCall(req.Debug, call)
-		info := e.getToolPreview(call)
-		if err := send.Send(core.Event{Type: core.EventToolExecStart, ToolCallID: call.ID, ToolName: call.Name, ToolInfo: info, ToolArgs: call.Arguments}); err != nil {
+	compaction.maybeAfterResponse(append([]core.Message{assistantMsg}, toolResults...))
+	var responseHandled bool
+	if len(registered) > 0 {
+		responseHandled = callResponseCompletedCallback(ctx, responseCallback, attempt, assistantMsg, turnMetrics)
+		var batchFinish finishStatus
+		toolResults, batchFinish, err = e.executeRecoveredToolBatch(r, &req, registered, assistantMsg)
+		if err != nil {
 			return false, err
 		}
-	}
-
-	transcriptForApproval := buildApprovalTranscript(req.ApprovalTranscriptPrefix, req.Messages, assistantMsg)
-	toolResults, batchFinish, err := e.executeToolCalls(ctx, registered, req.ParallelToolCalls, send, req.Debug, req.DebugRaw, transcriptForApproval)
-	if err != nil {
-		return false, err
-	}
-	r.stallGuard.observeToolResults(toolResults...)
-
-	finish = max(finish, batchFinish)
-
-	if origNameByID != nil {
-		for i := range registered {
-			if orig, ok := origNameByID[registered[i].ID]; ok {
-				registered[i].Name = orig
-			}
-		}
-		for i := range toolResults {
-			for j := range toolResults[i].Parts {
-				if toolResults[i].Parts[j].ToolResult != nil {
-					if orig, ok := origNameByID[toolResults[i].Parts[j].ToolResult.ID]; ok {
-						toolResults[i].Parts[j].ToolResult.Name = orig
-					}
-				}
-			}
-		}
+		finish = max(finish, batchFinish)
 	}
 
 	req.Messages = append(req.Messages, assistantMsg)
 	req.Messages = append(req.Messages, toolResults...)
-	recoveredToolCalls = core.RecordRecoveredToolCalls(recoveredToolCalls, toolCalls, req.ToolMap)
-	r.advanceCommittedTurn(&req)
+	if len(registered) > 0 {
+		recoveredToolCalls = core.RecordRecoveredToolCalls(recoveredToolCalls, toolCalls, req.ToolMap)
+	}
+	if canAdvance {
+		r.advanceCommittedTurn(&req)
+	}
 	recoveredAtMessageCount = len(req.Messages)
 	if turnCallback != nil {
-		turnMetrics.ToolCalls = len(registered)
-		turnMessages := turnMessagesAfterResponseCallback(responseHandled, assistantMsg, toolResults)
+		if canAdvance {
+			turnMetrics.ToolCalls = len(callsToJournal)
+		}
+		messages := turnMessagesAfterResponseCallback(responseHandled, assistantMsg, toolResults)
 		cbCtx, cancel := callbackContext(ctx)
-		_ = turnCallback(cbCtx, attempt, turnMessages, turnMetrics)
+		_ = turnCallback(cbCtx, attempt, messages, turnMetrics)
 		cancel()
+	}
+	if !canAdvance {
+		return false, cause
+	}
+	if syncRecovery {
+		r.syncJournaled = true
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -297,4 +194,61 @@ func (e *Engine) recoverCommittedTurn(r *engineTurnRecovery, cause error) (bool,
 		return false, err
 	}
 	return true, nil
+}
+
+func (e *Engine) locallyRecoverableCalls(calls []core.ToolCall, toolMap map[string]string) []core.ToolCall {
+	var registered []core.ToolCall
+	for _, call := range calls {
+		name := call.Name
+		if mapped, ok := toolMap[name]; ok {
+			name = mapped
+		}
+		if _, ok := e.tools.Get(name); ok {
+			registered = append(registered, call)
+		}
+	}
+	return registered
+}
+
+func (e *Engine) executeRecoveredToolBatch(r *engineTurnRecovery, req *core.Request, registered []core.ToolCall, assistantMsg core.Message) ([]core.Message, finishStatus, error) {
+	ctx, send := r.ctx, r.send
+	var origNameByID map[string]string
+	for i := range registered {
+		if mapped, ok := req.ToolMap[registered[i].Name]; ok {
+			if origNameByID == nil {
+				origNameByID = make(map[string]string)
+			}
+			origNameByID[registered[i].ID] = registered[i].Name
+			registered[i].Name = mapped
+		}
+	}
+
+	for _, call := range registered {
+		env.debugToolCall(req.Debug, call)
+		info := e.getToolPreview(call)
+		if err := send.Send(core.Event{Type: core.EventToolExecStart, ToolCallID: call.ID, ToolName: call.Name, ToolInfo: info, ToolArgs: call.Arguments}); err != nil {
+			return nil, notFinishing, err
+		}
+	}
+
+	transcriptForApproval := buildApprovalTranscript(req.ApprovalTranscriptPrefix, req.Messages, assistantMsg)
+	toolResults, batchFinish, err := e.executeToolCalls(ctx, registered, req.ParallelToolCalls, send, req.Debug, req.DebugRaw, transcriptForApproval)
+	if err != nil {
+		return nil, notFinishing, err
+	}
+	r.stallGuard.observeToolResults(toolResults...)
+
+	// The execution slice is disposable; only result names enter the transcript.
+	if origNameByID != nil {
+		for _, message := range toolResults {
+			for _, part := range message.Parts {
+				if result := part.ToolResult; result != nil {
+					if original, ok := origNameByID[result.ID]; ok {
+						result.Name = original
+					}
+				}
+			}
+		}
+	}
+	return toolResults, batchFinish, nil
 }

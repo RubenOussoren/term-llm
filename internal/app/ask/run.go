@@ -19,10 +19,13 @@ import (
 	"github.com/term-llm/term-llm/internal/authoridentity"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/mcp"
+	"github.com/term-llm/term-llm/internal/modelpolicy"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	scratchwire "github.com/term-llm/term-llm/internal/scratch/wire"
 	"github.com/term-llm/term-llm/internal/session"
+	"github.com/term-llm/term-llm/internal/skills"
 	"github.com/term-llm/term-llm/internal/tools"
 	"github.com/term-llm/term-llm/internal/tools/sessionrecall"
 	"github.com/term-llm/term-llm/internal/ui"
@@ -38,7 +41,6 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		opts.Agent, args = appruntime.ExtractAgentFromArgs(args)
 	}
 
-	stdinReader, hasStdin := deps.Stdin, deps.HasStdin
 	question := strings.Join(args, " ")
 	progressiveOpts := progressive.AskOptions{
 		Enabled:      opts.Progressive,
@@ -93,18 +95,10 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		return err
 	}
 
-	// Handle default prompt for agents invoked without a message.
-	// Allow empty question when stdin is piped (content comes from stdin).
-	if question == "" && !hasStdin {
-		if agent == nil {
-			return fmt.Errorf("question required (or use @agent with a default prompt)")
-		}
-		if agent.DefaultPrompt == "" {
-			return fmt.Errorf("agent %q has no default prompt; provide a question", agent.Name)
-		}
-		question = agent.DefaultPrompt
+	question, err = resolveAskQuestion(question, deps.HasStdin, agent)
+	if err != nil {
+		return err
 	}
-
 	// Apply provider overrides: CLI > agent > config
 	askSelected, askPolicy, err := appruntime.SelectRunModel(ctx, cfg, appruntime.ModelSelectionInput{Agent: agent, CmdProvider: cfg.Ask.Provider, CmdModel: cfg.Ask.Model, ProviderFlag: opts.Provider, Fast: opts.Fast})
 	if err != nil {
@@ -187,72 +181,26 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	// signal context is not cancelled in that case, but the user still asked
 	// to stop, so outstanding children are interrupted instead of drained.
 	userInterrupted := false
-	defer func() {
-		if spawnRunner != nil {
-			ids := spawnRunner.OutstandingAgentIDs()
-			switch {
-			case ctx.Err() != nil || userInterrupted:
-				if len(ids) > 0 {
-					fmt.Fprintf(deps.Stderr, "interrupting child agents (resumable): %s\n", strings.Join(ids, ", "))
-				}
-				appserve.ShutdownSpawnAgentRunner(spawnRunner)
-			default:
-				if len(ids) > 0 {
-					fmt.Fprintf(deps.Stderr, "waiting for child agents: %s\n", strings.Join(ids, ", "))
-				}
-				if err := spawnRunner.Drain(ctx); err != nil {
-					appserve.ShutdownSpawnAgentRunner(spawnRunner)
-				}
-			}
-		}
-	}()
+	defer func() { finishAskChildren(ctx, deps.Stderr, spawnRunner, userInterrupted) }()
 	// Apply persisted settings and refreshable inputs before tool/MCP setup.
 	sess, inputTicket, selectedInputs, promptFrozen, resuming, err := prepareAskResume(ctx, opts, deps.Stderr, cfg, agent, store, &settings, resumeSession)
 	if err != nil {
 		return err
 	}
-	if inputTicket != nil {
-		defer inputTicket.Fail()
-	}
-	if sess != nil {
-		// The model was selected above; a resumed session only adds its persisted
-		// inherited rules and the rule of the agent it was created for.
-		askPolicy = appruntime.ModelPolicyForSession(sess, agent)
-		agentName := ""
-		if agent != nil {
-			agentName = agent.Name
-		}
-		if opts.Persistent {
-			if err := askPolicy.CheckPersistent(cfg, agentName, askSelected.Provider, askSelected.Model); err != nil {
-				return err
-			}
-		}
-		if err := askPolicy.CheckWithConfig(cfg, agentName, askSelected.Provider, askSelected.Model); err != nil {
-			return err
-		}
+	defer inputTicket.Fail() // Safe even when no input refresh was needed.
+	askPolicy, err = admitResumedAskModel(cfg, opts, sess, agent, askSelected, askPolicy)
+	if err != nil {
+		return err
 	}
 	preparedMCP, err = restoreAskMCP(ctx, opts, agent, store, sess, &settings, deps.Stderr, preparedMCP, loadMCP, mcpOverlay)
 	if err != nil {
 		return err
 	}
 
-	defaultQuestion := ""
-	if agent != nil {
-		defaultQuestion = agent.DefaultPrompt
-	}
-	askInputCfg, err := ApplyInlineMaxBytesOverride(cfg.Ask, opts.InlineMaxBytes)
+	preparedInput, err := prepareAuthoredAskInput(ctx, cfg, opts, deps, store, agent, question, user)
 	if err != nil {
 		return err
 	}
-	preparedInput, err := PrepareInput(question, opts.Files, stdinReader, hasStdin, askInputCfg, defaultQuestion)
-	if err != nil {
-		return err
-	}
-	if err := authoridentity.Stamp(ctx, store, &preparedInput.Message, user); err != nil {
-		CleanupPreparedInput(preparedInput)
-		return err
-	}
-	question = preparedInput.Question
 	keepStagedInput := false
 	defer func() {
 		if !keepStagedInput {
@@ -277,24 +225,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		return err
 	}
 	appserve.WireStaticAgentModelAdmission(cfg, toolMgr, spawnRunner, askPolicy, askSelected)
-	var outputTool *tools.SetOutputTool
-
-	if agent != nil && agent.OutputTool.IsConfigured() {
-		outputTool = appruntime.RegisterAgentOutputTool(agent.OutputTool, toolMgr, engine)
-	}
-
-	mcpOpts := mcpstart.MCPOptions{
-		ImplicitSelection: !opts.Changed.MCP,
-		PolicyIdentity:    agents.PolicyIdentity(agent),
-		Provider:          provider,
-		YoloMode:          resolvedYolo,
-		ToolDiscovery:     cfg.ToolDiscovery,
-		LoadConfig:        loadMCP,
-	}
-	if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
-		mcpOpts.Model = providerCfg.Model
-	}
-	mcpManager, err := preparedMCP.EnableWithSkills(ctx, engine, deps.Stderr, mcpOpts, skillsSetup != nil && provider.Capabilities().ToolCalls)
+	outputTool, mcpManager, err := enableAskTools(ctx, opts, deps.Stderr, cfg, engine, toolMgr, provider, agent, preparedMCP, loadMCP, skillsSetup)
 	if err != nil {
 		return err
 	}
@@ -309,12 +240,53 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	if err != nil {
 		return err
 	}
-	sess, sessionID, settings = preparedConversation.session, preparedConversation.sessionID, preparedConversation.settings
+	sessionID = preparedConversation.sessionID
 	scratchwire.Bind(cfg, store, sessionID, provider, engine, toolMgr)
 	scratchwire.StartupSweep(cfg, store)
 	ctx = sessionrecall.Bind(ctx, store, sessionID, agents.SessionHistoryIdentity(agent))
-	messages, instructions := preparedConversation.messages, preparedConversation.instructions
-	persistPrompt, conversationStartedAt := preparedConversation.persistPrompt, preparedConversation.startedAt
+	prepared := askPreparedRun{
+		conversation: preparedConversation,
+		input:        preparedInput,
+		resuming:     resuming,
+		cfg:          cfg,
+		agent:        agent,
+		store:        store,
+		provider:     provider,
+		engine:       engine,
+		selection:    askSelected,
+		toolMgr:      toolMgr,
+		outputTool:   outputTool,
+		mcpManager:   mcpManager,
+		skillsSetup:  skillsSetup,
+	}
+	return prepared.run(ctx, opts, deps, progressiveOpts, resolvedApproval, mcpOverlay, loadMCP, &keepStagedInput, &userInterrupted)
+}
+
+type askPreparedRun struct {
+	conversation preparedAskConversation
+	input        PreparedInput
+	resuming     bool
+	cfg          *config.Config
+	agent        *agents.Agent
+	store        session.Store
+	provider     core.Provider
+	engine       *engine.Engine
+	selection    appruntime.ModelSelection
+	toolMgr      *tools.ToolManager
+	outputTool   *tools.SetOutputTool
+	mcpManager   *mcp.Manager
+	skillsSetup  *skills.Setup
+}
+
+// run executes and finalizes the prepared conversation. Run retains ownership
+// of the acquired resources and their cleanup order.
+func (r *askPreparedRun) run(ctx context.Context, opts Options, deps Dependencies, progressiveOpts progressive.AskOptions, resolvedApproval runapproval.ResolvedMode, mcpOverlay *mcp.ConfigOverlay, loadMCP mcpstart.ConfigLoader, keepStagedInput, userInterrupted *bool) error {
+	sess, sessionID, settings := r.conversation.session, r.conversation.sessionID, r.conversation.settings
+	cfg, agent, store, provider, engine := r.cfg, r.agent, r.store, r.provider, r.engine
+	toolMgr, outputTool, mcpManager, skillsSetup, resuming := r.toolMgr, r.outputTool, r.mcpManager, r.skillsSetup, r.resuming
+
+	messages, instructions := r.conversation.messages, r.conversation.instructions
+	persistPrompt, conversationStartedAt := r.conversation.persistPrompt, r.conversation.startedAt
 	// Restore exact-file grants from structured parts only. On resume, scan the
 	// durable full history as well as the active prepared conversation so grants
 	// survive compaction boundaries without trusting text or escaped paths.
@@ -323,34 +295,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	debugMode := opts.Debug
 	req := buildAskRequest(opts, cfg, settings, sessionID, sess, messages, engine, toolMgr, mcpManager, outputTool, debugMode, opts.DebugRaw)
 
-	// Check if we're in a TTY and can use terminal markdown rendering
-	if opts.Porcelain {
-		opts.Text = true
-	}
-	if opts.JSON {
-		opts.Text = true
-		opts.Porcelain = false
-	}
-	useRichRenderer := !opts.Text && !opts.DebugRaw && deps.Interactive()
-	var jsonEmit *JSONEmitter
-	if opts.JSON {
-		jsonEmit = NewJSONEmitter(deps.Stdout)
-	}
-
-	// Create stream adapter for unified event handling with proper buffering
-	adapter := ui.NewStreamAdapter(ui.DefaultStreamBufferSize)
-	if sess != nil {
-		adapter.Stats().SeedTotals(sess.InputTokens, sess.OutputTokens, sess.CachedInputTokens, sess.CacheWriteTokens, sess.ToolCalls, sess.LLMTurns+sess.CompactionCount)
-	}
-	adapter.Stats().SetModel(bootstrap.ActiveModel(cfg))
-	if !opts.Progressive && toolMgr != nil {
-		toolMgr.ApprovalMgr.GuardianEventFunc = func(event tools.GuardianEvent) {
-			if !event.Usage.BillableCountersZero() && store != nil && sess != nil {
-				appruntime.RecordStoreHelperUsage(context.Background(), store, sess.ID, event.Model, session.ModelUsageGuardian, event.Usage)
-			}
-			adapter.EmitGuardian(ctx, event)
-		}
-	}
+	adapter, jsonEmit, useRichRenderer := setupAskStream(ctx, &opts, deps, cfg, store, &sess, toolMgr)
 
 	// Set up text collection for output capture (output_tool finalization,
 	// commit_editmsg, on_complete, or session save).
@@ -383,17 +328,17 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	savedEstimate := askContextEstimate(cfg, sess)
 	// An Ask override does not relabel the saved session. Never attach the
 	// override's reported window to the original provider/model on disk.
-	keepReportedWindow := !resuming || (savedEstimate.Provider == askSelected.Provider && savedEstimate.Model == askSelected.Model)
+	keepReportedWindow := !resuming || (savedEstimate.Provider == r.selection.Provider && savedEstimate.Model == r.selection.Model)
 	compactionHooks := newAskCompactionHooks(cfg, opts, &sess, settings, skillsSetup, &instructions, deps.Stderr, compactionUsages.add)
 	persistenceCallbacks, err := PrepareAskPersistenceCallbacks(
 		ctx, cfg, store, &sess, engine, &turnStartTime, instructions, persistPrompt,
-		resuming, keepReportedWindow, messages, conversationStartedAt, preparedInput.Message, question, compactionHooks,
+		resuming, keepReportedWindow, messages, conversationStartedAt, r.input.Message, r.input.Question, compactionHooks,
 	)
 	if err != nil {
 		return err
 	}
 	// The stored user row references staged input, so it must outlive this run.
-	keepStagedInput = persistenceCallbacks.Persistence != nil
+	*keepStagedInput = persistenceCallbacks.Persistence != nil
 	var outputContext *outputToolContext
 	if outputTool != nil {
 		outputContext = newOutputToolContext(req)
@@ -419,16 +364,11 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 			Agent:     agentName,
 			Tools:     settings.Tools,
 			MCP:       settings.MCP,
-			Yolo:      resolvedYolo,
+			Yolo:      opts.Yolo,
 			Search:    settings.Search,
 			Resuming:  resuming,
 		}
 	}
-
-	var stats *ui.SessionStats
-	var progressiveResult progressive.RunResult
-	jsonTotalTokens := 0
-	jsonFinalPending := false
 
 	var parentApprovalMgr *tools.ApprovalManager
 	if toolMgr != nil {
@@ -461,8 +401,8 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		DebugRaw:           opts.DebugRaw,
 		ErrWriter:          deps.Stderr,
 		Store:              store,
-		SessionStore:       runtimeSessionStore,
-		MemoryPaths:        runtimeMemoryPaths,
+		SessionStore:       deps.SessionStore,
+		MemoryPaths:        deps.MemoryPaths,
 		ParentApprovalMgr:  parentApprovalMgr,
 	})
 	includeConfiguredTools := false
@@ -521,15 +461,16 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 			return
 		}
 		engine = result.Engine
-		if outputTool != nil {
-			if tool, ok := result.Engine.Tools().Get(outputTool.Name()); ok {
-				if capturedOutput, ok := tool.(*tools.SetOutputTool); ok {
-					outputTool = capturedOutput
-				}
-			}
+		if outputTool == nil {
+			return
+		}
+		tool, _ := result.Engine.Tools().Get(outputTool.Name())
+		if captured, ok := tool.(*tools.SetOutputTool); ok {
+			outputTool = captured
 		}
 	}
 
+	var execution askExecutionResult
 	if opts.Progressive {
 		var captureOutput func(string) error
 		if outputTool != nil {
@@ -537,53 +478,167 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 				return EnsureOutputToolCaptured(ctx, provider, engine.Tools(), outputContext.request(), outputTool, text)
 			}
 		}
-		execution, executionErr := (&askProgressiveExecution{
+		execution, err = (&askProgressiveExecution{
 			ctx: ctx, stdout: deps.Stdout, stderr: deps.Stderr, flags: opts, cleanupTimeout: deps.RunnerCleanupTimeout, cfg: cfg, toolMgr: toolMgr, store: store, session: sess, engine: engine,
 			runner: askRunner, request: baseRunReq, options: progressiveOpts, applyResult: applyRunResult,
 			WrapEvents: wrapStreamEvents, useRichRenderer: useRichRenderer, jsonEmit: jsonEmit, jsonInfo: jsonInfo,
 			captureOutput: captureOutput,
 		}).run()
-		stats, progressiveResult = execution.stats, execution.progressive
-		jsonTotalTokens, jsonFinalPending = execution.jsonTotalTokens, execution.jsonFinalPending
-		if executionErr != nil {
-			return executionErr
-		}
-		if execution.interrupted {
-			userInterrupted = true
-		}
-		if execution.skipFinalization {
-			return nil
-		}
 	} else {
 		streamEvents = wrapStreamEvents(streamEvents)
-		execution, executionErr := (&askStreamingExecution{
+		execution, err = (&askStreamingExecution{
 			ctx: ctx, stdout: deps.Stdout, stderr: deps.Stderr, flags: opts, cleanupTimeout: deps.RunnerCleanupTimeout, cfg: cfg, toolMgr: toolMgr, store: store, session: sess, engine: engine,
 			events: streamEvents, adapter: adapter, runner: askRunner, request: baseRunReq,
 			applyResult: applyRunResult, persistence: askPersistence, collector: collector,
 			turnStart: turnStartTime, jsonEmit: jsonEmit, jsonInfo: jsonInfo, useRichRenderer: useRichRenderer,
 		}).run()
-		stats = execution.stats
-		jsonTotalTokens = execution.jsonTotalTokens
-		jsonFinalPending = execution.jsonFinalPending
-		if executionErr != nil {
-			return executionErr
-		}
-		if execution.interrupted {
-			userInterrupted = true
-		}
-		if execution.skipFinalization {
-			return nil
-		}
+	}
+	if err != nil {
+		return err
+	}
+	*userInterrupted = execution.interrupted
+	if execution.skipFinalization {
+		return nil
 	}
 
 	return (&askFinalization{
 		ctx: ctx, stderr: deps.Stderr, collector: collector, outputTool: outputTool, outputRequest: outputContext.request,
-		progressive: opts.Progressive, progressiveResult: progressiveResult, provider: provider, engine: engine,
-		store: store, session: sess, agent: agent, json: opts.JSON, jsonEmit: jsonEmit, stats: stats,
-		jsonTotalTokens: jsonTotalTokens, jsonFinalPending: jsonFinalPending, compactionUsages: &compactionUsages,
+		progressive: opts.Progressive, progressiveResult: execution.progressive, provider: provider, engine: engine,
+		store: store, session: sess, agent: agent, json: opts.JSON, jsonEmit: jsonEmit, stats: execution.stats,
+		jsonTotalTokens: execution.jsonTotalTokens, jsonFinalPending: execution.jsonFinalPending, compactionUsages: &compactionUsages,
 		showStats: opts.ShowStats, config: cfg,
 	}).run()
 
+}
+
+func finishAskChildren(ctx context.Context, stderr io.Writer, runner *appserve.SpawnAgentRunner, interrupted bool) {
+	if runner == nil {
+		return
+	}
+	ids := runner.OutstandingAgentIDs()
+	if ctx.Err() != nil || interrupted {
+		if len(ids) > 0 {
+			fmt.Fprintf(stderr, "interrupting child agents (resumable): %s\n", strings.Join(ids, ", "))
+		}
+		appserve.ShutdownSpawnAgentRunner(runner)
+		return
+	}
+	if len(ids) > 0 {
+		fmt.Fprintf(stderr, "waiting for child agents: %s\n", strings.Join(ids, ", "))
+	}
+	if err := runner.Drain(ctx); err != nil {
+		appserve.ShutdownSpawnAgentRunner(runner)
+	}
+}
+
+func admitResumedAskModel(cfg *config.Config, opts Options, sess *session.Session, agent *agents.Agent, askSelected appruntime.ModelSelection, askPolicy modelpolicy.Policy) (modelpolicy.Policy, error) {
+	if sess == nil {
+		return askPolicy, nil
+	}
+	// The model was selected above; a resumed session only adds its persisted
+	// inherited rules and the rule of the agent it was created for.
+	askPolicy = appruntime.ModelPolicyForSession(sess, agent)
+	agentName := ""
+	if agent != nil {
+		agentName = agent.Name
+	}
+	if opts.Persistent {
+		if err := askPolicy.CheckPersistent(cfg, agentName, askSelected.Provider, askSelected.Model); err != nil {
+			return askPolicy, err
+		}
+	}
+	if err := askPolicy.CheckWithConfig(cfg, agentName, askSelected.Provider, askSelected.Model); err != nil {
+		return askPolicy, err
+	}
+	return askPolicy, nil
+}
+
+func prepareAuthoredAskInput(ctx context.Context, cfg *config.Config, opts Options, deps Dependencies, store session.Store, agent *agents.Agent, question, user string) (PreparedInput, error) {
+	defaultQuestion := ""
+	if agent != nil {
+		defaultQuestion = agent.DefaultPrompt
+	}
+	askInputCfg, err := ApplyInlineMaxBytesOverride(cfg.Ask, opts.InlineMaxBytes)
+	if err != nil {
+		return PreparedInput{}, err
+	}
+	preparedInput, err := PrepareInput(question, opts.Files, deps.Stdin, deps.HasStdin, askInputCfg, defaultQuestion)
+	if err != nil {
+		return PreparedInput{}, err
+	}
+	if err := authoridentity.Stamp(ctx, store, &preparedInput.Message, user); err != nil {
+		CleanupPreparedInput(preparedInput)
+		return PreparedInput{}, err
+	}
+	return preparedInput, nil
+}
+
+func resolveAskQuestion(question string, hasStdin bool, agent *agents.Agent) (string, error) {
+	if question != "" || hasStdin {
+		return question, nil
+	}
+	if agent == nil {
+		return "", fmt.Errorf("question required (or use @agent with a default prompt)")
+	}
+	if agent.DefaultPrompt == "" {
+		return "", fmt.Errorf("agent %q has no default prompt; provide a question", agent.Name)
+	}
+	return agent.DefaultPrompt, nil
+}
+
+func enableAskTools(ctx context.Context, opts Options, stderr io.Writer, cfg *config.Config, engine *engine.Engine, toolMgr *tools.ToolManager, provider core.Provider, agent *agents.Agent, preparedMCP *mcpstart.PreparedSelection, loadMCP mcpstart.ConfigLoader, skillsSetup *skills.Setup) (*tools.SetOutputTool, *mcp.Manager, error) {
+	var outputTool *tools.SetOutputTool
+
+	if agent != nil && agent.OutputTool.IsConfigured() {
+		outputTool = appruntime.RegisterAgentOutputTool(agent.OutputTool, toolMgr, engine)
+	}
+
+	mcpOpts := mcpstart.MCPOptions{
+		ImplicitSelection: !opts.Changed.MCP,
+		PolicyIdentity:    agents.PolicyIdentity(agent),
+		Provider:          provider,
+		YoloMode:          opts.Yolo,
+		ToolDiscovery:     cfg.ToolDiscovery,
+		LoadConfig:        loadMCP,
+	}
+	if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
+		mcpOpts.Model = providerCfg.Model
+	}
+	mcpManager, err := preparedMCP.EnableWithSkills(ctx, engine, stderr, mcpOpts, skillsSetup != nil && provider.Capabilities().ToolCalls)
+	return outputTool, mcpManager, err
+}
+
+func setupAskStream(ctx context.Context, opts *Options, deps Dependencies, cfg *config.Config, store session.Store, sess **session.Session, toolMgr *tools.ToolManager) (*ui.StreamAdapter, *JSONEmitter, bool) {
+	// Check if we're in a TTY and can use terminal markdown rendering
+	if opts.Porcelain {
+		opts.Text = true
+	}
+	if opts.JSON {
+		opts.Text = true
+		opts.Porcelain = false
+	}
+	useRichRenderer := !opts.Text && !opts.DebugRaw && deps.Interactive()
+	var jsonEmit *JSONEmitter
+	if opts.JSON {
+		jsonEmit = NewJSONEmitter(deps.Stdout)
+	}
+
+	// Create stream adapter for unified event handling with proper buffering
+	adapter := ui.NewStreamAdapter(ui.DefaultStreamBufferSize)
+	if current := *sess; current != nil {
+		adapter.Stats().SeedTotals(current.InputTokens, current.OutputTokens, current.CachedInputTokens, current.CacheWriteTokens, current.ToolCalls, current.LLMTurns+current.CompactionCount)
+	}
+	adapter.Stats().SetModel(bootstrap.ActiveModel(cfg))
+	if !opts.Progressive && toolMgr != nil {
+		toolMgr.ApprovalMgr.GuardianEventFunc = func(event tools.GuardianEvent) {
+			if !event.Usage.BillableCountersZero() && store != nil && *sess != nil {
+				appruntime.RecordStoreHelperUsage(context.Background(), store, (*sess).ID, event.Model, session.ModelUsageGuardian, event.Usage)
+			}
+			adapter.EmitGuardian(ctx, event)
+		}
+	}
+
+	return adapter, jsonEmit, useRichRenderer
 }
 
 func configureAskToolManager(ctx context.Context, stderr io.Writer, debug bool, cfg *config.Config, toolMgr *tools.ToolManager, store session.Store, sessionID string, approval runapproval.ResolvedMode, sessionStore appruntime.SessionStoreOverrides, paths appmemory.Paths) (*appserve.SpawnAgentRunner, error) {

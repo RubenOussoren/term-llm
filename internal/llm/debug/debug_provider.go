@@ -678,195 +678,173 @@ func parseCommand(prompt string, tools []ToolSpec) []*ToolCall {
 		}
 	}
 
-	// makeCall creates a single tool call with the given name and arguments
-	makeCall := func(name string, argsMap map[string]string) *ToolCall {
-		argsJSON, _ := json.Marshal(argsMap)
-		return &ToolCall{
-			ID:        nextDebugCallID(),
-			Name:      name,
-			Arguments: argsJSON,
-		}
-	}
-
-	// Generate the base tool call arguments based on command
-	var toolName string
-	var argsMap map[string]string
-
 	switch cmd {
 	case "read":
-		if !toolSet["read_file"] || len(args) < 1 {
+		if !toolSet["read_file"] || len(args) == 0 {
 			return nil
 		}
-		// Support comma-separated files: "read README.md,AGENTS.md,foo.go"
-		files := strings.Split(args[0], ",")
-		if len(files) > 1 {
-			calls := make([]*ToolCall, 0, len(files)*multiplier)
-			for _, file := range files {
-				file = strings.TrimSpace(file)
-				if file == "" {
-					continue
-				}
-				for j := 0; j < multiplier; j++ {
-					calls = append(calls, makeCall("read_file", map[string]string{"path": file}))
-				}
-			}
-			return calls
-		}
-		toolName = "read_file"
-		argsMap = map[string]string{"path": args[0]}
-
-	case "write":
-		if !toolSet["write_file"] {
-			return nil
-		}
-		if writeLines > 0 {
-			filePath := "debug-output.txt"
-			if len(args) > 0 {
-				filePath = args[0]
-			}
-			toolName = "write_file"
-			argsMap = map[string]string{
-				"path":    filePath,
-				"content": generateWriteContent(writeLines),
-			}
-		} else {
-			if len(args) < 2 {
-				return nil
-			}
-			toolName = "write_file"
-			argsMap = map[string]string{
-				"path":    args[0],
-				"content": strings.Join(args[1:], " "),
-			}
-		}
-
-	case "grep":
-		if !toolSet["grep"] || len(args) < 1 {
-			return nil
-		}
-		toolName = "grep"
-		argsMap = map[string]string{"pattern": args[0]}
-		if len(args) >= 2 {
-			argsMap["path"] = args[1]
-		}
-
-	case "glob":
-		if !toolSet["glob"] || len(args) < 1 {
-			return nil
-		}
-		toolName = "glob"
-		argsMap = map[string]string{"pattern": args[0]}
-
-	case "shell":
-		if !toolSet["shell"] || len(args) < 1 {
-			return nil
-		}
-		toolName = "shell"
-		argsMap = map[string]string{"command": strings.Join(args, " ")}
-
+		return debugReadCalls(args[0], multiplier)
 	case "edit":
-		if !toolSet["edit_file"] || len(args) < 1 {
+		if !toolSet["edit_file"] || len(args) == 0 {
 			return nil
 		}
-		filePath := args[0]
-		editCount := 3 // default
+		editCount := 3
 		if multiplier > 1 {
 			editCount = multiplier
-			multiplier = 1 // don't multiply the edits themselves
 		}
-
-		edits := generateSyntheticEdits(filePath, editCount)
-		if len(edits) == 0 {
-			return nil
-		}
-
-		calls := make([]*ToolCall, len(edits))
-		for i, e := range edits {
-			argsJSON, _ := json.Marshal(map[string]string{
-				"path":     filePath,
-				"old_text": e[0],
-				"new_text": e[1],
-			})
-			calls[i] = &ToolCall{
-				ID:        nextDebugCallID(),
-				Name:      "edit_file",
-				Arguments: argsJSON,
-			}
-		}
-		return calls
-
-	case "call":
-		// Generic form for any offered tool, e.g. client-defined tools:
-		// "call webmcp__ping message=hi".
-		if len(args) < 1 || !toolSet[args[0]] {
-			return nil
-		}
-		toolName = args[0]
-		argsMap = map[string]string{}
-		for _, pair := range args[1:] {
-			key, value, ok := strings.Cut(pair, "=")
-			if !ok || key == "" {
-				return nil
-			}
-			argsMap[key] = value
-		}
-
+		return debugEditCalls(args[0], editCount)
 	case "ask":
 		if !toolSet["ask_user"] {
 			return nil
 		}
-		argsJSON, _ := json.Marshal(map[string]interface{}{
-			"questions": []map[string]interface{}{
-				{
-					"header":   "Language",
-					"question": "Which programming language should we use as the primary language for building out this new project from scratch?",
-					"options": []map[string]string{
-						{"label": "Go", "description": "Fast compiled language with great concurrency support and an excellent standard library for networking"},
-						{"label": "Rust", "description": "Memory-safe systems language with zero-cost abstractions and a powerful ownership model for correctness"},
-						{"label": "TypeScript", "description": "Typed JavaScript for full-stack web development with strong tooling and wide community adoption"},
-						{"label": "Python", "description": "Versatile scripting language with a rich ecosystem of packages for data science, web, and automation"},
-					},
-				},
-				{
-					"header":   "Database",
-					"question": "Which database backend should we integrate for persistent storage and data management in the application?",
-					"options": []map[string]string{
-						{"label": "PostgreSQL", "description": "Full-featured relational database with advanced indexing, JSONB support, and strong ACID compliance"},
-						{"label": "SQLite", "description": "Lightweight embedded database that requires no server setup and stores everything in a single file"},
-						{"label": "Redis", "description": "In-memory key-value store commonly used for caching, message queues, and real-time session management"},
-					},
-				},
-				{
-					"header":       "Features",
-					"question":     "Which optional features do you want to enable for the initial release of this application?",
-					"multi_select": true,
-					"options": []map[string]string{
-						{"label": "Auth", "description": "User authentication and session management with support for OAuth providers and token refresh"},
-						{"label": "WebSockets", "description": "Real-time bidirectional communication for live updates, notifications, and collaborative editing"},
-						{"label": "Rate limiting", "description": "API rate limiting and request throttling to protect backend services from abuse and overload"},
-						{"label": "Metrics", "description": "Prometheus metrics endpoint and health checks for production monitoring and alerting dashboards"},
-					},
-				},
-			},
-		})
-		calls := make([]*ToolCall, multiplier)
-		for i := range calls {
-			calls[i] = &ToolCall{
-				ID:        nextDebugCallID(),
-				Name:      "ask_user",
-				Arguments: argsJSON,
-			}
-		}
-		return calls
-
-	default:
-		return nil
+		return debugAskCalls(multiplier)
 	}
 
-	// Generate multiplier number of calls
+	toolName, argsMap := parseDebugToolArgs(cmd, args, toolSet, writeLines)
+	if argsMap == nil {
+		return nil
+	}
 	calls := make([]*ToolCall, multiplier)
 	for i := range calls {
-		calls[i] = makeCall(toolName, argsMap)
+		calls[i] = newDebugToolCall(toolName, argsMap)
+	}
+	return calls
+}
+
+// parseDebugToolArgs handles commands that can repeat a single argument set.
+func parseDebugToolArgs(cmd string, args []string, toolSet map[string]bool, writeLines int) (string, map[string]string) {
+	switch cmd {
+	case "write":
+		if !toolSet["write_file"] {
+			return "", nil
+		}
+		return "write_file", debugWriteArgs(args, writeLines)
+	case "grep", "glob":
+		if !toolSet[cmd] || len(args) == 0 {
+			return "", nil
+		}
+		argsMap := map[string]string{"pattern": args[0]}
+		if cmd == "grep" && len(args) >= 2 {
+			argsMap["path"] = args[1]
+		}
+		return cmd, argsMap
+	case "shell":
+		if !toolSet[cmd] || len(args) == 0 {
+			return "", nil
+		}
+		return cmd, map[string]string{"command": strings.Join(args, " ")}
+	case "call":
+		// Generic form for any offered tool, e.g. "call webmcp__ping message=hi".
+		if len(args) == 0 || !toolSet[args[0]] {
+			return "", nil
+		}
+		argsMap := map[string]string{}
+		for _, pair := range args[1:] {
+			key, value, ok := strings.Cut(pair, "=")
+			if !ok || key == "" {
+				return "", nil
+			}
+			argsMap[key] = value
+		}
+		return args[0], argsMap
+	default:
+		return "", nil
+	}
+}
+
+func debugWriteArgs(args []string, lines int) map[string]string {
+	if lines > 0 {
+		path := "debug-output.txt"
+		if len(args) > 0 {
+			path = args[0]
+		}
+		return map[string]string{"path": path, "content": generateWriteContent(lines)}
+	}
+	if len(args) < 2 {
+		return nil
+	}
+	return map[string]string{"path": args[0], "content": strings.Join(args[1:], " ")}
+}
+
+func newDebugToolCall(name string, args map[string]string) *ToolCall {
+	argsJSON, _ := json.Marshal(args)
+	return &ToolCall{ID: nextDebugCallID(), Name: name, Arguments: argsJSON}
+}
+
+func debugReadCalls(paths string, count int) []*ToolCall {
+	files := strings.Split(paths, ",")
+	calls := make([]*ToolCall, 0, len(files)*count)
+	for _, file := range files {
+		file = strings.TrimSpace(file)
+		if file == "" {
+			continue
+		}
+		args := map[string]string{"path": file}
+		for range count {
+			calls = append(calls, newDebugToolCall("read_file", args))
+		}
+	}
+	return calls
+}
+
+func debugEditCalls(path string, count int) []*ToolCall {
+	edits := generateSyntheticEdits(path, count)
+	if len(edits) == 0 {
+		return nil
+	}
+	calls := make([]*ToolCall, len(edits))
+	for i, edit := range edits {
+		calls[i] = newDebugToolCall("edit_file", map[string]string{
+			"path":     path,
+			"old_text": edit[0],
+			"new_text": edit[1],
+		})
+	}
+	return calls
+}
+
+func debugAskCalls(multiplier int) []*ToolCall {
+	argsJSON, _ := json.Marshal(map[string]interface{}{
+		"questions": []map[string]interface{}{
+			{
+				"header":   "Language",
+				"question": "Which programming language should we use as the primary language for building out this new project from scratch?",
+				"options": []map[string]string{
+					{"label": "Go", "description": "Fast compiled language with great concurrency support and an excellent standard library for networking"},
+					{"label": "Rust", "description": "Memory-safe systems language with zero-cost abstractions and a powerful ownership model for correctness"},
+					{"label": "TypeScript", "description": "Typed JavaScript for full-stack web development with strong tooling and wide community adoption"},
+					{"label": "Python", "description": "Versatile scripting language with a rich ecosystem of packages for data science, web, and automation"},
+				},
+			},
+			{
+				"header":   "Database",
+				"question": "Which database backend should we integrate for persistent storage and data management in the application?",
+				"options": []map[string]string{
+					{"label": "PostgreSQL", "description": "Full-featured relational database with advanced indexing, JSONB support, and strong ACID compliance"},
+					{"label": "SQLite", "description": "Lightweight embedded database that requires no server setup and stores everything in a single file"},
+					{"label": "Redis", "description": "In-memory key-value store commonly used for caching, message queues, and real-time session management"},
+				},
+			},
+			{
+				"header":       "Features",
+				"question":     "Which optional features do you want to enable for the initial release of this application?",
+				"multi_select": true,
+				"options": []map[string]string{
+					{"label": "Auth", "description": "User authentication and session management with support for OAuth providers and token refresh"},
+					{"label": "WebSockets", "description": "Real-time bidirectional communication for live updates, notifications, and collaborative editing"},
+					{"label": "Rate limiting", "description": "API rate limiting and request throttling to protect backend services from abuse and overload"},
+					{"label": "Metrics", "description": "Prometheus metrics endpoint and health checks for production monitoring and alerting dashboards"},
+				},
+			},
+		},
+	})
+	calls := make([]*ToolCall, multiplier)
+	for i := range calls {
+		calls[i] = &ToolCall{
+			ID:        nextDebugCallID(),
+			Name:      "ask_user",
+			Arguments: argsJSON,
+		}
 	}
 	return calls
 }

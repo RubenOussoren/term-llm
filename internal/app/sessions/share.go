@@ -57,37 +57,9 @@ func (a App) Share(cmd *cobra.Command, args []string) error {
 	if requestedVisibility != "" && !sharepkg.ValidVisibility(requestedVisibility) {
 		return fmt.Errorf("invalid visibility %q: expected public, unlisted, or private", a.ShareVisibility)
 	}
-	publisher, err := a.newSharePublisher()(cfg.Share)
+	publisher, capabilities, visibility, err := a.prepareShareProvider(ctx, cmd, cfg.Share, sess.Share, requestedVisibility)
 	if err != nil {
 		return err
-	}
-	capabilities, err := publisher.Capabilities(ctx)
-	if err != nil {
-		return err
-	}
-	if err := sharepkg.ValidateCapabilities(capabilities); err != nil {
-		return sharepkg.NewError(sharepkg.ErrorProtocol, "sharing provider returned invalid capabilities")
-	}
-	visibility := requestedVisibility
-	if visibility == "" {
-		visibility = capabilities.DefaultVisibility
-		if sess.Share != nil {
-			sess.Share.Normalize()
-			if sess.Share.Provider == string(capabilities.Provider.ID) && sess.Share.Scope == session.ShareScopeSession && sharepkg.ValidVisibility(sharepkg.Visibility(sess.Share.Visibility)) {
-				visibility = sharepkg.Visibility(sess.Share.Visibility)
-			}
-		}
-	}
-	if !capabilities.SupportsVisibility(visibility) {
-		return sharepkg.NewError(sharepkg.ErrorUnsupportedVisibility, fmt.Sprintf("%s visibility is not supported by %s", visibility, capabilities.Provider.Name))
-	}
-	if !a.ShareJSON {
-		for _, note := range capabilities.Notes {
-			fmt.Fprintf(cmd.OutOrStdout(), "Note: %s\n", note)
-		}
-		if capabilities.Provider.Help != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), "Help: %s\n", capabilities.Provider.Help)
-		}
 	}
 
 	messages, _, err := session.LoadScrollbackWithBoundary(ctx, store, sess)
@@ -101,14 +73,13 @@ func (a App) Share(cmd *cobra.Command, args []string) error {
 	if a.ShareIncludeRawReasoning {
 		fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: raw model reasoning was explicitly requested and may contain private or sensitive information.")
 	}
-	hadExistingShare := sess.Share != nil && sess.Share.Exists()
+	hadExistingShare := sess.Share.Exists()
 	if hadExistingShare {
 		sess.Share.Normalize()
 	}
-	updateUpdater, canUpdate := publisher.(sharepkg.Updater)
+	updater, canUpdate := publisher.(sharepkg.Updater)
 	willUpdate := !a.ShareNew && hadExistingShare && canUpdate &&
-		sess.Share.Provider == string(capabilities.Provider.ID) &&
-		sess.Share.Scope == session.ShareScopeSession && capabilities.Supports(sharepkg.OperationUpdate)
+		isSessionShareFor(sess.Share, capabilities.Provider.ID) && capabilities.Supports(sharepkg.OperationUpdate)
 	excludeTools, excludeImages, err := a.shareExclusions(sess.Share, willUpdate)
 	if err != nil {
 		return err
@@ -124,7 +95,9 @@ func (a App) Share(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	reportIncludedAudioOmissions(cmd, a.ShareIncludeAudio, exportResult)
+	if a.ShareIncludeAudio {
+		reportAudioOmissions(cmd, exportResult)
+	}
 	name := strings.TrimSpace(sess.PreferredShortTitle())
 	if name == "" {
 		name = fmt.Sprintf("#%d", sess.Number)
@@ -135,13 +108,10 @@ func (a App) Share(cmd *cobra.Command, args []string) error {
 		Entrypoint: "index.html", Files: files,
 	}
 
-	updated := false
 	var result sharepkg.Result
 	if willUpdate {
-		result, err = updateUpdater.Update(ctx, sess.Share.ID, request)
-		updated = err == nil
-	}
-	if !updated && err == nil {
+		result, err = updater.Update(ctx, sess.Share.ID, request)
+	} else {
 		if hadExistingShare {
 			fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: creating a new %s share will replace the saved share state; the previous %s link may remain active and must be managed with that provider.\n", capabilities.Provider.Name, sess.Share.Provider)
 		}
@@ -154,10 +124,10 @@ func (a App) Share(cmd *cobra.Command, args []string) error {
 		result.Provider = capabilities.Provider.ID
 	}
 
-	reportRemovedShareAudio(cmd, sess.Share, updated, exportResult)
+	reportRemovedShareAudio(cmd, sess.Share, willUpdate, exportResult)
 	now := time.Now()
 	sharedAt := now
-	if updated && sess.Share != nil && !sess.Share.SharedAt.IsZero() {
+	if willUpdate && !sess.Share.SharedAt.IsZero() {
 		sharedAt = sess.Share.SharedAt
 	}
 	state := &session.ShareState{
@@ -171,28 +141,69 @@ func (a App) Share(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("share created, but saving share state failed: %w", err)
 	}
 
-	output := ShareOutput{
+	return a.writeShareOutput(cmd, capabilities.Provider.Name, requestedVisibility, ShareOutput{
 		Provider: result.Provider, ID: result.ID, URL: result.URL, SourceURL: result.SourceURL,
-		Visibility: result.Visibility, Ready: result.Ready, Scope: session.ShareScopeSession, Updated: updated,
+		Visibility: result.Visibility, Ready: result.Ready, Scope: session.ShareScopeSession, Updated: willUpdate,
+	})
+}
+
+func (a App) prepareShareProvider(ctx context.Context, cmd *cobra.Command, cfg config.ShareConfig, previous *session.ShareState, requested sharepkg.Visibility) (sharepkg.Publisher, sharepkg.Capabilities, sharepkg.Visibility, error) {
+	publisher, err := a.newSharePublisher()(cfg)
+	if err != nil {
+		return nil, sharepkg.Capabilities{}, "", err
 	}
+	capabilities, err := publisher.Capabilities(ctx)
+	if err != nil {
+		return nil, sharepkg.Capabilities{}, "", err
+	}
+	if err := sharepkg.ValidateCapabilities(capabilities); err != nil {
+		return nil, sharepkg.Capabilities{}, "", sharepkg.NewError(sharepkg.ErrorProtocol, "sharing provider returned invalid capabilities")
+	}
+	visibility := requested
+	if visibility == "" {
+		visibility = capabilities.DefaultVisibility
+		previous.Normalize()
+		if isSessionShareFor(previous, capabilities.Provider.ID) && sharepkg.ValidVisibility(sharepkg.Visibility(previous.Visibility)) {
+			visibility = sharepkg.Visibility(previous.Visibility)
+		}
+	}
+	if !capabilities.SupportsVisibility(visibility) {
+		return nil, sharepkg.Capabilities{}, "", sharepkg.NewError(sharepkg.ErrorUnsupportedVisibility, fmt.Sprintf("%s visibility is not supported by %s", visibility, capabilities.Provider.Name))
+	}
+	if !a.ShareJSON {
+		for _, note := range capabilities.Notes {
+			fmt.Fprintf(cmd.OutOrStdout(), "Note: %s\n", note)
+		}
+		if capabilities.Provider.Help != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "Help: %s\n", capabilities.Provider.Help)
+		}
+	}
+	return publisher, capabilities, visibility, nil
+}
+
+func isSessionShareFor(state *session.ShareState, provider sharepkg.ProviderID) bool {
+	return state != nil && state.Provider == string(provider) && state.Scope == session.ShareScopeSession
+}
+
+func (a App) writeShareOutput(cmd *cobra.Command, providerName string, requestedVisibility sharepkg.Visibility, output ShareOutput) error {
 	if a.ShareJSON {
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(output)
 	}
 	action := "Created share"
-	if updated {
+	if output.Updated {
 		action = "Updated share"
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s with %s\n%s\n", action, capabilities.Provider.Name, result.URL)
-	if result.SourceURL != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "Source: %s\n", result.SourceURL)
+	fmt.Fprintf(cmd.OutOrStdout(), "%s with %s\n%s\n", action, providerName, output.URL)
+	if output.SourceURL != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Source: %s\n", output.SourceURL)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Visibility: %s\n", result.Visibility)
-	if updated && requestedVisibility != "" && requestedVisibility != result.Visibility {
-		fmt.Fprintf(cmd.OutOrStdout(), "Visibility unchanged: the provider kept this share %s instead of %s.\n", result.Visibility, requestedVisibility)
+	fmt.Fprintf(cmd.OutOrStdout(), "Visibility: %s\n", output.Visibility)
+	if output.Updated && requestedVisibility != "" && requestedVisibility != output.Visibility {
+		fmt.Fprintf(cmd.OutOrStdout(), "Visibility unchanged: the provider kept this share %s instead of %s.\n", output.Visibility, requestedVisibility)
 	}
-	if !result.Ready {
+	if !output.Ready {
 		fmt.Fprintln(cmd.OutOrStdout(), "The share was created, but anonymous readiness could not be confirmed yet.")
 	}
 	return nil
@@ -219,16 +230,6 @@ func ShareExportOptions(cfg *config.Config, sess *session.Session, includeRaw bo
 	return opts, nil
 }
 
-// Just like retained tool/image exclusions, an existing URL must not gain
-// previously excluded recordings. The persisted bit detects content, never
-// grants consent for an update.
-func validateShareAudioUpdate(previous *session.ShareState, includeAudio bool) error {
-	if includeAudio && !previous.IncludedAudio {
-		return fmt.Errorf("cannot add audio recordings to an existing share that had no audio; use --new --include-audio to avoid widening an already-distributed URL")
-	}
-	return nil
-}
-
 func reportAudioOmissions(cmd *cobra.Command, result export.Result) {
 	if result.AudioOmitted > 0 {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %d audio recording(s) omitted (unavailable, invalid, or over the 2 MiB audio export budget).\n", result.AudioOmitted)
@@ -240,17 +241,13 @@ func (a App) shareExclusions(previous *session.ShareState, update bool) (bool, b
 	if !update {
 		return excludeTools, excludeImages, nil
 	}
-	if err := validateShareAudioUpdate(previous, a.ShareIncludeAudio); err != nil {
-		return false, false, err
+	// An existing URL must not gain previously excluded recordings. The
+	// persisted bit detects content; it never grants consent for an update.
+	if a.ShareIncludeAudio && !previous.IncludedAudio {
+		return false, false, fmt.Errorf("cannot add audio recordings to an existing share that had no audio; use --new --include-audio to avoid widening an already-distributed URL")
 	}
 	// Updates keep earlier exclusions so the same URL is never widened.
 	return excludeTools || previous.ExcludeTools, excludeImages || previous.ExcludeImages, nil
-}
-
-func reportIncludedAudioOmissions(cmd *cobra.Command, include bool, result export.Result) {
-	if include {
-		reportAudioOmissions(cmd, result)
-	}
 }
 
 func reportRemovedShareAudio(cmd *cobra.Command, previous *session.ShareState, updated bool, result export.Result) {

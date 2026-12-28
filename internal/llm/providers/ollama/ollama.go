@@ -213,122 +213,126 @@ type ollamaMsgChunk struct {
 // Developer-role messages are folded into the next user turn.
 func buildOllamaMessages(messages []core.Message) []ollamaChatMsg {
 	messages = core.SanitizeToolHistory(messages)
-
 	var result []ollamaChatMsg
 	var pendingDev string
 
-	for i := 0; i < len(messages); i++ {
-		msg := messages[i]
+	for len(messages) > 0 {
+		msg := messages[0]
+		wire := ollamaChatMsg{Role: string(msg.Role)}
 		switch msg.Role {
+		case core.RoleTool:
+			// Consume the whole run without treating its synthetic user turn
+			// as a destination for pending developer instructions.
+			result, messages = appendOllamaToolRun(result, messages)
+			continue
 		case core.RoleDeveloper:
 			text, _, _ := splitParts(msg.Parts)
-			if text != "" {
-				if pendingDev != "" {
-					pendingDev += "\n\n"
-				}
-				pendingDev += text
+			if pendingDev == "" {
+				pendingDev = text
+			} else if text != "" {
+				pendingDev += "\n\n" + text
 			}
 		case core.RoleSystem:
-			text, _, _ := splitParts(msg.Parts)
-			if text != "" {
-				result = append(result, ollamaChatMsg{Role: "system", Content: text})
-			}
+			wire.Content, _, _ = splitParts(msg.Parts)
 		case core.RoleUser:
-			text, _, _ := splitParts(msg.Parts)
+			wire.Content, _, _ = splitParts(msg.Parts)
 			if pendingDev != "" {
-				text = fmt.Sprintf("<developer>\n%s\n</developer>\n\n", pendingDev) + text
+				wire.Content = "<developer>\n" + pendingDev + "\n</developer>\n\n" + wire.Content
 				pendingDev = ""
 			}
-			var images []string
-			for _, part := range msg.Parts {
-				if part.Type == core.PartImage && part.ImageData != nil && strings.TrimSpace(part.ImageData.Base64) != "" {
-					images = append(images, part.ImageData.Base64)
-				}
-			}
-			if text == "" && len(images) == 0 {
-				continue
-			}
-			result = append(result, ollamaChatMsg{Role: "user", Content: text, Images: images})
+			wire.Images = ollamaUserImages(msg.Parts)
 		case core.RoleAssistant:
-			text, oaiCalls, reasoning := splitParts(msg.Parts)
-			if len(oaiCalls) > 0 {
-				var calls []ollamaToolCall
-				for _, tc := range oaiCalls {
-					args := json.RawMessage(tc.Arguments)
-					if !json.Valid(args) {
-						args = json.RawMessage("{}")
-					}
-					calls = append(calls, ollamaToolCall{
-						Function: ollamaToolCallFn{Name: tc.Name, Arguments: args},
-					})
-				}
-				result = append(result, ollamaChatMsg{Role: "assistant", Content: text, Thinking: reasoning, ToolCalls: calls})
-			} else if text != "" || reasoning != "" {
-				result = append(result, ollamaChatMsg{Role: "assistant", Content: text, Thinking: reasoning})
-			}
-		case core.RoleTool:
-			var toolImages []string
-			var imageToolNames []string
-			for ; i < len(messages) && messages[i].Role == core.RoleTool; i++ {
-				for _, part := range messages[i].Parts {
-					if part.Type != core.PartToolResult || part.ToolResult == nil {
-						continue
-					}
-
-					content := core.ToolResultTextContent(part.ToolResult)
-					var images []string
-					invalidImages := 0
-					for _, contentPart := range core.ToolResultContentParts(part.ToolResult) {
-						if contentPart.Type != core.ToolContentPartImageData {
-							continue
-						}
-						_, base64Data, ok := core.ToolResultImageData(contentPart)
-						if !ok {
-							invalidImages++
-							continue
-						}
-						images = append(images, base64Data)
-					}
-
-					if invalidImages > 0 {
-						warning := fmt.Sprintf("[Ollama omitted %d invalid or unsupported tool-result image(s).]", invalidImages)
-						if content == "" {
-							content = warning
-						} else {
-							content += "\n\n" + warning
-						}
-					}
-					if content == "" && len(images) > 0 {
-						content = fmt.Sprintf("[Tool %q returned %d image(s), attached in the following user message.]", part.ToolResult.Name, len(images))
-					}
-					result = append(result, ollamaChatMsg{Role: "tool", Content: content})
-					if len(images) > 0 {
-						toolImages = append(toolImages, images...)
-						imageToolNames = append(imageToolNames, part.ToolResult.Name)
-					}
-				}
-			}
-			i-- // The outer loop advances to the first message after this tool-result run.
-			if len(toolImages) > 0 {
-				// Ollama currently ignores/rejects images on role=tool. A
-				// synthetic user turn is the documented-compatible way to
-				// actually place tool-produced images in model context.
-				result = append(result, ollamaChatMsg{
-					Role:    "user",
-					Content: fmt.Sprintf("Image(s) returned by tool(s) %q.", strings.Join(imageToolNames, ", ")),
-					Images:  toolImages,
-				})
-			}
+			wire = ollamaAssistantMessage(msg.Parts)
+		}
+		messages = messages[1:]
+		if wire.Content != "" || wire.Thinking != "" || len(wire.Images) > 0 || len(wire.ToolCalls) > 0 {
+			result = append(result, wire)
 		}
 	}
 
 	if pendingDev != "" {
-		result = append(result, ollamaChatMsg{
-			Role:    "user",
-			Content: fmt.Sprintf("<developer>\n%s\n</developer>", pendingDev),
-		})
+		result = append(result, ollamaChatMsg{Role: "user", Content: "<developer>\n" + pendingDev + "\n</developer>"})
 	}
 	return result
+}
+
+func ollamaUserImages(parts []core.Part) []string {
+	var images []string
+	for _, part := range parts {
+		if part.Type == core.PartImage && part.ImageData != nil && strings.TrimSpace(part.ImageData.Base64) != "" {
+			images = append(images, part.ImageData.Base64)
+		}
+	}
+	return images
+}
+
+func ollamaAssistantMessage(parts []core.Part) ollamaChatMsg {
+	text, calls, reasoning := splitParts(parts)
+	msg := ollamaChatMsg{Role: "assistant", Content: text, Thinking: reasoning}
+	for _, call := range calls {
+		args := json.RawMessage(call.Arguments)
+		if !json.Valid(args) {
+			args = json.RawMessage("{}")
+		}
+		msg.ToolCalls = append(msg.ToolCalls, ollamaToolCall{Function: ollamaToolCallFn{Name: call.Name, Arguments: args}})
+	}
+	return msg
+}
+
+// appendOllamaToolRun appends consecutive tool results and returns the unconsumed
+// messages. The synthetic user message follows every tool result in the run.
+func appendOllamaToolRun(result []ollamaChatMsg, messages []core.Message) ([]ollamaChatMsg, []core.Message) {
+	var toolImages, imageToolNames []string
+	for len(messages) > 0 && messages[0].Role == core.RoleTool {
+		for _, part := range messages[0].Parts {
+			if part.Type != core.PartToolResult || part.ToolResult == nil {
+				continue
+			}
+			content, images := ollamaToolResultContent(part.ToolResult)
+			result = append(result, ollamaChatMsg{Role: "tool", Content: content})
+			if len(images) > 0 {
+				toolImages = append(toolImages, images...)
+				imageToolNames = append(imageToolNames, part.ToolResult.Name)
+			}
+		}
+		messages = messages[1:]
+	}
+	if len(toolImages) > 0 {
+		result = append(result, ollamaChatMsg{
+			Role:    "user",
+			Content: fmt.Sprintf("Image(s) returned by tool(s) %q.", strings.Join(imageToolNames, ", ")),
+			Images:  toolImages,
+		})
+	}
+	return result, messages
+}
+
+func ollamaToolResultContent(result *core.ToolResult) (string, []string) {
+	content := core.ToolResultTextContent(result)
+	var images []string
+	invalidImages := 0
+	for _, part := range core.ToolResultContentParts(result) {
+		if part.Type != core.ToolContentPartImageData {
+			continue
+		}
+		_, data, ok := core.ToolResultImageData(part)
+		if !ok {
+			invalidImages++
+			continue
+		}
+		images = append(images, data)
+	}
+	if invalidImages > 0 {
+		warning := fmt.Sprintf("[Ollama omitted %d invalid or unsupported tool-result image(s).]", invalidImages)
+		if content == "" {
+			return warning, images
+		}
+		return content + "\n\n" + warning, images
+	}
+	if content == "" && len(images) > 0 {
+		return fmt.Sprintf("[Tool %q returned %d image(s), attached in the following user message.]", result.Name, len(images)), images
+	}
+	return content, images
 }
 
 func buildOllamaTools(specs []core.ToolSpec) ([]ollamaTool, error) {

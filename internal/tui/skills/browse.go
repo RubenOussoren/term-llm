@@ -747,160 +747,136 @@ func (m *Model) View() tea.View {
 func (m *Model) viewBrowse() string {
 	var b strings.Builder
 
-	// Title - changes based on mode
+	title, subtitle := "Skills Browser", " (SkillsMP.com)"
 	if m.showingInstalled {
-		b.WriteString(titleStyle.Render("Installed Skills"))
-		b.WriteString(mutedStyle.Render(" (type to search marketplace)"))
-	} else {
-		b.WriteString(titleStyle.Render("Skills Browser"))
-		b.WriteString(mutedStyle.Render(" (SkillsMP.com)"))
+		title, subtitle = "Installed Skills", " (type to search marketplace)"
 	}
+	b.WriteString(titleStyle.Render(title))
+	b.WriteString(mutedStyle.Render(subtitle))
 	b.WriteString("\n\n")
 
-	// Search input with AI toggle indicator
 	b.WriteString(m.input.View())
-	b.WriteString(" ")
+	b.WriteByte(' ')
 	if m.useAISearch {
 		b.WriteString(aiSearchStyle.Render("[AI]"))
 	} else {
 		b.WriteString(mutedStyle.Render("[AI: off]"))
 	}
-	b.WriteString("\n")
+	b.WriteByte('\n')
 
-	// Status line
-	if m.loading {
-		b.WriteString(m.spinner.View())
-		if m.useAISearch {
-			b.WriteString(" AI searching...")
-		} else {
-			b.WriteString(" Searching...")
-		}
-		b.WriteString("\n")
-	} else if m.searching {
-		b.WriteString(m.spinner.View())
-		b.WriteString(" ...")
-		b.WriteString("\n")
-	} else {
-		b.WriteString("\n")
+	var status string
+	switch {
+	case m.loading && m.useAISearch:
+		status = " AI searching..."
+	case m.loading:
+		status = " Searching..."
+	case m.searching:
+		status = " ..."
 	}
+	if status != "" {
+		b.WriteString(m.spinner.View())
+		b.WriteString(status)
+	}
+	b.WriteByte('\n')
 
-	// Error
+	reservedLines := 10 // Base browse layout, plus a line for each notice below.
 	if m.err != nil {
 		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render(fmt.Sprintf("Error: %v", m.err)))
-		b.WriteString("\n")
+		b.WriteByte('\n')
+		reservedLines++
 	}
-
-	// Message
 	if m.message != "" {
 		b.WriteString(m.message)
-		b.WriteString("\n")
+		b.WriteByte('\n')
+		reservedLines++
 	}
 
-	// Skills list
-	if len(m.filteredList) > 0 {
-		reserved := 10
-		if m.err != nil {
-			reserved++
-		}
-		if m.message != "" {
-			reserved++
-		}
-		availableHeight := ui.RemainingLines(m.height, reserved)
+	inputFocused := m.input.Focused()
+	m.writeBrowseResults(&b, reservedLines, inputFocused)
 
-		visibleSkills := availableHeight / 3 // Each skill takes ~3 lines
-		if visibleSkills < 2 {
-			visibleSkills = 2
-		}
-
-		startIdx, endIdx := ui.VisibleRange(len(m.filteredList), m.cursor, visibleSkills)
-
-		for i := startIdx; i < endIdx; i++ {
-			skill := m.filteredList[i]
-
-			// Cursor
-			cursor := "  "
-			if i == m.cursor && !m.input.Focused() {
-				cursor = selectedStyle.Render("> ")
-			}
-			b.WriteString(cursor)
-
-			// Skill name
-			if i == m.cursor && !m.input.Focused() {
-				b.WriteString(selectedStyle.Render(skill.Name))
-			} else {
-				b.WriteString(skill.Name)
-			}
-
-			// Installed badge with count
-			if paths := m.installed[skill.Name]; len(paths) > 0 {
-				b.WriteString(" ")
-				if len(paths) == 1 {
-					b.WriteString(installedStyle.Render("[installed]"))
-				} else {
-					b.WriteString(installedStyle.Render(fmt.Sprintf("[installed %d]", len(paths))))
-				}
-			}
-
-			// Stars
-			if skill.Stars > 0 {
-				b.WriteString(" ")
-				b.WriteString(starsStyle.Render(fmt.Sprintf("★%d", skill.Stars)))
-			}
-			b.WriteString("\n")
-
-			// Author and category
-			b.WriteString("    ")
-			if skill.Author != "" {
-				b.WriteString(authorStyle.Render("by " + skill.Author))
-			}
-			if skill.Category != "" {
-				if skill.Author != "" {
-					b.WriteString(" | ")
-				}
-				b.WriteString(categoryStyle.Render(skill.Category))
-			}
-			b.WriteString("\n")
-
-			// Description
-			desc := skill.Description
-			if desc == "" {
-				desc = "(no description)"
-			}
-			maxLen := m.width - 6
-			if len(desc) > maxLen {
-				desc = desc[:maxLen-3] + "..."
-			}
-			b.WriteString("    ")
-			b.WriteString(mutedStyle.Render(desc))
-			b.WriteString("\n")
-		}
-
-		// Show count
-		if len(m.filteredList) > visibleSkills {
-			b.WriteString(mutedStyle.Render(fmt.Sprintf("\n  Showing %d-%d of %d skills", startIdx+1, endIdx, len(m.filteredList))))
-			b.WriteString("\n")
-		}
-
-	} else if !m.loading && m.err == nil {
-		if m.filterText != "" {
-			b.WriteString(mutedStyle.Render(fmt.Sprintf("No skills match '%s'. Try a different search.", m.filterText)))
-			b.WriteString("\n")
-		} else if m.showingInstalled {
-			b.WriteString(mutedStyle.Render("No skills installed yet. Type to search the marketplace."))
-			b.WriteString("\n")
-		}
+	help := "[Enter/i] install  [s] show  [d] delete  [g] GitHub  [Ctrl+A] AI  [Tab] filter  [q] quit"
+	if inputFocused {
+		help = "Type to search • [↑↓] select • [Ctrl+A] toggle AI • [Esc] quit"
 	}
-
-	// Help
-	b.WriteString("\n")
-	if m.input.Focused() {
-		b.WriteString(helpStyle.Render("Type to search • [↑↓] select • [Ctrl+A] toggle AI • [Esc] quit"))
-	} else {
-		b.WriteString(helpStyle.Render("[Enter/i] install  [s] show  [d] delete  [g] GitHub  [Ctrl+A] AI  [Tab] filter  [q] quit"))
-	}
-	b.WriteString("\n")
-
+	b.WriteByte('\n')
+	b.WriteString(helpStyle.Render(help))
+	b.WriteByte('\n')
 	return b.String()
+}
+
+func (m *Model) writeBrowseResults(b *strings.Builder, reservedLines int, inputFocused bool) {
+	total := len(m.filteredList)
+	if total == 0 {
+		var emptyMessage string
+		switch {
+		case m.loading || m.err != nil:
+			return
+		case m.filterText != "":
+			emptyMessage = fmt.Sprintf("No skills match '%s'. Try a different search.", m.filterText)
+		case m.showingInstalled:
+			emptyMessage = "No skills installed yet. Type to search the marketplace."
+		default:
+			return
+		}
+		b.WriteString(mutedStyle.Render(emptyMessage))
+		b.WriteByte('\n')
+		return
+	}
+
+	const linesPerSkill = 3
+	visibleSkills := max(2, ui.RemainingLines(m.height, reservedLines)/linesPerSkill)
+	start, end := ui.VisibleRange(total, m.cursor, visibleSkills)
+	for i := start; i < end; i++ {
+		m.writeBrowseSkill(b, m.filteredList[i], i == m.cursor && !inputFocused)
+	}
+	if total > visibleSkills {
+		b.WriteString(mutedStyle.Render(fmt.Sprintf("\n  Showing %d-%d of %d skills", start+1, end, total)))
+		b.WriteByte('\n')
+	}
+}
+
+func (m *Model) writeBrowseSkill(b *strings.Builder, skill skills.RemoteSkill, selected bool) {
+	if selected {
+		b.WriteString(selectedStyle.Render("> "))
+		b.WriteString(selectedStyle.Render(skill.Name))
+	} else {
+		b.WriteString("  ")
+		b.WriteString(skill.Name)
+	}
+	if count := len(m.installed[skill.Name]); count > 0 {
+		badge := "[installed]"
+		if count > 1 {
+			badge = fmt.Sprintf("[installed %d]", count)
+		}
+		b.WriteByte(' ')
+		b.WriteString(installedStyle.Render(badge))
+	}
+	if skill.Stars > 0 {
+		b.WriteByte(' ')
+		b.WriteString(starsStyle.Render(fmt.Sprintf("★%d", skill.Stars)))
+	}
+	b.WriteString("\n    ")
+
+	if skill.Author != "" {
+		b.WriteString(authorStyle.Render("by " + skill.Author))
+	}
+	if skill.Author != "" && skill.Category != "" {
+		b.WriteString(" | ")
+	}
+	if skill.Category != "" {
+		b.WriteString(categoryStyle.Render(skill.Category))
+	}
+	b.WriteString("\n    ")
+
+	desc := skill.Description
+	if desc == "" {
+		desc = "(no description)"
+	}
+	if maxLen := m.width - 6; len(desc) > maxLen {
+		desc = desc[:maxLen-3] + "..."
+	}
+	b.WriteString(mutedStyle.Render(desc))
+	b.WriteByte('\n')
 }
 
 // viewInstall renders the install destination picker

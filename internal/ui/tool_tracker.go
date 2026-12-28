@@ -624,31 +624,105 @@ type FlushStreamingTextResult struct {
 //   - width: terminal width for rendering
 //   - renderMd: markdown render function (text, width) -> rendered
 func (t *ToolTracker) FlushStreamingText(threshold int, width int, renderMd func(string, int) string) FlushStreamingTextResult {
-	// Find the current incomplete text segment
-	var seg *Segment
 	segIdx := -1
 	for i := range t.Segments {
 		if t.Segments[i].Type == SegmentText && !t.Segments[i].Complete {
-			seg = &t.Segments[i]
 			segIdx = i
 			break
 		}
 	}
-	if seg == nil {
+	if segIdx < 0 {
 		return FlushStreamingTextResult{}
 	}
+	seg := &t.Segments[segIdx]
 
-	// First: flush any completed tool segments before the text segment, but only
-	// up to the first pending tool barrier. Text after a pending tool is
-	// chronologically blocked until that tool completes.
+	// Tools before the first barrier can print even if no text is ready.
 	hadPriorFlush := t.HasFlushed
-	var contentBuilder strings.Builder
+	var content strings.Builder
+	blocked := t.flushToolsBeforeStreamingText(&content, segIdx, width)
+	toolsOnly := FlushStreamingTextResult{ToPrint: content.String()}
+	if blocked {
+		debugFlushf("stream skip seg=%d reason=pending-barrier", segIdx)
+		return toolsOnly
+	}
+
+	textLen := len(seg.Text)
+	if seg.TextBuilder != nil {
+		textLen = seg.TextBuilder.Len()
+	}
+	unflushedLen := textLen - seg.FlushedPos
+	if unflushedLen < threshold {
+		debugFlushf("stream skip seg=%d reason=below-threshold textLen=%d flushedPos=%d unflushedLen=%d threshold=%d", segIdx, textLen, seg.FlushedPos, unflushedLen, threshold)
+		return toolsOnly
+	}
+
+	stream := seg.StreamRenderer
+	debugFlushf("stream enter seg=%d textLen=%d flushedPos=%d unflushedLen=%d threshold=%d hasRenderer=%v", segIdx, textLen, seg.FlushedPos, unflushedLen, threshold, stream != nil)
+
+	var renderedAll string
+	var safeBoundary, toFlushLen int
+	if stream != nil {
+		// The streaming renderer owns both committed markdown and its rendered output.
+		safeBoundary = stream.CommittedMarkdownLen()
+		if safeBoundary <= seg.FlushedPos {
+			debugFlushf("stream skip seg=%d reason=no-committed committed=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
+			return toolsOnly
+		}
+		renderedAll = stream.RenderedCommitted()
+		if renderedAll == "" {
+			debugFlushf("stream skip seg=%d reason=empty-rendered committed=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
+			return toolsOnly
+		}
+		// Sync the renderer's possibly remapped cursor even if there is nothing to print.
+		seg.FlushedRenderedPos = stream.FlushedRenderedPos()
+	} else {
+		renderedAll, safeBoundary, toFlushLen = renderStreamingTextFallback(seg, segIdx, width, renderMd)
+		if renderedAll == "" {
+			return toolsOnly
+		}
+	}
+
+	pos := seg.FlushedRenderedPos
+	if pos >= len(renderedAll) {
+		if stream != nil {
+			debugFlushf("stream skip seg=%d reason=rendered-pos>=len committed=%d flushedRenderedPos=%d renderedLen=%d", segIdx, safeBoundary, pos, len(renderedAll))
+		} else {
+			debugFlushf("stream skip seg=%d reason=rendered-pos>=len safeBoundary=%d flushedRenderedPos=%d renderedLen=%d", segIdx, safeBoundary, pos, len(renderedAll))
+		}
+		return toolsOnly
+	}
+	rendered := safeANSISlice(renderedAll, pos)
+	// A fallback render with no suffix advances neither cursor. The streaming
+	// renderer can commit markdown even if its ANSI-safe suffix is empty.
+	if stream == nil && rendered == "" {
+		debugFlushf("stream skip seg=%d reason=empty-rendered-slice safeBoundary=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
+		return toolsOnly
+	}
+
+	renderedLen := t.appendStreamingText(&content, rendered, seg.FlushedPos == 0, hadPriorFlush)
+	seg.FlushedPos = safeBoundary
+	t.HasFlushed = true
+	t.LastFlushedType = SegmentText
+	t.LastFlushedPlan = false
+	if stream != nil {
+		stream.MarkFlushed()
+		seg.FlushedRenderedPos = stream.FlushedRenderedPos()
+		debugFlushf("stream flush seg=%d committed=%d flushedPos=%d renderedLen=%d flushedRenderedPos=%d", segIdx, safeBoundary, seg.FlushedPos, renderedLen, seg.FlushedRenderedPos)
+	} else {
+		seg.FlushedRenderedPos = len(renderedAll)
+		debugFlushf("stream flush seg=%d safeBoundary=%d flushedPos=%d toFlushLen=%d renderedLen=%d", segIdx, safeBoundary, seg.FlushedPos, toFlushLen, renderedLen)
+	}
+	return FlushStreamingTextResult{ToPrint: content.String()}
+}
+
+// flushToolsBeforeStreamingText emits only unflushed tools in the prefix before
+// the text segment. A live barrier blocks both tools and text that follow it.
+func (t *ToolTracker) flushToolsBeforeStreamingText(content *strings.Builder, segIdx, width int) (blocked bool) {
 	var toolsToFlush []*Segment
-	blockedByPendingBarrier := false
 	for i := 0; i < segIdx; i++ {
 		s := &t.Segments[i]
 		if s.blocksLiveFlush() {
-			blockedByPendingBarrier = true
+			blocked = true
 			break
 		}
 		if s.Type == SegmentTool && !s.Flushed {
@@ -656,231 +730,67 @@ func (t *ToolTracker) FlushStreamingText(threshold int, width int, renderMd func
 			s.Flushed = true
 		}
 	}
-
-	if len(toolsToFlush) > 0 {
-		toolContent := RenderSegments(toolsToFlush, width, -1, nil, true, t.expanded)
-		if t.HasFlushed {
-			toolContent = stripLeadingBlankLine(toolContent)
-			prefix := t.FlushLeadingSeparator(toolsToFlush[0].Type)
-			if prefix != "" {
-				toolContent = prefix + toolContent
-			}
-		}
-		contentBuilder.WriteString(toolContent)
-		t.HasFlushed = true
-		t.setLastFlushedSegment(toolsToFlush[len(toolsToFlush)-1])
+	if len(toolsToFlush) == 0 {
+		return blocked
 	}
 
-	if blockedByPendingBarrier {
-		debugFlushf("stream skip seg=%d reason=pending-barrier", segIdx)
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
+	rendered := RenderSegments(toolsToFlush, width, -1, nil, true, t.expanded)
+	if t.HasFlushed {
+		content.WriteString(t.FlushLeadingSeparator(SegmentTool))
+		rendered = stripLeadingBlankLine(rendered)
 	}
+	content.WriteString(rendered)
+	t.HasFlushed = true
+	t.setLastFlushedSegment(toolsToFlush[len(toolsToFlush)-1])
+	return blocked
+}
 
-	// Get current text length
-	textLen := 0
-	if seg.TextBuilder != nil {
-		textLen = seg.TextBuilder.Len()
-	} else {
-		textLen = len(seg.Text)
-	}
-
-	// Check if we have enough unflushed content to bother flushing
-	unflushedLen := textLen - seg.FlushedPos
-	if unflushedLen < threshold {
-		debugFlushf("stream skip seg=%d reason=below-threshold textLen=%d flushedPos=%d unflushedLen=%d threshold=%d", segIdx, textLen, seg.FlushedPos, unflushedLen, threshold)
-		// Return any tool content we already flushed, even if text doesn't need flushing
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
-	}
-
-	debugFlushf("stream enter seg=%d textLen=%d flushedPos=%d unflushedLen=%d threshold=%d hasRenderer=%v", segIdx, textLen, seg.FlushedPos, unflushedLen, threshold, seg.StreamRenderer != nil)
-
-	// Get the full text
-	var fullText string
+func renderStreamingTextFallback(seg *Segment, segIdx, width int, renderMd func(string, int) string) (rendered string, boundary, deltaLen int) {
+	// Read the snapshot or builder without refreshing the View cache.
+	fullText := seg.Text
 	if seg.TextBuilder != nil {
 		fullText = seg.TextSnapshot
 		if fullText == "" || seg.TextSnapshotLen != seg.TextBuilder.Len() {
 			fullText = seg.TextBuilder.String()
 		}
-	} else {
-		fullText = seg.Text
 	}
-
-	// If we have a streaming renderer, it's our source of truth for rendered output.
-	// We MUST use its output instead of re-rendering raw markdown to avoid duplication
-	// and drift.
-	if seg.StreamRenderer != nil {
-		// Use the committed markdown length from the renderer so raw/flushed state stays aligned.
-		safeBoundary := seg.StreamRenderer.CommittedMarkdownLen()
-		if safeBoundary <= seg.FlushedPos {
-			// No new committed blocks to flush yet
-			debugFlushf("stream skip seg=%d reason=no-committed committed=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
-			// Return any tool content we already flushed
-			if contentBuilder.Len() > 0 {
-				return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-			}
-			return FlushStreamingTextResult{}
-		}
-		renderedAll := seg.StreamRenderer.RenderedCommitted()
-		if renderedAll == "" {
-			debugFlushf("stream skip seg=%d reason=empty-rendered committed=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
-			// Return any tool content we already flushed
-			if contentBuilder.Len() > 0 {
-				return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-			}
-			return FlushStreamingTextResult{}
-		}
-
-		rendered := renderedAll
-		flushedRenderedPos := seg.StreamRenderer.FlushedRenderedPos()
-		seg.FlushedRenderedPos = flushedRenderedPos
-		if flushedRenderedPos > 0 {
-			if flushedRenderedPos >= len(renderedAll) {
-				debugFlushf("stream skip seg=%d reason=rendered-pos>=len committed=%d flushedRenderedPos=%d renderedLen=%d", segIdx, safeBoundary, flushedRenderedPos, len(renderedAll))
-				if contentBuilder.Len() > 0 {
-					return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-				}
-				return FlushStreamingTextResult{}
-			}
-			rendered = safeANSISlice(renderedAll, flushedRenderedPos)
-		}
-
-		if t.HasFlushed && seg.FlushedPos == 0 {
-			if hadPriorFlush {
-				// Crossing a tea.Printf boundary: strip one \n since tea.Printf added it
-				contentBuilder.WriteString(t.FlushLeadingSeparator(SegmentText))
-			} else {
-				// Tool+text in same ToPrint: use full separator
-				contentBuilder.WriteString(t.LeadingSeparator(SegmentText))
-			}
-		}
-
-		toolToTextBoundary := seg.FlushedPos == 0 && t.HasFlushed && t.LastFlushedType == SegmentTool
-		// Keep tool->text boundaries compact even if rendered markdown starts
-		// with one or more blank lines.
-		if toolToTextBoundary {
-			rendered = stripAllLeadingBlankLines(rendered)
-		} else if hadPriorFlush {
-			rendered = stripLeadingBlankLine(rendered)
-		}
-		contentBuilder.WriteString(rendered)
-
-		// Update tracker state
-		seg.FlushedPos = safeBoundary
-		t.HasFlushed = true
-		t.LastFlushedType = SegmentText
-		t.LastFlushedPlan = false
-		seg.StreamRenderer.MarkFlushed()
-		seg.FlushedRenderedPos = seg.StreamRenderer.FlushedRenderedPos()
-
-		debugFlushf("stream flush seg=%d committed=%d flushedPos=%d renderedLen=%d flushedRenderedPos=%d", segIdx, safeBoundary, seg.FlushedPos, len(rendered), seg.FlushedRenderedPos)
-
-		return FlushStreamingTextResult{
-			ToPrint: contentBuilder.String(),
-		}
-	}
-
-	// Find a safe boundary to flush up to (don't break markdown)
-	safeBoundary := FindSafeBoundaryIncremental(fullText, seg.FlushedPos)
-	if safeBoundary <= seg.FlushedPos {
-		// No safe boundary found, can't flush yet
+	boundary = FindSafeBoundaryIncremental(fullText, seg.FlushedPos)
+	if boundary <= seg.FlushedPos {
 		debugFlushf("stream skip seg=%d reason=no-safe-boundary flushedPos=%d textLen=%d", segIdx, seg.FlushedPos, len(fullText))
-		// Return any tool content we already flushed
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
+		return "", 0, 0
 	}
-
-	// Fallback for when no streaming renderer is available (should be rare)
-	toFlush := fullText[seg.FlushedPos:safeBoundary]
-	if toFlush == "" {
-		debugFlushf("stream skip seg=%d reason=empty-toFlush safeBoundary=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
-		// Return any tool content we already flushed
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
-	}
-
+	deltaLen = len(fullText[seg.FlushedPos:boundary]) // The advancing boundary makes this nonempty.
 	if renderMd == nil {
-		debugFlushf("stream skip seg=%d reason=no-renderer safeBoundary=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
-		// Return any tool content we already flushed
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
+		debugFlushf("stream skip seg=%d reason=no-renderer safeBoundary=%d flushedPos=%d", segIdx, boundary, seg.FlushedPos)
+		return "", 0, 0
 	}
 
-	// Render the full committed markdown so inter-block spacing is preserved.
-	renderedAll := renderMd(fullText[:safeBoundary], width)
-	if renderedAll == "" {
-		debugFlushf("stream skip seg=%d reason=empty-rendered-fallback safeBoundary=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
-		// Return any tool content we already flushed
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
-	}
-
-	rendered := renderedAll
-	if seg.FlushedRenderedPos > 0 {
-		if seg.FlushedRenderedPos >= len(renderedAll) {
-			debugFlushf("stream skip seg=%d reason=rendered-pos>=len safeBoundary=%d flushedRenderedPos=%d renderedLen=%d", segIdx, safeBoundary, seg.FlushedRenderedPos, len(renderedAll))
-			// Return any tool content we already flushed
-			if contentBuilder.Len() > 0 {
-				return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-			}
-			return FlushStreamingTextResult{}
-		}
-		// Use safeANSISlice to avoid slicing mid-escape-sequence which would produce broken ANSI output
-		rendered = safeANSISlice(renderedAll, seg.FlushedRenderedPos)
-	}
+	// Rendering the full committed prefix preserves spacing between blocks.
+	rendered = renderMd(fullText[:boundary], width)
 	if rendered == "" {
-		debugFlushf("stream skip seg=%d reason=empty-rendered-slice safeBoundary=%d flushedPos=%d", segIdx, safeBoundary, seg.FlushedPos)
-		// Return any tool content we already flushed
-		if contentBuilder.Len() > 0 {
-			return FlushStreamingTextResult{ToPrint: contentBuilder.String()}
-		}
-		return FlushStreamingTextResult{}
+		debugFlushf("stream skip seg=%d reason=empty-rendered-fallback safeBoundary=%d flushedPos=%d", segIdx, boundary, seg.FlushedPos)
 	}
+	return rendered, boundary, deltaLen
+}
 
-	// Only add leading separator if this is the very FIRST flush for this segment.
-	if t.HasFlushed && seg.FlushedPos == 0 {
+func (t *ToolTracker) appendStreamingText(content *strings.Builder, rendered string, firstChunk, hadPriorFlush bool) int {
+	startsNewSegment := firstChunk && t.HasFlushed
+	if startsNewSegment {
 		if hadPriorFlush {
-			// Crossing a tea.Printf boundary: strip one \n since tea.Printf added it
-			contentBuilder.WriteString(t.FlushLeadingSeparator(SegmentText))
+			// A separate tea.Printf already supplied a newline.
+			content.WriteString(t.FlushLeadingSeparator(SegmentText))
 		} else {
-			// Tool+text in same ToPrint: use full separator
-			contentBuilder.WriteString(t.LeadingSeparator(SegmentText))
+			// Tool and text share this print, so keep the full separator.
+			content.WriteString(t.LeadingSeparator(SegmentText))
 		}
 	}
-	toolToTextBoundary := seg.FlushedPos == 0 && t.HasFlushed && t.LastFlushedType == SegmentTool
-	// Keep tool->text boundaries compact even if rendered markdown starts
-	// with one or more blank lines.
-	if toolToTextBoundary {
+	if startsNewSegment && shouldTrimAllLeadingBlankLines(t.LastFlushedType, SegmentText) {
 		rendered = stripAllLeadingBlankLines(rendered)
 	} else if hadPriorFlush {
 		rendered = stripLeadingBlankLine(rendered)
 	}
-	contentBuilder.WriteString(rendered)
-
-	// Update flushed position/state
-	seg.FlushedPos = safeBoundary
-	seg.FlushedRenderedPos = len(renderedAll)
-	t.HasFlushed = true
-	t.LastFlushedType = SegmentText
-	t.LastFlushedPlan = false
-	debugFlushf("stream flush seg=%d safeBoundary=%d flushedPos=%d toFlushLen=%d renderedLen=%d", segIdx, safeBoundary, seg.FlushedPos, len(toFlush), len(rendered))
-
-	return FlushStreamingTextResult{
-		ToPrint: contentBuilder.String(),
-	}
+	content.WriteString(rendered)
+	return len(rendered)
 }
 
 // FlushToScrollbackResult contains the result of a scrollback flush operation.

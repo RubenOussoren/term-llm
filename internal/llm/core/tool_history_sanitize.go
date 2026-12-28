@@ -162,90 +162,14 @@ func isSanitizablePart(part Part) bool {
 func sanitizeToolHistorySlow(messages []Message) []Message {
 	sanitized := make([]Message, 0, len(messages))
 	pendingCalls := make(map[string][]toolCallRef)
-	matchedCalls := make(map[int]map[int]bool)
 
 	for _, msg := range messages {
 		switch msg.Role {
-		case RoleAssistant:
-			assistantIndex := len(sanitized)
-			parts := make([]Part, 0, len(msg.Parts))
-
-			for _, part := range msg.Parts {
-				cloned, ok := ClonePart(part)
-				if !ok {
-					continue
-				}
-
-				if cloned.Type == PartToolCall {
-					callID := ""
-					if cloned.ToolCall != nil {
-						callID = strings.TrimSpace(cloned.ToolCall.ID)
-					}
-					if callID == "" {
-						continue
-					}
-					partIndex := len(parts)
-					parts = append(parts, cloned)
-					pendingCalls[callID] = append(pendingCalls[callID], toolCallRef{
-						messageIndex: assistantIndex,
-						partIndex:    partIndex,
-					})
-					continue
-				}
-
-				parts = append(parts, cloned)
-			}
-
+		case RoleAssistant, RoleTool:
+			parts := clonePairedToolParts(msg, len(sanitized), pendingCalls)
 			if len(parts) > 0 {
 				sanitized = append(sanitized, Message{Role: msg.Role, Parts: parts})
 			}
-
-		case RoleTool:
-			parts := make([]Part, 0, len(msg.Parts))
-
-			for _, part := range msg.Parts {
-				cloned, ok := ClonePart(part)
-				if !ok {
-					continue
-				}
-
-				if cloned.Type != PartToolResult {
-					parts = append(parts, cloned)
-					continue
-				}
-
-				resultID := ""
-				if cloned.ToolResult != nil {
-					resultID = strings.TrimSpace(cloned.ToolResult.ID)
-				}
-				if resultID == "" {
-					continue
-				}
-
-				refs := pendingCalls[resultID]
-				if len(refs) == 0 {
-					continue
-				}
-
-				ref := refs[0]
-				if len(refs) == 1 {
-					delete(pendingCalls, resultID)
-				} else {
-					pendingCalls[resultID] = refs[1:]
-				}
-
-				if matchedCalls[ref.messageIndex] == nil {
-					matchedCalls[ref.messageIndex] = make(map[int]bool)
-				}
-				matchedCalls[ref.messageIndex][ref.partIndex] = true
-
-				parts = append(parts, cloned)
-			}
-
-			if len(parts) > 0 {
-				sanitized = append(sanitized, Message{Role: msg.Role, Parts: parts})
-			}
-
 		default:
 			sanitized = append(sanitized, Message{
 				Role:        msg.Role,
@@ -256,41 +180,65 @@ func sanitizeToolHistorySlow(messages []Message) []Message {
 		}
 	}
 
-	finalMessages := make([]Message, 0, len(sanitized))
-	for msgIndex, msg := range sanitized {
-		if msg.Role != RoleAssistant {
-			finalMessages = append(finalMessages, msg)
-			continue
-		}
-
-		matches := matchedCalls[msgIndex]
-		parts := make([]Part, 0, len(msg.Parts))
-		for partIndex, part := range msg.Parts {
-			if part.Type == PartToolCall {
-				if matches == nil || !matches[partIndex] {
-					// Orphaned tool call — no matching tool_result was found (e.g. compaction
-					// trimmed the result). Convert to text so the model knows what it attempted
-					// rather than silently dropping it, which causes 400s on Anthropic.
-					if part.ToolCall != nil {
-						text := fmt.Sprintf("[tool call interrupted — id:%s name:%s args:%s]",
-							part.ToolCall.ID, part.ToolCall.Name, string(part.ToolCall.Arguments))
-						parts = append(parts, Part{Type: PartText, Text: text})
-					}
-					continue
-				}
-			}
-			parts = append(parts, part)
-		}
-
-		if len(parts) > 0 {
-			finalMessages = append(finalMessages, Message{
-				Role:  msg.Role,
-				Parts: parts,
-			})
+	// Calls still pending have no result (e.g. compaction trimmed it). Replace
+	// them in place with text so the model knows what it attempted.
+	for _, refs := range pendingCalls {
+		for _, ref := range refs {
+			part := &sanitized[ref.messageIndex].Parts[ref.partIndex]
+			call := part.ToolCall
+			text := fmt.Sprintf("[tool call interrupted — id:%s name:%s args:%s]",
+				call.ID, call.Name, string(call.Arguments))
+			*part = Part{Type: PartText, Text: text}
 		}
 	}
 
-	return finalMessages
+	// Don't retain the preallocated space for dropped messages.
+	if len(sanitized) < cap(sanitized) {
+		return append(make([]Message, 0, len(sanitized)), sanitized...)
+	}
+	return sanitized
+}
+
+// clonePairedToolParts retains assistant calls with nonblank IDs, and only tool
+// results that can consume an earlier call. Duplicate IDs are paired FIFO.
+func clonePairedToolParts(msg Message, messageIndex int, pendingCalls map[string][]toolCallRef) []Part {
+	parts := make([]Part, 0, len(msg.Parts))
+	for _, part := range msg.Parts {
+		cloned, ok := ClonePart(part)
+		if !ok {
+			continue
+		}
+
+		switch {
+		case msg.Role == RoleAssistant && cloned.Type == PartToolCall:
+			callID := strings.TrimSpace(cloned.ToolCall.ID)
+			if callID == "" {
+				continue
+			}
+			pendingCalls[callID] = append(pendingCalls[callID], toolCallRef{
+				messageIndex: messageIndex,
+				partIndex:    len(parts),
+			})
+		case msg.Role == RoleTool && cloned.Type == PartToolResult:
+			resultID := strings.TrimSpace(cloned.ToolResult.ID)
+			refs := pendingCalls[resultID]
+			if len(refs) == 0 { // A blank ID cannot have a pending call.
+				continue
+			}
+			if len(refs) == 1 {
+				delete(pendingCalls, resultID)
+			} else {
+				pendingCalls[resultID] = refs[1:]
+			}
+		}
+		parts = append(parts, cloned)
+	}
+
+	// Compact filtered assistant parts, leaving tool parts' capacity unchanged.
+	if msg.Role == RoleAssistant && len(parts) < cap(parts) {
+		return append(make([]Part, 0, len(parts)), parts...)
+	}
+	return parts
 }
 
 // CloneParts deep-copies parts, dropping malformed entries.

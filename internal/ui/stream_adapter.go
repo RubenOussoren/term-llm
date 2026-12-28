@@ -160,13 +160,9 @@ func (a *StreamAdapter) ProcessStream(ctx context.Context, stream core.Stream) {
 		ctx = context.Background()
 	}
 	defer a.closeEvents()
-	a.updateStats(func(stats *SessionStats) { stats.RequestStart() })
+	a.updateStats((*SessionStats).RequestStart)
 
-	emit := func(event StreamEvent) bool {
-		return a.emit(ctx, event)
-	}
-
-	var totalTokens int
+	var outputTokens int
 	for {
 		select {
 		case <-ctx.Done():
@@ -176,179 +172,173 @@ func (a *StreamAdapter) ProcessStream(ctx context.Context, stream core.Stream) {
 
 		event, err := stream.Recv()
 		if err == io.EOF {
-			emit(DoneEvent(totalTokens))
+			a.emit(ctx, DoneEvent(outputTokens))
 			return
 		}
 		if err != nil {
-			// Check if context was cancelled
-			if ctx.Err() != nil {
-				return
+			if ctx.Err() == nil {
+				a.emit(ctx, ErrorEvent(err))
 			}
-			emit(ErrorEvent(err))
 			return
 		}
 
 		a.attemptText.Observe(event)
-		switch event.Type {
-		case core.EventError:
-			if event.Err != nil {
-				emit(ErrorEvent(event.Err))
-				return
-			}
-
-		case core.EventTextDelta:
-			a.attemptUsageCommitted = false
-			if event.Text != "" {
-				a.updateStats(func(stats *SessionStats) { stats.ObserveOutput() })
-				if !emit(TextEvent(event.Text)) {
-					return
-				}
-			}
-
-		case core.EventReasoningDelta:
-			if !a.processReasoningDelta(ctx, event) {
-				return
-			}
-
-		case core.EventDiscoveryCall:
-			if event.DiscoveryCall == nil {
+		if event.Type == core.EventUsage {
+			// Usage ends generation even when there are no counters to forward.
+			a.updateStats((*SessionStats).GenerationEnd)
+			if event.Use == nil {
 				continue
 			}
-			a.markAttemptCommitted()
-			callID := event.DiscoveryCall.ID
-			if callID != "" {
-				a.seenToolStarts[callID] = struct{}{}
-			}
-			if !emit(ToolStartEvent(callID, "tool_search", "(native client discovery)", event.DiscoveryCall.Arguments)) {
+			// Done reports the latest output count, not cumulative session usage.
+			outputTokens = event.Use.OutputTokens
+			if !a.processRequestUsage(ctx, event.Use) {
 				return
 			}
-			a.updateStats(func(stats *SessionStats) { stats.ToolStart() })
-
-		case core.EventDiscoveryOutput:
-			if event.DiscoveryOutput == nil {
-				continue
-			}
-			callID := event.DiscoveryOutput.CallID
-			if callID != "" {
-				a.seenToolEnds[callID] = struct{}{}
-			}
-			names := make([]string, 0, len(event.DiscoveryOutput.Tools))
-			for _, selected := range event.DiscoveryOutput.Tools {
-				names = append(names, selected.Spec.Name)
-			}
-			infoRaw, _ := json.Marshal(map[string]any{
-				"execution":            "client",
-				"catalogue_generation": event.DiscoveryOutput.CatalogueGen,
-				"catalogue_hash":       event.DiscoveryOutput.CatalogueHash,
-				"tools":                names,
-			})
-			if !emit(ToolEndEvent(callID, "tool_search", string(infoRaw), true)) {
-				return
-			}
-			a.updateStats(func(stats *SessionStats) { stats.ToolEnd() })
-			a.resetAttemptUsage()
-
-		case core.EventToolCall:
-			if !a.processToolCall(ctx, event) {
-				return
-			}
-
-		case core.EventToolExecStart:
-			// Tool execution is also durable/replayed from the engine journal.
-			a.markAttemptCommitted()
-			// Skip if already seen. If toolCallID is empty, don't dedupe - treat as unique.
-			if event.ToolCallID != "" {
-				if _, ok := a.seenToolStarts[event.ToolCallID]; ok {
-					continue
-				}
-				a.seenToolStarts[event.ToolCallID] = struct{}{}
-			}
-			toolInfo := childToolInfo(event.ToolName, event.ToolInfo, event.ParentToolCallID)
-			uiEvent := ToolStartEvent(event.ToolCallID, event.ToolName, toolInfo, event.ToolArgs)
-			if !emit(uiEvent) {
-				return
-			}
-			// code_mode is a container wrapper; its child calls carry the real
-			// effect count, so exclude the outer wrapper from tool statistics.
-			if !tools.IsCodeModeTool(event.ToolName) {
-				a.updateStats(func(stats *SessionStats) { stats.ToolStart() })
-			}
-
-		case core.EventToolExecEnd:
-			if !a.processToolExecEnd(ctx, event) {
-				return
-			}
-
-		case core.EventRetry:
-			a.updateStats(func(stats *SessionStats) { stats.ScheduleRetryStart(event.RetryWaitSecs) })
-			if !emit(RetryEvent(event.RetryAttempt, event.RetryMaxAttempts, event.RetryWaitSecs)) {
-				return
-			}
-
-		case core.EventAttemptDiscard:
-			a.updateStats(func(stats *SessionStats) {
-				stats.DiscardUsage(a.attemptInput, a.attemptOutput, a.attemptCached, a.attemptCacheWrite, a.attemptUsageCalls)
-			})
-			a.resetAttemptUsage()
-			if !emit(a.attemptText.Discard()) {
-				return
-			}
-
-		case core.EventUsage:
-			a.updateStats(func(stats *SessionStats) { stats.GenerationEnd() })
-			if event.Use != nil {
-				totalTokens = event.Use.OutputTokens
-				usageEvent := UsageEvent(*event.Use)
-				if !emit(usageEvent) {
-					return
-				}
-				a.updateStats(func(stats *SessionStats) {
-					stats.AddRequestUsage(*event.Use)
-				})
-				if !event.Use.BillableCountersZero() && !a.attemptUsageCommitted {
-					a.attemptInput += event.Use.InputTokens
-					a.attemptOutput += event.Use.OutputTokens
-					a.attemptCached += event.Use.CachedInputTokens
-					a.attemptCacheWrite += event.Use.CacheWriteTokens
-					a.attemptUsageCalls++
-				}
-			}
-
-		case core.EventCacheKeepalive:
-			if event.Use != nil {
-				a.updateStats(func(stats *SessionStats) { stats.AddCacheKeepaliveUsageForModel(event.Model, *event.Use) })
-				if !emit(CacheKeepaliveEvent(event.Model, *event.Use)) {
-					return
-				}
-			}
-
-		case core.EventPhase:
-			if event.Text != "" {
-				if !emit(PhaseEvent(event.Text)) {
-					return
-				}
-			}
-
-		case core.EventModelSwitch:
-			model := event.Model
-			if model == "" {
-				model = event.Text
-			}
-			if model != "" {
-				a.updateStats(func(stats *SessionStats) { stats.SetModel(model) })
-				if !emit(ModelSwitchEvent(model, event.ReasoningEffort)) {
-					return
-				}
-			}
-
-		case core.EventSteering:
-			if event.Text != "" {
-				if !emit(SteeringEventWithMessage(event.Text, event.SteeringID, event.Message)) {
-					return
-				}
-			}
+			continue
+		}
+		if !a.forwardStreamEvent(ctx, &event) {
+			return
 		}
 	}
+}
+
+// forwardStreamEvent handles non-usage events. False stops reading after a
+// stream error or a failed send; ignored events allow reading to continue.
+func (a *StreamAdapter) forwardStreamEvent(ctx context.Context, event *core.Event) bool {
+	switch event.Type {
+	case core.EventError:
+		if event.Err == nil {
+			return true
+		}
+		a.emit(ctx, ErrorEvent(event.Err))
+		return false
+	case core.EventTextDelta:
+		a.attemptUsageCommitted = false
+		if event.Text == "" {
+			return true
+		}
+		a.updateStats((*SessionStats).ObserveOutput)
+		return a.emit(ctx, TextEvent(event.Text))
+	case core.EventReasoningDelta:
+		return a.processReasoningDelta(ctx, *event)
+	case core.EventDiscoveryCall:
+		return a.processDiscoveryCall(ctx, event.DiscoveryCall)
+	case core.EventDiscoveryOutput:
+		return a.processDiscoveryOutput(ctx, event.DiscoveryOutput)
+	case core.EventToolCall:
+		return a.processToolCall(ctx, *event)
+	case core.EventToolExecStart:
+		return a.processToolExecStart(ctx, event)
+	case core.EventToolExecEnd:
+		return a.processToolExecEnd(ctx, *event)
+	case core.EventRetry:
+		a.updateStats(func(stats *SessionStats) { stats.ScheduleRetryStart(event.RetryWaitSecs) })
+		return a.emit(ctx, RetryEvent(event.RetryAttempt, event.RetryMaxAttempts, event.RetryWaitSecs))
+	case core.EventAttemptDiscard:
+		a.updateStats(func(stats *SessionStats) {
+			stats.DiscardUsage(a.attemptInput, a.attemptOutput, a.attemptCached, a.attemptCacheWrite, a.attemptUsageCalls)
+		})
+		a.resetAttemptUsage()
+		return a.emit(ctx, a.attemptText.Discard())
+	case core.EventCacheKeepalive:
+		if event.Use == nil {
+			return true
+		}
+		a.updateStats(func(stats *SessionStats) { stats.AddCacheKeepaliveUsageForModel(event.Model, *event.Use) })
+		return a.emit(ctx, CacheKeepaliveEvent(event.Model, *event.Use))
+	case core.EventPhase:
+		return event.Text == "" || a.emit(ctx, PhaseEvent(event.Text))
+	case core.EventModelSwitch:
+		model := event.Model
+		if model == "" {
+			model = event.Text
+		}
+		if model == "" {
+			return true
+		}
+		a.updateStats(func(stats *SessionStats) { stats.SetModel(model) })
+		return a.emit(ctx, ModelSwitchEvent(model, event.ReasoningEffort))
+	case core.EventSteering:
+		return event.Text == "" || a.emit(ctx, SteeringEventWithMessage(event.Text, event.SteeringID, event.Message))
+	}
+	return true
+}
+
+func (a *StreamAdapter) processRequestUsage(ctx context.Context, usage *core.Usage) bool {
+	if !a.emit(ctx, UsageEvent(*usage)) {
+		return false
+	}
+	a.updateStats(func(stats *SessionStats) { stats.AddRequestUsage(*usage) })
+	if !usage.BillableCountersZero() && !a.attemptUsageCommitted {
+		a.attemptInput += usage.InputTokens
+		a.attemptOutput += usage.OutputTokens
+		a.attemptCached += usage.CachedInputTokens
+		a.attemptCacheWrite += usage.CacheWriteTokens
+		a.attemptUsageCalls++
+	}
+	return true
+}
+
+func (a *StreamAdapter) processDiscoveryCall(ctx context.Context, call *core.ToolDiscoveryCall) bool {
+	if call == nil {
+		return true
+	}
+	a.markAttemptCommitted()
+	id := call.ID
+	if id != "" {
+		a.seenToolStarts[id] = struct{}{}
+	}
+	if !a.emit(ctx, ToolStartEvent(id, "tool_search", "(native client discovery)", call.Arguments)) {
+		return false
+	}
+	a.updateStats((*SessionStats).ToolStart)
+	return true
+}
+
+func (a *StreamAdapter) processDiscoveryOutput(ctx context.Context, output *core.ToolDiscoveryOutput) bool {
+	if output == nil {
+		return true
+	}
+	id := output.CallID
+	if id != "" {
+		a.seenToolEnds[id] = struct{}{}
+	}
+	names := make([]string, 0, len(output.Tools))
+	for _, selected := range output.Tools {
+		names = append(names, selected.Spec.Name)
+	}
+	infoRaw, _ := json.Marshal(map[string]any{
+		"execution":            "client",
+		"catalogue_generation": output.CatalogueGen,
+		"catalogue_hash":       output.CatalogueHash,
+		"tools":                names,
+	})
+	if !a.emit(ctx, ToolEndEvent(id, "tool_search", string(infoRaw), true)) {
+		return false
+	}
+	a.updateStats((*SessionStats).ToolEnd)
+	a.resetAttemptUsage()
+	return true
+}
+
+func (a *StreamAdapter) processToolExecStart(ctx context.Context, event *core.Event) bool {
+	// Execution is durable even when the start row was already emitted.
+	a.markAttemptCommitted()
+	if id := event.ToolCallID; id != "" {
+		if _, seen := a.seenToolStarts[id]; seen {
+			return true
+		}
+		a.seenToolStarts[id] = struct{}{}
+	}
+	info := childToolInfo(event.ToolName, event.ToolInfo, event.ParentToolCallID)
+	if !a.emit(ctx, ToolStartEvent(event.ToolCallID, event.ToolName, info, event.ToolArgs)) {
+		return false
+	}
+	// The code_mode wrapper's children carry the real effect count.
+	if !tools.IsCodeModeTool(event.ToolName) {
+		a.updateStats((*SessionStats).ToolStart)
+	}
+	return true
 }
 
 func (a *StreamAdapter) processReasoningDelta(ctx context.Context, event core.Event) bool {

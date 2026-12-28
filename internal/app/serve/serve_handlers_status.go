@@ -5,10 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/term-llm/term-llm/internal/app/serve/sessionactivity"
 	"github.com/term-llm/term-llm/internal/session"
@@ -53,15 +57,15 @@ func (s *serveServer) handleSessionsStatus(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	categories, err := parseSidebarSessionCategories(r.URL.Query().Get("categories"), false)
+	ctx, query := r.Context(), r.URL.Query()
+	categories, err := parseSidebarSessionCategories(query.Get("categories"), false)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	includeArchived := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_archived")), "1") ||
-		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_archived")), "true")
+	archived := strings.TrimSpace(query.Get("include_archived"))
 
-	requestedIDs, err := parseStatusSessionIDs(r.URL.Query().Get("ids"))
+	requestedIDs, err := parseStatusSessionIDs(query.Get("ids"))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -72,7 +76,7 @@ func (s *serveServer) handleSessionsStatus(w http.ResponseWriter, r *http.Reques
 		// The grouped sidebar pages older rows on demand; status polling is only a
 		// freshness hint and must remain cheap for long-lived stores.
 		Limit:            200,
-		Archived:         includeArchived,
+		Archived:         archived == "1" || strings.EqualFold(archived, "true"),
 		Categories:       categories,
 		SortByActivity:   true,
 		ExcludeSubagents: true,
@@ -82,297 +86,41 @@ func (s *serveServer) handleSessionsStatus(w http.ResponseWriter, r *http.Reques
 		// window); the caller already chose them, so no list filters apply.
 		listOptions = session.ListOptions{IDs: requestedIDs, Limit: -1, Archived: true, SortByActivity: true}
 	}
-	sessions, err := s.store.List(r.Context(), listOptions)
+	sessions, err := s.store.List(ctx, listOptions)
 	if err != nil {
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to list sessions")
 		return
 	}
 
-	// Running truth is shared with the voice session directory; see
-	// runningSessionDetail.
-	activeIDs, durableRunning := s.runningSessionDetail(r.Context())
+	// Running truth is shared with the voice session directory.
+	activeIDs, durableRunning := s.runningSessionDetail(ctx)
 	topLevelSessions := sessions
 	if requestedIDs != nil {
+		// An explicit lookup can include children, so don't treat its rows as top-level.
 		topLevelSessions = nil
 	}
-	activeChildParents := s.activeChildParents(r.Context(), activeIDs, topLevelSessions)
+	activity := sessionsStatusActivity{
+		running: activeIDs, durableRunning: durableRunning,
+		childParents: s.activeChildParents(ctx, activeIDs, topLevelSessions),
+	}
 	attentionStore, attentionSupported := session.AsAttentionStore(s.store)
 	_, interactionProjectionSupported := session.AsResponseRunInteractionStore(s.store)
-	durableInputRequired := make(map[string]session.AttentionItem)
 	if attentionSupported && interactionProjectionSupported {
-		durableInputRequired = sessionactivity.ListStatusAttention(r.Context(), attentionStore, session.AttentionKindInputRequired)
-	}
-
-	runtimeInteractions := make(map[string]serveInteractionSummary)
-	if s.sessionMgr != nil {
-		runtimeInteractions = s.sessionMgr.UnresolvedInteractionSummaries()
-	}
-	selected := strings.TrimSpace(r.URL.Query().Get("selected_session"))
-	criticalIDs := make(map[string]bool, len(activeIDs))
-	for id := range activeIDs {
-		criticalIDs[id] = true
-	}
-	for id := range activeChildParents {
-		criticalIDs[id] = true
+		activity.durableInputRequired = sessionactivity.ListStatusAttention(ctx, attentionStore, session.AttentionKindInputRequired)
 	}
 	var compactionIDs []string
 	if s.sessionMgr != nil {
+		activity.runtimeInteractions = s.sessionMgr.UnresolvedInteractionSummaries()
 		compactionIDs = s.sessionMgr.activeCompactionIDs()
 	}
-	for id := range runtimeInteractions {
-		criticalIDs[id] = true
-	}
-	listed := make(map[string]bool, len(sessions))
-	for _, sess := range sessions {
-		listed[sess.ID] = true
-	}
-	missing := make([]string, 0, len(criticalIDs))
-	for id := range criticalIDs {
-		if !listed[id] {
-			missing = append(missing, id)
-		}
-	}
-	if requestedIDs == nil && len(missing) > 0 {
-		// Ordinary active response/interaction rows retain the sidebar's
-		// top-level filter. Compaction has an independent exception below.
-		critical, listErr := s.store.List(r.Context(), session.ListOptions{
-			IDs:              missing,
-			Limit:            -1,
-			Archived:         true,
-			SortByActivity:   true,
-			ExcludeSubagents: true,
-		})
-		if listErr != nil {
-			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to load active sessions")
+	if requestedIDs == nil {
+		sessions, err = s.appendSidebarStatusSessions(ctx, sessions, activity, compactionIDs, strings.TrimSpace(query.Get("selected_session")))
+		if err != nil {
+			writeOpenAIError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
-		for _, sess := range critical {
-			if criticalIDs[sess.ID] && !listed[sess.ID] {
-				sessions = append(sessions, sess)
-				listed[sess.ID] = true
-			}
-		}
 	}
-
-	if requestedIDs != nil {
-		// An explicit ID set is not a sidebar projection: never append
-		// unrequested compaction rows.
-		compactionIDs = nil
-	}
-	compactions, listErr := s.compactionStatusSessions(r.Context(), compactionIDs, listed)
-	if listErr != nil {
-		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to load compacting sessions")
-		return
-	}
-	for _, sess := range compactions {
-		sessions = append(sessions, sess)
-		listed[sess.ID] = true
-	}
-
-	// An explicitly opened child transcript still needs status reconciliation
-	// and response-stream attachment, even though it is not a sidebar/Hub row.
-	if requestedIDs == nil && selected != "" && !listed[selected] {
-		selectedSessions, listErr := s.store.List(r.Context(), session.ListOptions{
-			IDs: []string{selected}, Limit: -1, Archived: true,
-		})
-		if listErr != nil {
-			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to load selected session")
-			return
-		}
-		sessions = append(sessions, selectedSessions...)
-	}
-
-	attentionBySession := make(map[string]session.AttentionState)
-	attentionBatchSupported := false
-	if attentionSupported {
-		ids := make([]string, 0, len(sessions))
-		for _, sess := range sessions {
-			ids = append(ids, sess.ID)
-		}
-		if batch, ok := session.AsAttentionBatchStore(s.store); ok {
-			attentionBatchSupported = true
-			if states, batchErr := batch.GetAttentionBatch(r.Context(), ids); batchErr == nil {
-				attentionBySession = states
-			} else {
-				log.Printf("[serve] status attention projection unavailable: %v", batchErr)
-			}
-		}
-	}
-
-	// transcript_updated_at remains for older cached clients and hub dashboards.
-	// Revision-aware clients use transcript_rev as the correctness signal.
-	type statusEntry struct {
-		Activity                 *serveSessionActivity `json:"activity"`
-		ID                       string                `json:"id"`
-		Number                   int64                 `json:"number,omitempty"`
-		ProjectID                string                `json:"project_id,omitempty"`
-		ProjectName              string                `json:"project_name,omitempty"`
-		ShortTitle               string                `json:"short_title"`
-		Name                     string                `json:"name,omitempty"`
-		TitleGenerated           bool                  `json:"title_generated"`
-		LongTitle                string                `json:"long_title"`
-		Pinned                   bool                  `json:"pinned,omitempty"`
-		ActiveRun                bool                  `json:"active_run,omitempty"`
-		ActiveChildren           bool                  `json:"active_children,omitempty"`
-		ActiveResponseID         string                `json:"active_response_id,omitempty"`
-		RunEpoch                 int64                 `json:"run_epoch,omitempty"`
-		StartedRev               int64                 `json:"started_rev,omitempty"`
-		StartedAt                int64                 `json:"started_at,omitempty"`
-		ClientMessageID          string                `json:"client_message_id,omitempty"`
-		AnchorRowID              int64                 `json:"anchor_row_id,omitempty"`
-		TranscriptRev            int64                 `json:"transcript_rev"`
-		MsgCount                 int                   `json:"message_count"`
-		LastMessageAt            int64                 `json:"last_message_at"`
-		TranscriptUpdatedAt      int64                 `json:"transcript_updated_at"`
-		AttentionStoreInstanceID string                `json:"attention_store_instance_id,omitempty"`
-		AttentionSeq             int64                 `json:"attention_seq,omitempty"`
-		AttentionResponseID      string                `json:"attention_response_id,omitempty"`
-		AttentionFinalRev        int64                 `json:"attention_final_rev,omitempty"`
-		SeenThroughSeq           int64                 `json:"seen_through_seq,omitempty"`
-		SeenRev                  int64                 `json:"seen_rev"`
-		SeenSource               string                `json:"seen_source,omitempty"`
-		AttentionUnseen          bool                  `json:"attention_unseen,omitempty"`
-		AttentionOutcome         string                `json:"attention_outcome,omitempty"`
-		AttentionTerminalAt      int64                 `json:"attention_terminal_at,omitempty"`
-		InteractionRequired      bool                  `json:"interaction_required"`
-		InteractionResponseID    string                `json:"interaction_response_id,omitempty"`
-		InteractionStateRev      int64                 `json:"interaction_state_rev,omitempty"`
-		PendingInteractionCount  int                   `json:"pending_interaction_count,omitempty"`
-		PendingInteractionKinds  []string              `json:"pending_interaction_kinds,omitempty"`
-		InteractionRequiredSince int64                 `json:"interaction_required_since,omitempty"`
-	}
-
-	result := make([]statusEntry, 0, len(sessions))
-	indexer, revisioned := s.transcriptIndexerForWeb()
-	summaryRevisions := false
-	if reporter, ok := s.store.(session.SessionSummaryTranscriptRevisionReporter); ok {
-		summaryRevisions = reporter.SessionSummariesIncludeTranscriptRev()
-	}
-	for _, sess := range sessions {
-		activity := s.sessionActivitySnapshot(sess.ID)
-		lastMessageAt := sess.LastMessageAt
-		if lastMessageAt.IsZero() {
-			lastMessageAt = sess.CreatedAt
-		}
-		transcriptUpdatedAt := sess.UpdatedAt
-		if transcriptUpdatedAt.IsZero() {
-			transcriptUpdatedAt = sess.CreatedAt
-		}
-		transcriptRev := sess.TranscriptRev
-		if revisioned && (!summaryRevisions || transcriptRev == 0) {
-			if rev, revErr := indexer.TranscriptRev(r.Context(), sess.ID); revErr == nil {
-				transcriptRev = rev
-			}
-		}
-		if activity != nil {
-			transcriptRev = max(transcriptRev, activity.TranscriptRev)
-		}
-		activeResponseID, startedRev, runEpoch, clientMessageID, anchorRowID := s.activeTranscriptRun(sess.ID)
-		startedAt := int64(0)
-		if s.responseRuns != nil {
-			if run := s.responseRuns.activeRun(sess.ID); run != nil && run.created > 0 {
-				startedAt = run.created * 1000
-			}
-		}
-		if durable, ok := durableRunning[sess.ID]; ok && activeResponseID == "" {
-			// A durable row owned by another/restarted process is authoritative for
-			// the running indicator, but this process cannot serve its event stream.
-			// Do not invite the browser to attach to a response ID it does not own.
-			startedRev = durable.StartedRev
-			startedAt = durable.StartedAt.UnixMilli()
-		}
-		var attention session.AttentionState
-		attentionTerminalAt := int64(0)
-		if attentionSupported {
-			attention = attentionBySession[sess.ID]
-			if !attentionBatchSupported {
-				attention, _ = attentionStore.GetAttention(r.Context(), sess.ID)
-			}
-			if !attention.TerminalAt.IsZero() {
-				attentionTerminalAt = attention.TerminalAt.UnixMilli()
-			}
-		}
-		var interactionRequired bool
-		var interactionResponseID string
-		var interactionStateRev int64
-		var pendingInteractionCount int
-		var pendingInteractionKinds []string
-		var interactionRequiredSince int64
-		if durable, ok := durableInputRequired[sess.ID]; ok {
-			interactionRequired = durable.InteractionRequired
-			interactionResponseID = durable.ResponseID
-			interactionStateRev = durable.InteractionStateRev
-			pendingInteractionCount = durable.PendingInteractionCount
-			pendingInteractionKinds = append([]string(nil), durable.PendingInteractionKinds...)
-			if !durable.InteractionRequiredSince.IsZero() {
-				interactionRequiredSince = durable.InteractionRequiredSince.UnixMilli()
-			}
-		}
-		if runtimeState, ok := runtimeInteractions[sess.ID]; ok {
-			interactionRequired = runtimeState.Count > 0
-			interactionResponseID = activeResponseID
-			interactionStateRev = 0
-			pendingInteractionCount = runtimeState.Count
-			pendingInteractionKinds = append([]string(nil), runtimeState.Kinds...)
-			if !runtimeState.RequiredSince.IsZero() {
-				interactionRequiredSince = runtimeState.RequiredSince.UnixMilli()
-			}
-		}
-		if s.responseRuns != nil {
-			if activeRun := s.responseRuns.activeRun(sess.ID); activeRun != nil {
-				state := activeRun.interactionState()
-				interactionRequired = state.Count > 0
-				interactionResponseID = state.ResponseID
-				interactionStateRev = state.Revision
-				pendingInteractionCount = state.Count
-				pendingInteractionKinds = append([]string(nil), state.Kinds...)
-				interactionRequiredSince = 0
-				if !state.RequiredSince.IsZero() {
-					interactionRequiredSince = state.RequiredSince.UnixMilli()
-				}
-			}
-		}
-		result = append(result, statusEntry{
-			Activity:                 activity,
-			ID:                       sess.ID,
-			Number:                   sess.Number,
-			ProjectID:                sess.ProjectID,
-			ProjectName:              sess.ProjectName,
-			ShortTitle:               sess.PreferredShortTitle(),
-			Name:                     sess.Name,
-			TitleGenerated:           isGeneratedTitle(sess.Name, sess.GeneratedShortTitle, sess.TitleSource),
-			LongTitle:                sess.PreferredLongTitle(),
-			Pinned:                   sess.Pinned,
-			ActiveRun:                activeIDs[sess.ID],
-			ActiveChildren:           activeChildParents[sess.ID],
-			ActiveResponseID:         activeResponseID,
-			RunEpoch:                 runEpoch,
-			StartedRev:               startedRev,
-			StartedAt:                startedAt,
-			ClientMessageID:          clientMessageID,
-			AnchorRowID:              anchorRowID,
-			TranscriptRev:            transcriptRev,
-			MsgCount:                 sess.MessageCount,
-			LastMessageAt:            lastMessageAt.UnixMilli(),
-			TranscriptUpdatedAt:      transcriptUpdatedAt.UnixMilli(),
-			AttentionStoreInstanceID: attention.StoreInstanceID,
-			AttentionSeq:             attention.LatestAttentionSeq,
-			AttentionResponseID:      attention.ResponseID,
-			AttentionFinalRev:        attention.FinalRev,
-			SeenThroughSeq:           attention.SeenThroughSeq,
-			SeenRev:                  attention.SeenRev,
-			SeenSource:               attention.SeenSource,
-			AttentionUnseen:          attention.Unseen,
-			AttentionOutcome:         string(attention.Outcome),
-			AttentionTerminalAt:      attentionTerminalAt,
-			InteractionRequired:      interactionRequired,
-			InteractionResponseID:    interactionResponseID,
-			InteractionStateRev:      interactionStateRev,
-			PendingInteractionCount:  pendingInteractionCount,
-			PendingInteractionKinds:  pendingInteractionKinds,
-			InteractionRequiredSince: interactionRequiredSince,
-		})
-	}
+	result := s.projectSessionsStatus(ctx, sessions, activity, attentionStore)
 
 	body, _ := json.Marshal(map[string]any{"sessions": result})
 
@@ -390,6 +138,253 @@ func (s *serveServer) handleSessionsStatus(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+// sessionsStatusActivity holds the activity snapshots shared by sidebar expansion
+// and row projection. A live response is rechecked when each row is built.
+type sessionsStatusActivity struct {
+	running, childParents                map[string]bool
+	durableRunning, durableInputRequired map[string]session.AttentionItem
+	runtimeInteractions                  map[string]serveInteractionSummary
+}
+
+// appendSidebarStatusSessions extends the bounded sidebar window in priority
+// order. Explicit ID lookups never use this expansion.
+func (s *serveServer) appendSidebarStatusSessions(ctx context.Context, sessions []session.SessionSummary, activity sessionsStatusActivity, compactionIDs []string, selected string) ([]session.SessionSummary, error) {
+	critical := make(map[string]bool, len(activity.running))
+	maps.Copy(critical, activity.running)
+	maps.Copy(critical, activity.childParents)
+	for id := range activity.runtimeInteractions {
+		critical[id] = true
+	}
+	listed := make(map[string]bool, len(sessions))
+	for _, sess := range sessions {
+		listed[sess.ID] = true
+		delete(critical, sess.ID)
+	}
+	if len(critical) > 0 {
+		// Ordinary active runs and interactions retain the top-level filter.
+		rows, err := s.store.List(ctx, session.ListOptions{
+			IDs: slices.AppendSeq(make([]string, 0, len(critical)), maps.Keys(critical)), Limit: -1, Archived: true,
+			SortByActivity: true, ExcludeSubagents: true,
+		})
+		if err != nil {
+			return nil, errors.New("failed to load active sessions")
+		}
+		for _, sess := range rows {
+			if !critical[sess.ID] {
+				continue
+			}
+			sessions = append(sessions, sess)
+			listed[sess.ID] = true
+			delete(critical, sess.ID)
+		}
+	}
+
+	compactions, err := s.compactionStatusSessions(ctx, compactionIDs, listed)
+	if err != nil {
+		return nil, errors.New("failed to load compacting sessions")
+	}
+	for _, sess := range compactions {
+		sessions = append(sessions, sess)
+		listed[sess.ID] = true
+	}
+	if selected == "" || listed[selected] {
+		return sessions, nil
+	}
+	// An explicitly opened child still needs reconciliation and response-stream
+	// attachment even though it is not a sidebar/Hub row.
+	rows, err := s.store.List(ctx, session.ListOptions{IDs: []string{selected}, Limit: -1, Archived: true})
+	if err != nil {
+		return nil, errors.New("failed to load selected session")
+	}
+	return append(sessions, rows...), nil
+}
+
+// statusAttention returns either batched attention or a store for per-row reads.
+// A batch failure leaves attention empty; it must not fan out into extra reads.
+func (s *serveServer) statusAttention(ctx context.Context, attention session.AttentionStore, sessions []session.SessionSummary) (map[string]session.AttentionState, session.AttentionStore) {
+	if attention == nil {
+		return nil, nil
+	}
+	batch, ok := session.AsAttentionBatchStore(s.store)
+	if !ok {
+		return nil, attention
+	}
+	ids := make([]string, 0, len(sessions))
+	for _, sess := range sessions {
+		ids = append(ids, sess.ID)
+	}
+	states, err := batch.GetAttentionBatch(ctx, ids)
+	if err != nil {
+		log.Printf("[serve] status attention projection unavailable: %v", err)
+		return nil, nil
+	}
+	return states, nil
+}
+
+// transcript_updated_at remains for older cached clients and hub dashboards.
+// Revision-aware clients use transcript_rev as the correctness signal.
+type sessionsStatusEntry struct {
+	Activity                 *serveSessionActivity `json:"activity"`
+	ID                       string                `json:"id"`
+	Number                   int64                 `json:"number,omitempty"`
+	ProjectID                string                `json:"project_id,omitempty"`
+	ProjectName              string                `json:"project_name,omitempty"`
+	ShortTitle               string                `json:"short_title"`
+	Name                     string                `json:"name,omitempty"`
+	TitleGenerated           bool                  `json:"title_generated"`
+	LongTitle                string                `json:"long_title"`
+	Pinned                   bool                  `json:"pinned,omitempty"`
+	ActiveRun                bool                  `json:"active_run,omitempty"`
+	ActiveChildren           bool                  `json:"active_children,omitempty"`
+	ActiveResponseID         string                `json:"active_response_id,omitempty"`
+	RunEpoch                 int64                 `json:"run_epoch,omitempty"`
+	StartedRev               int64                 `json:"started_rev,omitempty"`
+	StartedAt                int64                 `json:"started_at,omitempty"`
+	ClientMessageID          string                `json:"client_message_id,omitempty"`
+	AnchorRowID              int64                 `json:"anchor_row_id,omitempty"`
+	TranscriptRev            int64                 `json:"transcript_rev"`
+	MsgCount                 int                   `json:"message_count"`
+	LastMessageAt            int64                 `json:"last_message_at"`
+	TranscriptUpdatedAt      int64                 `json:"transcript_updated_at"`
+	AttentionStoreInstanceID string                `json:"attention_store_instance_id,omitempty"`
+	AttentionSeq             int64                 `json:"attention_seq,omitempty"`
+	AttentionResponseID      string                `json:"attention_response_id,omitempty"`
+	AttentionFinalRev        int64                 `json:"attention_final_rev,omitempty"`
+	SeenThroughSeq           int64                 `json:"seen_through_seq,omitempty"`
+	SeenRev                  int64                 `json:"seen_rev"`
+	SeenSource               string                `json:"seen_source,omitempty"`
+	AttentionUnseen          bool                  `json:"attention_unseen,omitempty"`
+	AttentionOutcome         string                `json:"attention_outcome,omitempty"`
+	AttentionTerminalAt      int64                 `json:"attention_terminal_at,omitempty"`
+	InteractionRequired      bool                  `json:"interaction_required"`
+	InteractionResponseID    string                `json:"interaction_response_id,omitempty"`
+	InteractionStateRev      int64                 `json:"interaction_state_rev,omitempty"`
+	PendingInteractionCount  int                   `json:"pending_interaction_count,omitempty"`
+	PendingInteractionKinds  []string              `json:"pending_interaction_kinds,omitempty"`
+	InteractionRequiredSince int64                 `json:"interaction_required_since,omitempty"`
+}
+
+func (s *serveServer) projectSessionsStatus(ctx context.Context, sessions []session.SessionSummary, activitySources sessionsStatusActivity, attentionStore session.AttentionStore) []sessionsStatusEntry {
+	attentionBySession, unbatchedAttention := s.statusAttention(ctx, attentionStore, sessions)
+	result := make([]sessionsStatusEntry, 0, len(sessions))
+	indexer, _ := s.transcriptIndexerForWeb()
+	summaryRevisions := false
+	if reporter, ok := s.store.(session.SessionSummaryTranscriptRevisionReporter); ok {
+		summaryRevisions = reporter.SessionSummariesIncludeTranscriptRev()
+	}
+	for _, sess := range sessions {
+		activity := s.sessionActivitySnapshot(sess.ID)
+		transcriptRev := sess.TranscriptRev
+		if indexer != nil && (!summaryRevisions || transcriptRev == 0) {
+			if rev, revErr := indexer.TranscriptRev(ctx, sess.ID); revErr == nil {
+				transcriptRev = rev
+			}
+		}
+		if activity != nil {
+			transcriptRev = max(transcriptRev, activity.TranscriptRev)
+		}
+		activeResponseID, startedRev, runEpoch, clientMessageID, anchorRowID := s.activeTranscriptRun(sess.ID)
+		startedAt := int64(0)
+		if run := s.responseRuns.activeRun(sess.ID); run != nil && run.created > 0 {
+			startedAt = run.created * 1000
+		}
+		if durable, ok := activitySources.durableRunning[sess.ID]; ok && activeResponseID == "" {
+			// A durable row owned by another/restarted process is authoritative for
+			// the running indicator, but this process cannot serve its event stream.
+			// Do not invite the browser to attach to a response ID it does not own.
+			startedRev = durable.StartedRev
+			startedAt = durable.StartedAt.UnixMilli()
+		}
+		attention := attentionBySession[sess.ID]
+		if unbatchedAttention != nil {
+			attention, _ = unbatchedAttention.GetAttention(ctx, sess.ID)
+		}
+		entry := sessionsStatusEntry{
+			Activity:                 activity,
+			ID:                       sess.ID,
+			Number:                   sess.Number,
+			ProjectID:                sess.ProjectID,
+			ProjectName:              sess.ProjectName,
+			ShortTitle:               sess.PreferredShortTitle(),
+			Name:                     sess.Name,
+			TitleGenerated:           isGeneratedTitle(sess.Name, sess.GeneratedShortTitle, sess.TitleSource),
+			LongTitle:                sess.PreferredLongTitle(),
+			Pinned:                   sess.Pinned,
+			ActiveRun:                activitySources.running[sess.ID],
+			ActiveChildren:           activitySources.childParents[sess.ID],
+			ActiveResponseID:         activeResponseID,
+			RunEpoch:                 runEpoch,
+			StartedRev:               startedRev,
+			StartedAt:                startedAt,
+			ClientMessageID:          clientMessageID,
+			AnchorRowID:              anchorRowID,
+			TranscriptRev:            transcriptRev,
+			MsgCount:                 sess.MessageCount,
+			LastMessageAt:            statusMillis(sess.LastMessageAt, sess.CreatedAt),
+			TranscriptUpdatedAt:      statusMillis(sess.UpdatedAt, sess.CreatedAt),
+			AttentionStoreInstanceID: attention.StoreInstanceID,
+			AttentionSeq:             attention.LatestAttentionSeq,
+			AttentionResponseID:      attention.ResponseID,
+			AttentionFinalRev:        attention.FinalRev,
+			SeenThroughSeq:           attention.SeenThroughSeq,
+			SeenRev:                  attention.SeenRev,
+			SeenSource:               attention.SeenSource,
+			AttentionUnseen:          attention.Unseen,
+			AttentionOutcome:         string(attention.Outcome),
+			AttentionTerminalAt:      optionalStatusMillis(attention.TerminalAt),
+		}
+		runtime, hasRuntime := activitySources.runtimeInteractions[sess.ID]
+		// Recheck the active run after attention reads: a live run can now
+		// supersede an older snapshot, including by clearing pending input.
+		entry.projectInteraction(s.responseRuns.activeRun(sess.ID), runtime, hasRuntime, activitySources.durableInputRequired[sess.ID])
+		result = append(result, entry)
+	}
+	return result
+}
+
+func (entry *sessionsStatusEntry) projectInteraction(activeRun *responseRun, runtime serveInteractionSummary, hasRuntime bool, durable session.AttentionItem) {
+	var state session.ResponseRunInteractionState
+	switch {
+	case activeRun != nil:
+		state = activeRun.interactionState()
+		entry.InteractionRequired = state.Count > 0
+	case hasRuntime:
+		state = session.ResponseRunInteractionState{
+			ResponseID: entry.ActiveResponseID, Count: runtime.Count, Kinds: runtime.Kinds, RequiredSince: runtime.RequiredSince,
+		}
+		// Runtime summaries without a timestamp retain the durable start time.
+		if state.RequiredSince.IsZero() {
+			state.RequiredSince = durable.InteractionRequiredSince
+		}
+		entry.InteractionRequired = state.Count > 0
+	default:
+		state = session.ResponseRunInteractionState{
+			ResponseID: durable.ResponseID, Revision: durable.InteractionStateRev, Count: durable.PendingInteractionCount,
+			Kinds: durable.PendingInteractionKinds, RequiredSince: durable.InteractionRequiredSince,
+		}
+		entry.InteractionRequired = durable.InteractionRequired
+	}
+	entry.InteractionResponseID = state.ResponseID
+	entry.InteractionStateRev = state.Revision
+	entry.PendingInteractionCount = state.Count
+	entry.PendingInteractionKinds = slices.Clone(state.Kinds)
+	entry.InteractionRequiredSince = optionalStatusMillis(state.RequiredSince)
+}
+
+func statusMillis(value, fallback time.Time) int64 {
+	if value.IsZero() {
+		value = fallback
+	}
+	return value.UnixMilli()
+}
+
+func optionalStatusMillis(value time.Time) int64 {
+	if value.IsZero() {
+		return 0
+	}
+	return value.UnixMilli()
 }
 
 // runningSessionIDs is the running-session truth shared by HTTP status polling

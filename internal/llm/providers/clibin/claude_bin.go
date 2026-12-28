@@ -932,109 +932,30 @@ func (p *ClaudeBinProvider) handleClaudeLine(
 		return err
 	}
 
+	output := claudeLineOutput{
+		send:                  send,
+		sawTextDelta:          sawTextDelta,
+		assistantFallbackText: assistantFallbackText,
+		lastUsage:             lastUsage,
+		handledTerminalResult: handledTerminalResult,
+	}
 	switch baseMsg.Type {
 	case "system":
 		return p.handleClaudeSystemLine(line, ephemeral, debug, send)
-
 	case "stream_event":
-		// Handle streaming text deltas
-		var streamEvent claudeStreamEvent
-		if err := json.Unmarshal([]byte(line), &streamEvent); err != nil {
-			return nil
-		}
-		if streamEvent.Event.Type == "content_block_delta" &&
-			streamEvent.Event.Delta.Type == "text_delta" &&
-			streamEvent.Event.Delta.Text != "" {
-			if err := send.Send(core.Event{Type: core.EventTextDelta, Text: streamEvent.Event.Delta.Text}); err != nil {
-				return err
-			}
-			if sawTextDelta != nil {
-				*sawTextDelta = true
-			}
-		}
-		if err := handleClaudeThinking(streamEvent.Event, thinking, send); err != nil {
-			return err
-		}
-
+		return output.handleStreamEvent(line, thinking)
 	case "streamlined_text":
-		var streamlinedMsg claudeStreamlinedTextMessage
-		if err := json.Unmarshal([]byte(line), &streamlinedMsg); err != nil {
-			return nil
+		var msg claudeStreamlinedTextMessage
+		if err := json.Unmarshal([]byte(line), &msg); err == nil {
+			return output.sendTextDelta(msg.Text)
 		}
-		if streamlinedMsg.Text != "" {
-			if err := send.Send(core.Event{Type: core.EventTextDelta, Text: streamlinedMsg.Text}); err != nil {
-				return err
-			}
-			if sawTextDelta != nil {
-				*sawTextDelta = true
-			}
-		}
-
 	case "assistant":
 		bufferClaudeAssistantFallback(line, assistantFallbackText)
-
 	case "rate_limit_event":
 		recordClaudeRateLimits(ctx, line)
-
 	case "result":
-		var resultMsg claudeResultMessage
-		if err := json.Unmarshal([]byte(line), &resultMsg); err == nil {
-			permissionDenied := resultMsg.hasPermissionDenial()
-			nativeInterrupted := resultMsg.Subtype == claudeResultSubtypeInterrupted && p.interruptSent.Swap(false)
-			if nativeInterrupted && handledTerminalResult != nil {
-				*handledTerminalResult = true
-			}
-			// Claude Code owns the tool loop, so exhausting its turn budget ends
-			// the run here rather than in the engine. Warn like the engine's own
-			// budget does and let the turn complete: the work already streamed is
-			// real, and failing the stream would strand the resume boundary behind
-			// messages Claude Code has already accepted.
-			maxTurnsReached := resultMsg.Subtype == claudeResultSubtypeMaxTurns
-			if maxTurnsReached {
-				if handledTerminalResult != nil {
-					*handledTerminalResult = true
-				}
-				if err := send.Send(core.Event{Type: core.EventPhase, Text: maxTurnsExceededWarning}); err != nil {
-					return err
-				}
-			}
-			// Check for API errors (rate limits, auth issues, etc.). Claude Code
-			// reports permission denials as terminal result errors too; surface
-			// those as model-visible text so the conversation can fail gracefully.
-			if err := resultMsg.failure(permissionDenied || maxTurnsReached || nativeInterrupted); err != nil {
-				return err
-			}
-
-			fallbackText := ""
-			if permissionDenied {
-				fallbackText = resultMsg.permissionDenialText()
-			} else if assistantFallbackText != nil {
-				fallbackText = strings.TrimSpace(*assistantFallbackText)
-			}
-			if fallbackText == "" {
-				fallbackText = strings.TrimSpace(resultMsg.Result)
-			}
-			if permissionDenied && fallbackText == "" {
-				fallbackText = "Claude Code denied a tool call before term-llm could execute it."
-			}
-			if permissionDenied && handledTerminalResult != nil {
-				*handledTerminalResult = true
-			}
-			if sawTextDelta != nil && !*sawTextDelta && fallbackText != "" {
-				if err := send.Send(core.Event{Type: core.EventTextDelta, Text: fallbackText}); err != nil {
-					return err
-				}
-				*sawTextDelta = true
-			}
-			*lastUsage = &core.Usage{
-				InputTokens:       resultMsg.Usage.InputTokens,
-				OutputTokens:      resultMsg.Usage.OutputTokens,
-				CachedInputTokens: resultMsg.Usage.CacheReadInputTokens,
-				CacheWriteTokens:  resultMsg.Usage.CacheCreationInputTokens,
-			}
-		}
+		return p.handleClaudeResultLine(line, output)
 	}
-
 	return nil
 }
 
@@ -1278,33 +1199,10 @@ func (p *ClaudeBinProvider) renderConversationParts(messages []core.Message) []s
 				pendingDev += text
 			}
 		case core.RoleUser:
-			var userParts []string
-			if pendingDev != "" {
-				userParts = append(userParts, fmt.Sprintf("<developer>\n%s\n</developer>", pendingDev))
-				pendingDev = ""
-			}
-			for _, part := range msg.Parts {
-				switch part.Type {
-				case core.PartText, core.PartFile:
-					if part.Text != "" {
-						userParts = append(userParts, part.Text)
-					}
-				case core.PartImage:
-					// Prefer an existing filesystem path; otherwise materialise the
-					// base64 data into a temp file so Claude CLI can read the image.
-					path := part.ImagePath
-					if path == "" && part.ImageData != nil && part.ImageData.Base64 != "" {
-						path = p.imageDataToTempFile(part.ImageData.MediaType, part.ImageData.Base64)
-					}
-					if path != "" {
-						userParts = append(userParts, path)
-					}
-				}
-			}
-			text := strings.Join(userParts, "\n")
-			if text != "" {
+			if text := p.renderClaudeReplayUser(msg.Parts, pendingDev); text != "" {
 				conversationParts = append(conversationParts, "User: "+text)
 			}
+			pendingDev = ""
 		case core.RoleAssistant:
 			text := core.CollectTextParts(msg.Parts)
 			for _, part := range msg.Parts {
@@ -1317,18 +1215,46 @@ func (p *ClaudeBinProvider) renderConversationParts(messages []core.Message) []s
 				conversationParts = append(conversationParts, "Assistant: "+text)
 			}
 		case core.RoleTool:
-			for _, part := range msg.Parts {
-				if part.Type == core.PartToolResult && part.ToolResult != nil {
-					// Keep flattened history textual; final-turn images are emitted as native blocks.
-					content := core.ToolResultTextContent(part.ToolResult)
-					conversationParts = append(conversationParts,
-						fmt.Sprintf("Tool result (%s): %s", claudeReplayToolName(part.ToolResult.Name), content))
-				}
-			}
+			conversationParts = appendClaudeReplayToolResults(conversationParts, msg.Parts)
 		}
 	}
-
 	return conversationParts
+}
+
+func (p *ClaudeBinProvider) renderClaudeReplayUser(parts []core.Part, pendingDev string) string {
+	var userParts []string
+	if pendingDev != "" {
+		userParts = append(userParts, fmt.Sprintf("<developer>\n%s\n</developer>", pendingDev))
+	}
+	for _, part := range parts {
+		var text string
+		switch part.Type {
+		case core.PartText, core.PartFile:
+			text = part.Text
+		case core.PartImage:
+			// Prefer a filesystem path; otherwise materialise base64 data for Claude CLI.
+			text = part.ImagePath
+			if text == "" && part.ImageData != nil && part.ImageData.Base64 != "" {
+				text = p.imageDataToTempFile(part.ImageData.MediaType, part.ImageData.Base64)
+			}
+		}
+		if text != "" {
+			userParts = append(userParts, text)
+		}
+	}
+	return strings.Join(userParts, "\n")
+}
+
+func appendClaudeReplayToolResults(lines []string, parts []core.Part) []string {
+	for _, part := range parts {
+		if part.Type != core.PartToolResult || part.ToolResult == nil {
+			continue
+		}
+		// Keep flattened history textual; final-turn images are emitted as native blocks.
+		content := core.ToolResultTextContent(part.ToolResult)
+		lines = append(lines, fmt.Sprintf("Tool result (%s): %s", claudeReplayToolName(part.ToolResult.Name), content))
+	}
+	return lines
 }
 
 // claudeReplayToolName spells stored tool names as Claude Code sees them through MCP.

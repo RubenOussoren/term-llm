@@ -696,88 +696,76 @@ func (s *SQLiteStore) sessionCategoryFilter(categories []string) (string, []any)
 
 // List queries a page of session summaries.
 func (s *SQLiteStore) List(ctx context.Context, opts ListOptions) ([]SessionSummary, error) {
-	cacheWriteCol := "0"
-	if s.hasCacheWriteTokens {
-		cacheWriteCol = "s.cache_write_tokens"
+	query, args, err := s.sessionListQuery(opts)
+	if err != nil {
+		return nil, err
 	}
-	originCol := "'tui'"
-	if s.hasOrigin {
-		originCol = "COALESCE(NULLIF(TRIM(s.origin), ''), 'tui')"
+	if query == "" {
+		return []SessionSummary{}, nil
 	}
-	generatedShortCol := "''"
-	generatedLongCol := "''"
-	titleSourceCol := "''"
-	if s.hasGeneratedTitles {
-		generatedShortCol = "s.generated_short_title"
-		generatedLongCol = "s.generated_long_title"
-		titleSourceCol = "s.title_source"
+	rows, err := s.queryDB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query sessions: %w", err)
 	}
-	lastMessageAtCol := "NULL"
-	if s.hasLastMessageAt {
-		lastMessageAtCol = "s.last_message_at"
-	}
-	lastUserMessageAtCol := "NULL"
-	if s.hasLastUserMessageAt {
-		lastUserMessageAtCol = "s.last_user_message_at"
-	}
-	goalCol := "NULL"
-	if s.hasGoal {
-		goalCol = "s.goal"
-	}
-	shareCol := "NULL"
-	if s.hasShare {
-		shareCol = "s.share"
-	}
-	messageCountCol := s.conversationMessageCountSelectSQL("s")
-	worktreeDirCol := "''"
-	if s.hasWorktreeDir {
-		worktreeDirCol = "COALESCE(s.worktree_dir, '')"
-	}
-	projectIDCol := "''"
-	projectNameCol := "''"
-	projectJoin := ""
-	if s.hasProjectID {
-		projectIDCol = "COALESCE(s.project_id, '')"
-		if s.hasProjectsTable {
-			projectNameCol = "COALESCE(p.name, '')"
-			projectJoin = " LEFT JOIN projects p ON p.id = s.project_id"
-		}
-	}
-	transcriptRevCol := "0"
-	if s.hasTranscriptRev {
-		transcriptRevCol = "COALESCE(s.transcript_rev, 0)"
-	}
-	fromClause := listSessionSource(opts)
-	branchCols, branchJoins := s.branchParentProjection("s.id")
-	query := `
-		SELECT s.id, s.number, s.name, s.summary, ` + generatedShortCol + `, ` + generatedLongCol + `, ` + titleSourceCol + `,
-		       s.provider, COALESCE(s.provider_key, ''), s.model, s.mode, ` + originCol + `, COALESCE(s.agent, ''), s.archived, ` + s.pinnedSelectCols("s") + `, s.created_at, s.updated_at, ` + lastMessageAtCol + `, ` + lastUserMessageAtCol + `,
-		       ` + messageCountCol + ` as message_count, ` + transcriptRevCol + ` as transcript_rev,
-		       s.user_turns, s.llm_turns, s.tool_calls, s.input_tokens, s.cached_input_tokens, ` + cacheWriteCol + `, s.output_tokens, s.status, s.tags, COALESCE(s.cwd, ''), ` + worktreeDirCol + `, ` + projectIDCol + `, ` + projectNameCol + `, ` + goalCol + `, ` + shareCol + `, ` + s.createdByColumn("s") + `, ` + branchCols + `, ` + s.activeTimeColumns("s.") + `
-		` + fromClause + projectJoin + branchJoins + `
-		WHERE 1=1`
-	args := []any{}
-	query, args = s.filterCreatedBy(query, args, opts.CreatedBy)
+	defer rows.Close()
+	return scanSessionSummaries(rows, opts.SortByActivity)
+}
 
+// sessionListSelect supplies one expression per scan destination, even on legacy read-only schemas.
+func (s *SQLiteStore) sessionListSelect(opts ListOptions) string {
+	column := func(present bool, expr, fallback string) string {
+		if present {
+			return expr
+		}
+		return fallback
+	}
+	titles := column(s.hasGeneratedTitles, "s.generated_short_title, s.generated_long_title, s.title_source", "'', '', ''")
+	origin := column(s.hasOrigin, "COALESCE(NULLIF(TRIM(s.origin), ''), 'tui')", "'tui'")
+	lastMessageAt := column(s.hasLastMessageAt, "s.last_message_at", "NULL")
+	lastUserMessageAt := column(s.hasLastUserMessageAt, "s.last_user_message_at", "NULL")
+	transcriptRev := column(s.hasTranscriptRev, "COALESCE(s.transcript_rev, 0)", "0")
+	cacheWrite := column(s.hasCacheWriteTokens, "s.cache_write_tokens", "0")
+	worktreeDir := column(s.hasWorktreeDir, "COALESCE(s.worktree_dir, '')", "''")
+	projectID := column(s.hasProjectID, "COALESCE(s.project_id, '')", "''")
+	projectName, projectJoin := "''", ""
+	if s.hasProjectID && s.hasProjectsTable {
+		projectName = "COALESCE(p.name, '')"
+		projectJoin = " LEFT JOIN projects p ON p.id = s.project_id"
+	}
+	goal := column(s.hasGoal, "s.goal", "NULL")
+	share := column(s.hasShare, "s.share", "NULL")
+	branchCols, branchJoins := s.branchParentProjection("s.id")
+	return `
+		SELECT s.id, s.number, s.name, s.summary, ` + titles + `,
+		       s.provider, COALESCE(s.provider_key, ''), s.model, s.mode, ` + origin + `, COALESCE(s.agent, ''), s.archived, ` + s.pinnedSelectCols("s") + `, s.created_at, s.updated_at, ` + lastMessageAt + `, ` + lastUserMessageAt + `,
+		       ` + s.conversationMessageCountSelectSQL("s") + ` as message_count, ` + transcriptRev + ` as transcript_rev,
+		       s.user_turns, s.llm_turns, s.tool_calls, s.input_tokens, s.cached_input_tokens, ` + cacheWrite + `, s.output_tokens, s.status, s.tags, COALESCE(s.cwd, ''), ` + worktreeDir + `, ` + projectID + `, ` + projectName + `, ` + goal + `, ` + share + `, ` + s.createdByColumn("s") + `, ` + branchCols + `, ` + s.activeTimeColumns("s.") + `
+		` + listSessionSource(opts) + projectJoin + branchJoins + `
+		WHERE 1=1`
+}
+
+// sessionListQuery returns an empty query when a filter cannot match any session,
+// before validating the activity cursor or opening a database query.
+func (s *SQLiteStore) sessionListQuery(opts ListOptions) (string, []any, error) {
+	if opts.ProjectID != "" && !s.hasProjectID {
+		return "", nil, nil
+	}
+	query, args := s.filterCreatedBy(s.sessionListSelect(opts), nil, opts.CreatedBy)
 	if len(opts.IDs) > 0 {
 		seen := make(map[string]struct{}, len(opts.IDs))
-		placeholders := make([]string, 0, len(opts.IDs))
-		for _, rawID := range opts.IDs {
-			id := strings.TrimSpace(rawID)
-			if id == "" {
-				continue
-			}
-			if _, duplicate := seen[id]; duplicate {
+		for _, raw := range opts.IDs {
+			id := strings.TrimSpace(raw)
+			_, duplicate := seen[id]
+			if id == "" || duplicate {
 				continue
 			}
 			seen[id] = struct{}{}
-			placeholders = append(placeholders, "?")
 			args = append(args, id)
 		}
-		if len(placeholders) == 0 {
-			return []SessionSummary{}, nil
+		if len(seen) == 0 {
+			return "", nil, nil
 		}
-		query += " AND s.id IN (" + strings.Join(placeholders, ",") + ")"
+		query += " AND s.id IN (" + strings.Repeat("?,", len(seen)-1) + "?)"
 	}
 
 	if opts.ParentID != "" {
@@ -786,47 +774,27 @@ func (s *SQLiteStore) List(ctx context.Context, opts ListOptions) ([]SessionSumm
 	} else if opts.ExcludeSubagents {
 		query += " AND s.parent_id IS NULL"
 	}
-	if opts.Name != "" {
-		query += " AND s.name = ?"
-		args = append(args, opts.Name)
-	}
-	if opts.Provider != "" {
-		query += " AND s.provider = ?"
-		args = append(args, opts.Provider)
-	}
-	if opts.Model != "" {
-		query += " AND s.model = ?"
-		args = append(args, opts.Model)
-	}
-	if opts.Mode != "" {
-		query += " AND s.mode = ?"
-		args = append(args, string(opts.Mode))
-	}
-	if agent := strings.TrimSpace(opts.Agent); agent != "" {
-		query += " AND COALESCE(NULLIF(TRIM(s.agent), ''), 'default') = ?"
-		args = append(args, agent)
-	}
-	if opts.Status != "" {
-		query += " AND s.status = ?"
-		args = append(args, string(opts.Status))
-	}
-	if opts.Tag != "" {
-		// Substring match on comma-separated tags
-		query += " AND (',' || s.tags || ',' LIKE '%,' || ? || ',%')"
-		args = append(args, opts.Tag)
-	}
-	if opts.ProjectID != "" {
-		if !s.hasProjectID {
-			return []SessionSummary{}, nil
+	for _, filter := range [...]struct{ value, predicate string }{
+		{opts.Name, "s.name = ?"},
+		{opts.Provider, "s.provider = ?"},
+		{opts.Model, "s.model = ?"},
+		{string(opts.Mode), "s.mode = ?"},
+		{strings.TrimSpace(opts.Agent), "COALESCE(NULLIF(TRIM(s.agent), ''), 'default') = ?"},
+		{string(opts.Status), "s.status = ?"},
+		{opts.Tag, "(',' || s.tags || ',' LIKE '%,' || ? || ',%')"},
+		{opts.ProjectID, "s.project_id = ?"},
+	} {
+		if filter.value != "" {
+			query += " AND " + filter.predicate
+			args = append(args, filter.value)
 		}
-		query += " AND s.project_id = ?"
-		args = append(args, opts.ProjectID)
-	} else if opts.NoProject && s.hasProjectID {
+	}
+	if opts.ProjectID == "" && opts.NoProject && s.hasProjectID {
 		query += " AND s.project_id IS NULL"
 	}
 	cursorClause, cursorArgs, err := s.projectCursorClause(opts.ProjectCursor, opts)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	query += cursorClause
 	args = append(args, cursorArgs...)
@@ -845,7 +813,7 @@ func (s *SQLiteStore) List(ctx context.Context, opts ListOptions) ([]SessionSumm
 
 	limit := opts.Limit
 	if limit == 0 {
-		limit = 50 // Default
+		limit = 50
 	}
 	if limit < 0 {
 		query += " LIMIT -1"
@@ -857,13 +825,10 @@ func (s *SQLiteStore) List(ctx context.Context, opts ListOptions) ([]SessionSumm
 		query += " OFFSET ?"
 		args = append(args, opts.Offset)
 	}
+	return query, args, nil
+}
 
-	rows, err := s.queryDB().QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query sessions: %w", err)
-	}
-	defer rows.Close()
-
+func scanSessionSummaries(rows *sql.Rows, sortByActivity bool) ([]SessionSummary, error) {
 	var results []SessionSummary
 	// Reuse scan destinations across rows and append a copy of each summary.
 	var sum SessionSummary
@@ -881,59 +846,33 @@ func (s *SQLiteStore) List(ctx context.Context, opts ListOptions) ([]SessionSumm
 			return nil, fmt.Errorf("scan session summary: %w", err)
 		}
 		sum.PinOrder = pinOrderValue(sum.Pinned, pinOrder)
-		if lastMessageAt.Valid {
+		// Activity cursors must capture the same fallback as the ORDER BY and keyset predicate.
+		switch {
+		case lastMessageAt.Valid:
 			sum.LastMessageAt = lastMessageAt.Time
-		} else if opts.SortByActivity && lastUserMessageAt.Valid {
-			// Cursor encoding must receive the exact fallback value used by the
-			// activity ORDER BY and keyset predicate.
+		case sortByActivity && lastUserMessageAt.Valid:
 			sum.LastMessageAt = lastUserMessageAt.Time
-		} else if opts.SortByActivity {
+		case sortByActivity:
 			sum.LastMessageAt = sum.CreatedAt
 		}
-		if number.Valid {
-			sum.Number = number.Int64
-		}
-		if generatedShortTitle.Valid {
-			sum.GeneratedShortTitle = generatedShortTitle.String
-		}
-		if generatedLongTitle.Valid {
-			sum.GeneratedLongTitle = generatedLongTitle.String
-		}
-		if titleSource.Valid {
-			sum.TitleSource = SessionTitleSource(titleSource.String)
-		}
-		if mode.Valid {
-			sum.Mode = SessionMode(mode.String)
-		}
+		// NullString and NullInt64 reset their values to zero when scanning NULL.
+		sum.Number = number.Int64
+		sum.GeneratedShortTitle = generatedShortTitle.String
+		sum.GeneratedLongTitle = generatedLongTitle.String
+		sum.TitleSource = SessionTitleSource(titleSource.String)
+		sum.Mode = SessionMode(mode.String)
+		sum.Origin = OriginTUI
 		if origin.Valid {
 			sum.Origin = SessionOrigin(origin.String)
-		} else {
-			sum.Origin = OriginTUI
 		}
-		if status.Valid {
-			sum.Status = SessionStatus(status.String)
-		}
-		if tags.Valid {
-			sum.Tags = tags.String
-		}
-		if cwd.Valid {
-			sum.CWD = cwd.String
-		}
-		if worktreeDir.Valid {
-			sum.WorktreeDir = worktreeDir.String
-		}
-		if projectID.Valid {
-			sum.ProjectID = projectID.String
-		}
-		if projectName.Valid {
-			sum.ProjectName = projectName.String
-		}
-		if goal := parseGoalJSONString(goalRaw); goal != nil {
-			sum.Goal = goal
-		}
-		if share := parseShareJSONString(shareRaw); share != nil {
-			sum.Share = share
-		}
+		sum.Status = SessionStatus(status.String)
+		sum.Tags = tags.String
+		sum.CWD = cwd.String
+		sum.WorktreeDir = worktreeDir.String
+		sum.ProjectID = projectID.String
+		sum.ProjectName = projectName.String
+		sum.Goal = parseGoalJSONString(goalRaw)
+		sum.Share = parseShareJSONString(shareRaw)
 		results = append(results, sum)
 	}
 	return results, rows.Err()

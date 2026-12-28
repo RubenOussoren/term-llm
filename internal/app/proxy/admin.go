@@ -246,16 +246,11 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 	if s.exchangeAPI(w, r, path) || s.payloadDebugAPI(w, r, path) || s.providerConfigAPI(w, r, path) {
 		return
 	}
-	if s.moneyAPI(w, r, path) || s.pricingAPI(w, r, path) || s.nativeUsageAPI(w, r, path) || s.relayPreviewAPI(w, r, path) {
+	if s.moneyAPI(w, r, path) || s.pricingAPI(w, r, path) || s.nativeUsageAPI(w, r, path) || s.relayPreviewAPI(w, r, path) ||
+		s.providerAdminAPI(w, r, path, sess) {
 		return
 	}
 	switch {
-	case (path == "chatgpt/setup" || path == "grok/setup" || path == "copilot/setup") && (r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete):
-		s.deviceSetupAPI(w, r, sess, strings.TrimSuffix(path, "/setup"))
-	case path == "claude/setup" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
-		s.nativeSetupAPI(w, r, claudeSetup)
-	case path == "agy/setup" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
-		s.nativeSetupAPI(w, r, agySetup)
 	case path == "accounts" && (r.Method == "GET" || r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE"):
 		s.accountsAPI(w, r, sess)
 	case path == "admin-keys" && r.Method == http.MethodPost:
@@ -264,65 +259,16 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 		s.revokeAdminKey(w, r, sess)
 	case path == "state" && r.Method == "GET":
 		s.state(w, sess)
-	case path == "provider-test" && r.Method == http.MethodPost:
-		s.providerDraftAPI(w, r)
-	case path == "providers" && r.Method == http.MethodPost:
-		s.createProvider(w, r)
-	case strings.HasPrefix(path, "providers/") && strings.HasSuffix(path, "/test") && r.Method == http.MethodPost:
-		s.providerCheckAPI(w, r, strings.TrimSuffix(strings.TrimPrefix(path, "providers/"), "/test"))
-	case strings.HasPrefix(path, "providers/") && strings.HasSuffix(path, "/spend-limit"):
-		s.spendLimitAPI(w, r, strings.TrimSuffix(strings.TrimPrefix(path, "providers/"), "/spend-limit"))
-	case strings.HasPrefix(path, "providers/") && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
-		s.changeProvider(w, r, strings.TrimPrefix(path, "providers/"))
 	case path == "defaults" && r.Method == http.MethodPut:
 		s.updateDefaults(w, r)
 	case path == "strip-request-headers" && r.Method == http.MethodPut:
 		s.updateStripRequestHeaders(w, r)
 	case path == "config" && r.Method == "PUT":
-		var in struct {
-			Revision           int64                `json:"revision"`
-			Routes             []Route              `json:"routes"`
-			Providers          map[string]Provider  `json:"providers"`
-			Defaults           map[string]string    `json:"defaults"`
-			Secrets            map[string]SecretRef `json:"secrets"`
-			Money              *MoneySettings       `json:"money,omitempty"`
-			ProviderConfigYAML map[string]string    `json:"provider_config_yaml,omitempty"`
-		}
-		if readJSON(w, r, &in) {
-			money, err := s.currentMoneySettings(r.Context())
-			if err != nil {
-				fail(w, 503, "Money settings unavailable; configuration unchanged")
-				return
-			}
-			if in.Money != nil {
-				money = *in.Money
-			}
-			s.commitConfig(w, Config{Routes: in.Routes, Providers: in.Providers, Defaults: in.Defaults, Secrets: in.Secrets, Money: money}, in.Revision, in.ProviderConfigYAML)
-		}
+		s.updateConfig(w, r)
 	case path == "import" && r.Method == "POST":
 		s.importYAML(w, r)
 	case path == "export" && r.Method == "GET":
-		s.mu.RLock()
-		exported := s.snap.config
-		money, err := s.currentMoneySettingsLocked(r.Context())
-		if err != nil {
-			s.mu.RUnlock()
-			fail(w, 503, "Money settings unavailable; export unavailable")
-			return
-		}
-		exported.Money = money
-		b, err := exported.ExportYAML()
-		if s.mcp.Present() {
-			b = append([]byte("# MCP providers, credentials and approvals are local to Bridge and omitted.\n"), b...)
-		}
-		s.mu.RUnlock()
-		if err != nil {
-			fail(w, 500, "Export unavailable")
-			return
-		}
-		w.Header().Set("Content-Type", "application/yaml")
-		w.Header().Set("Content-Disposition", `attachment; filename="proxy.yaml"`)
-		w.Write(b)
+		s.exportConfig(w, r)
 	case path == "reload" && r.Method == "POST":
 		s.reload(w)
 	case path == "secrets" && (r.Method == "PUT" || r.Method == "DELETE"):
@@ -334,10 +280,39 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 	case (path == "requests" || path == "requests/export") && r.Method == "GET":
 		s.requests(w, r, path == "requests/export")
 	case path == "logout" && r.Method == "POST":
-		if sess.bearer { // the gateway or caller owns the header; nothing to end here
-			jsonReply(w, 200, map[string]bool{"ok": true})
-			return
-		}
+		s.logout(w, r, sess)
+	default:
+		fail(w, 404, "Unknown administration endpoint or method")
+	}
+}
+
+func (s *Service) providerAdminAPI(w http.ResponseWriter, r *http.Request, path string, sess session) bool {
+	id, providerPath := strings.CutPrefix(path, "providers/")
+	switch {
+	case (path == "chatgpt/setup" || path == "grok/setup" || path == "copilot/setup") && (r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete):
+		s.deviceSetupAPI(w, r, sess, strings.TrimSuffix(path, "/setup"))
+	case path == "claude/setup" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		s.nativeSetupAPI(w, r, claudeSetup)
+	case path == "agy/setup" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		s.nativeSetupAPI(w, r, agySetup)
+	case path == "provider-test" && r.Method == http.MethodPost:
+		s.providerDraftAPI(w, r)
+	case path == "providers" && r.Method == http.MethodPost:
+		s.createProvider(w, r)
+	case providerPath && strings.HasSuffix(path, "/test") && r.Method == http.MethodPost:
+		s.providerCheckAPI(w, r, strings.TrimSuffix(id, "/test"))
+	case providerPath && strings.HasSuffix(path, "/spend-limit"):
+		s.spendLimitAPI(w, r, strings.TrimSuffix(id, "/spend-limit"))
+	case providerPath && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
+		s.changeProvider(w, r, id)
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *Service) logout(w http.ResponseWriter, r *http.Request, sess session) {
+	if !sess.bearer { // the gateway or caller owns the header; nothing to end for bearer sessions
 		if s.passkey != nil {
 			s.passkeyLogout(w, r, sess)
 			return
@@ -348,11 +323,10 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 			s.authMu.Unlock()
 		}
 		http.SetCookie(w, &http.Cookie{Name: "tlp_admin", Path: "/_proxy/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-		jsonReply(w, 200, map[string]bool{"ok": true})
-	default:
-		fail(w, 404, "Unknown administration endpoint or method")
 	}
+	jsonReply(w, 200, map[string]bool{"ok": true})
 }
+
 func (s *Service) state(w http.ResponseWriter, sess session) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -427,6 +401,54 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 		return
 	}
 	jsonReply(w, 200, map[string]any{"mcp": mcp, "mcp_unavailable": s.mcp.Unavailable(), "has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "pricing_fetched_at": pricing.FetchedAt(s.pricing), "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "exchanges": s.snap.config.Exchanges, "exchange_status": s.snap.exchangeStatus(), "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
+}
+
+func (s *Service) updateConfig(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Revision           int64                `json:"revision"`
+		Routes             []Route              `json:"routes"`
+		Providers          map[string]Provider  `json:"providers"`
+		Defaults           map[string]string    `json:"defaults"`
+		Secrets            map[string]SecretRef `json:"secrets"`
+		Money              *MoneySettings       `json:"money,omitempty"`
+		ProviderConfigYAML map[string]string    `json:"provider_config_yaml,omitempty"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	money, err := s.currentMoneySettings(r.Context())
+	if err != nil {
+		fail(w, 503, "Money settings unavailable; configuration unchanged")
+		return
+	}
+	if in.Money != nil {
+		money = *in.Money
+	}
+	s.commitConfig(w, Config{Routes: in.Routes, Providers: in.Providers, Defaults: in.Defaults, Secrets: in.Secrets, Money: money}, in.Revision, in.ProviderConfigYAML)
+}
+
+func (s *Service) exportConfig(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	exported := s.snap.config
+	money, err := s.currentMoneySettingsLocked(r.Context())
+	if err != nil {
+		s.mu.RUnlock()
+		fail(w, 503, "Money settings unavailable; export unavailable")
+		return
+	}
+	exported.Money = money
+	b, err := exported.ExportYAML()
+	if s.mcp.Present() {
+		b = append([]byte("# MCP providers, credentials and approvals are local to Bridge and omitted.\n"), b...)
+	}
+	s.mu.RUnlock()
+	if err != nil {
+		fail(w, 500, "Export unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/yaml")
+	w.Header().Set("Content-Disposition", `attachment; filename="proxy.yaml"`)
+	w.Write(b)
 }
 
 // The caller holds s.mu while checking and committing a config mutation.

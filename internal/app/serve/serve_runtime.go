@@ -1402,14 +1402,19 @@ func (rt *serveRuntime) applyRequestAllowedTools(req *core.Request) func() {
 	}
 }
 
-func (rt *serveRuntime) acquireRootCheckoutRunLease(ctx context.Context, req core.Request) (func(), error) {
-	leaseDir := strings.TrimSpace(req.WorkingDir)
+// runWorkingDir uses the runtime's restored session/worktree binding for both
+// local tools and local CLI providers when the runtime has an explicit base directory.
+func (rt *serveRuntime) runWorkingDir(fallback string) string {
 	if rt.toolMgr != nil {
 		if baseDir := strings.TrimSpace(rt.toolMgr.BaseDir()); baseDir != "" {
-			leaseDir = baseDir
+			return baseDir
 		}
 	}
-	release, err := processRootCheckoutLeases.acquireRun(ctx, leaseDir)
+	return fallback
+}
+
+func (rt *serveRuntime) acquireRootCheckoutRunLease(ctx context.Context, req core.Request) (func(), error) {
+	release, err := processRootCheckoutLeases.acquireRun(ctx, rt.runWorkingDir(strings.TrimSpace(req.WorkingDir)))
 	if err != nil {
 		return nil, fmt.Errorf("wait for root checkout mutation: %w", err)
 	}
@@ -1593,7 +1598,6 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		return serveRunResult{}, err
 	}
 	var activityReservation *tools.SharedShellActivity
-	activityCommitted := false
 	if setup := serveRuntimeSetupFromContext(ctx); setup != nil {
 		defer rt.engine.ScopeCodeModules()()
 		if err := setup(&req); err != nil {
@@ -1605,28 +1609,9 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	req.EnableToolDiscovery = req.EnableToolDiscovery || rt.mcpManager != nil
 	restoreAllowedTools := rt.applyRequestAllowedTools(&req)
 	defer restoreAllowedTools()
-	rt.Touch()
-	persisted := rt.ensurePersistedSession(ctx, req.SessionID, inputMessages)
-	if rt.store != nil && req.SessionID != "" && !persisted {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return serveRunResult{}, fmt.Errorf("%w: %w", errServeSessionPersistence, ctxErr)
-		}
-		return serveRunResult{}, errServeSessionPersistence
-	}
-	if persisted {
-		rt.persistStatus(ctx, req.SessionID, session.StatusActive)
-	}
-	if !rt.borrowedEngine {
-		scratchwire.BindRuntime(rt.modelPolicyConfig, rt.store, req.SessionID, stateful && persisted && !req.Ephemeral, rt.provider, rt.engine, rt.toolMgr)
-	}
-	if !stateful {
-		// Borrowed engines are session-scoped resources owned by their caller
-		// (notably the chat TUI); keep their provider continuation state.
-		if !rt.borrowedEngine {
-			rt.engine.ResetConversation()
-		}
-		rt.history = nil
-		rt.historyPersisted = false
+	persisted, err := rt.initializeRunSession(ctx, &req, stateful, inputMessages)
+	if err != nil {
+		return serveRunResult{}, err
 	}
 	if stateful && !replaceHistory && hasUserMessage(inputMessages) {
 		if err := rt.prepareDurableRetryActivity(ctx, req.SessionID, inputMessages, collaborationBinding, activityController); err != nil {
@@ -1635,8 +1620,7 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		rt.dropTrailingUserHistory(ctx, inputMessages)
 	}
 
-	rushInitial := rushFromContext(ctx)
-	runSpec := serveRunSpec{stateful: stateful, persisted: persisted, replaceHistory: replaceHistory, batchInitial: collaborationBinding.Required || rushInitial != nil}
+	runSpec := serveRunSpec{stateful: stateful, persisted: persisted, replaceHistory: replaceHistory, batchInitial: rushFromContext(ctx) != nil || collaborationBinding.Required}
 	historyPreparation, err := rt.prepareAdmittedRunHistory(ctx, &runSpec, &req, inputMessages)
 	if err != nil {
 		rt.persistRunError(ctx, req.SessionID, persisted && !errors.Is(err, session.ErrResponseRunLeaseLost), err)
@@ -1644,9 +1628,6 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	}
 	baseHistory := historyPreparation.baseHistory
 	inputMessages = historyPreparation.inputMessages
-	replacingExistingHistory := historyPreparation.replacingExisting
-	injectedPlatform := historyPreparation.injectedPlatform
-	restoreReplaceHistory := historyPreparation.restore
 	turnIndex := countUserMessages(baseHistory)
 
 	if stateful && !replaceHistory && hasUserMessage(inputMessages) && collaborationBinding.Required {
@@ -1656,7 +1637,7 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		}
 	}
 	defer func() {
-		if activityReservation != nil && !activityCommitted && activityController != nil {
+		if activityReservation != nil && activityController != nil {
 			activityController.ReleaseActivity(context.Background(), req.SessionID, activityReservation.ID)
 		}
 	}()
@@ -1690,45 +1671,21 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 
 	messages, systemPromptInjected := rt.turnMessages(baseHistory, inputMessages)
 	req.Messages = rt.projectSessionPrompt(messages)
-	// The runtime's restored session/worktree binding is authoritative for both
-	// local tools and local CLI providers. Keep caller-supplied values only when
-	// this runtime has no explicit base directory.
-	if rt.toolMgr != nil {
-		if baseDir := strings.TrimSpace(rt.toolMgr.BaseDir()); baseDir != "" {
-			req.WorkingDir = baseDir
-		}
-	}
+	req.WorkingDir = rt.runWorkingDir(req.WorkingDir)
 
-	// Re-set each run in case the request selects a different model than the
-	// runtime default, matching the TUI's per-turn context management behavior.
+	// Match the TUI's per-turn context management when the request changes models.
 	rt.configureContextManagementForRequest(req)
 
-	persistence := newServeRunPersistence(rt, req.SessionID, turnIndex, runSpec, baseHistory, inputMessages, systemPromptInjected && runSpec.idleOpeningRowID == 0, injectedPlatform)
-	if !persistence.persistInitial(ctx, replacingExistingHistory) {
+	persistence := newServeRunPersistence(rt, req.SessionID, turnIndex, runSpec, baseHistory, inputMessages, systemPromptInjected && runSpec.idleOpeningRowID == 0, historyPreparation.injectedPlatform)
+	if !persistence.openInputBoundary(ctx, runCtx, messages, historyPreparation.replacingExisting) {
 		rt.persistRunError(ctx, req.SessionID, persisted, errServeSessionPersistence)
 		return serveRunResult{}, errServeSessionPersistence
 	}
-	persistence.mu.Lock()
-	initialBoundaryPublished := true
-	if run := responseRunFromContext(runCtx); run != nil && persistence.appendOnlyPersisted {
-		initialBoundaryPublished = persistence.lastAppendResult.Complete && persistence.lastAppendResult.LastRowID > 0 && run.setInitialDurableBoundary(persistence.lastAppendResult.LastRowID)
-	}
-	persistence.mu.Unlock()
-	if (collaborationBinding.Required || rushInitial != nil) && !replaceHistory {
-		if persistence.initialPersisted && !initialBoundaryPublished {
-			rt.history = append([]core.Message(nil), core.StripEphemeralMessages(messages)...)
-			rt.historyPersisted = true
+	if activityReservation != nil {
+		if err := activityController.CommitActivity(ctx, req.SessionID, activityReservation.ID); err != nil {
+			return serveRunResult{}, err
 		}
-		if !persistence.initialPersisted || !initialBoundaryPublished {
-			rt.persistRunError(ctx, req.SessionID, persisted, errServeSessionPersistence)
-			return serveRunResult{}, errServeSessionPersistence
-		}
-		if activityReservation != nil {
-			if err := activityController.CommitActivity(ctx, req.SessionID, activityReservation.ID); err != nil {
-				return serveRunResult{}, err
-			}
-			activityCommitted = true
-		}
+		activityReservation = nil // The committed range no longer needs releasing.
 	}
 	if stateful {
 		// Side questions see only durable input. Publish the messages and provider
@@ -1742,22 +1699,15 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		return serveRunResult{}, err
 	}
 
-	// Keep runtime-owned history in sync with engine compaction. The engine only
-	// replaces its in-flight request; without this callback serve/web would later
-	// rebuild snapshots from stale persistence.baseHistory/persistence.inputMessages/persistence.produced and
-	// resurrect the pre-compaction context.
+	// Keep runtime history in sync when the engine compacts the in-flight request.
 	rt.pendingCompactions.Reset()
-	rt.engine.SetCompactionCallback(func(cbCtx context.Context, result *engine.CompactionResult) error {
-		return persistence.applyCompaction(cbCtx, result)
-	})
+	rt.engine.SetCompactionCallback(persistence.applyCompaction)
 	defer rt.engine.SetCompactionCallback(nil)
 
 	// Persist an in-run model/effort transition as an ordered transcript boundary.
 	// The engine invokes this only after the preceding turn callback has committed
 	// and before the target provider turn can produce output.
-	rt.engine.SetRuntimeSwitchCallback(func(cbCtx context.Context, change engine.RuntimeSwitch) error {
-		return persistence.persistRuntimeSwitch(cbCtx, change)
-	})
+	rt.engine.SetRuntimeSwitchCallback(persistence.persistRuntimeSwitch)
 	defer rt.engine.SetRuntimeSwitchCallback(nil)
 
 	// Snapshot fires before each EventToolCall so partial content survives a
@@ -1781,11 +1731,9 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	result := serveRunResult{}
 	var runErr error
 	defer func() {
-		persistence.reconcileFailure(ctx, runCtx, runErr, result.Text.String(), restoreReplaceHistory)
+		persistence.reconcileFailure(ctx, runCtx, runErr, result.Text.String(), historyPreparation.restore)
 	}()
 
-	var streamErr error
-	var suspensionHandled bool
 	// Judge the stop by how the stream ended, not at defer time: a request
 	// context cancelled after the turn completed must not interrupt children,
 	// even while the engine is still cleaning up after EventDone.
@@ -1799,13 +1747,10 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		}
 		return nil
 	}
-	result, streamErr, suspensionHandled = rt.consumeRunStream(runCtx, ctx, req, persistence, trackDone)
+	result, streamErr, suspensionHandled := rt.consumeRunStream(runCtx, ctx, req, persistence, trackDone)
 	runErr = streamErr
-	if streamErr != nil && runCtx.Err() != nil && !sawDone {
-		streamStopped = true
-	} else if sawDone {
-		completedTurn = true
-	}
+	streamStopped = streamErr != nil && runCtx.Err() != nil && !sawDone
+	completedTurn = sawDone
 	if streamErr != nil {
 		if suspensionHandled {
 			var suspended *engine.SuspendedError
@@ -1821,6 +1766,57 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	// tool boundary, queued steering were never submitted to the provider and
 	// must remain cancellable/pending for UI recovery or explicit follow-up.
 	return persistence.finalizeSuccess(ctx, runCtx, req, result), nil
+}
+
+// initializeRunSession hydrates the durable session and resets per-turn state
+// for stateless runs before any history or provider continuation is selected.
+func (rt *serveRuntime) initializeRunSession(ctx context.Context, req *core.Request, stateful bool, input []core.Message) (bool, error) {
+	rt.Touch()
+	persisted := rt.ensurePersistedSession(ctx, req.SessionID, input)
+	if rt.store != nil && req.SessionID != "" && !persisted {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, fmt.Errorf("%w: %w", errServeSessionPersistence, ctxErr)
+		}
+		return false, errServeSessionPersistence
+	}
+	if persisted {
+		rt.persistStatus(ctx, req.SessionID, session.StatusActive)
+	}
+	if !rt.borrowedEngine {
+		scratchwire.BindRuntime(rt.modelPolicyConfig, rt.store, req.SessionID, stateful && persisted && !req.Ephemeral, rt.provider, rt.engine, rt.toolMgr)
+		// Borrowed engines are session-scoped; retain their provider continuation.
+		if !stateful {
+			rt.engine.ResetConversation()
+		}
+	}
+	if !stateful {
+		rt.history, rt.historyPersisted = nil, false
+	}
+	return persisted, nil
+}
+
+// openInputBoundary persists input before dispatch. Collaboration and rush
+// turns require both durable input and a published boundary before proceeding.
+func (p *serveRunPersistence) openInputBoundary(ctx, runCtx context.Context, messages []core.Message, replacingExisting bool) bool {
+	if !p.persistInitial(ctx, replacingExisting) {
+		return false
+	}
+	p.mu.Lock()
+	published := true
+	if run := responseRunFromContext(runCtx); run != nil && p.appendOnlyPersisted {
+		last := p.lastAppendResult
+		published = last.Complete && last.LastRowID > 0 && run.setInitialDurableBoundary(last.LastRowID)
+	}
+	p.mu.Unlock()
+	if !p.batchInitial || p.replaceHistory {
+		return true
+	}
+	if p.initialPersisted && !published {
+		// A retry must see the durable input even if publication failed.
+		p.rt.history = append([]core.Message(nil), core.StripEphemeralMessages(messages)...)
+		p.rt.historyPersisted = true
+	}
+	return p.initialPersisted && published
 }
 
 func (rt *serveRuntime) accumulateRunEvent(ctx context.Context, persistence *serveRunPersistence, event core.Event, result *serveRunResult) (bool, error) {

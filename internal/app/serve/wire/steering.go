@@ -32,51 +32,42 @@ func SteeringCanonical(w io.Writer) bool {
 func NormalizeSteeringObject(v any, canonical bool) any {
 	switch value := v.(type) {
 	case map[string]any:
+		// Each pair lists the legacy spelling first.
+		aliases := [...][2]string{
+			{"interjection_id", "steering_id"},
+			{"interjection_status", "steering_status"},
+			{"pending_interjections", "pending_steering"},
+			{"pending_interjection", "pending_steering_text"},
+		}
+		from, to := 0, 1
+		omit := "pending_steering_text"
+		if !canonical {
+			from, to = 1, 0
+			omit = "active_rush"
+		}
 		out := make(map[string]any, len(value))
 		for key, item := range value {
 			newKey := key
-			pairs := [][2]string{{"interjection_id", "steering_id"}, {"interjection_status", "steering_status"}, {"pending_interjections", "pending_steering"}, {"pending_interjection", "pending_steering_text"}}
-			for _, p := range pairs {
-				if canonical && key == p[0] {
-					newKey = p[1]
-				}
-				if !canonical && key == p[1] {
-					newKey = p[0]
+			for _, alias := range aliases {
+				if key == alias[from] {
+					newKey = alias[to]
+					break
 				}
 			}
-			// Message content, tool arguments and arbitrary user data are opaque.
 			switch key {
 			case "content", "parts", "arguments", "input", "output", "message", "text":
+				// Message content, tool arguments and arbitrary user data are opaque.
 				out[newKey] = item
-			default:
-				out[newKey] = NormalizeSteeringObject(item, canonical)
-			}
-			if key == "type" || key == "event" || key == "interrupt_state" || key == "action" {
+				continue
+			case "type", "event", "interrupt_state", "action":
 				if text, ok := item.(string); ok {
-					if canonical {
-						switch text {
-						case "response.interjection":
-							text = "response.steering"
-						case "interject":
-							text = "steer"
-						}
-					} else {
-						switch text {
-						case "response.steering":
-							text = "response.interjection"
-						case "steer":
-							text = "interject"
-						}
-					}
-					out[newKey] = text
+					out[newKey] = projectSteeringToken(text, canonical)
+					continue
 				}
 			}
+			out[newKey] = NormalizeSteeringObject(item, canonical)
 		}
-		if canonical {
-			delete(out, "pending_steering_text")
-		} else {
-			delete(out, "active_rush")
-		}
+		delete(out, omit)
 		return out
 	case []any:
 		out := make([]any, len(value))
@@ -88,6 +79,22 @@ func NormalizeSteeringObject(v any, canonical bool) any {
 		return v
 	}
 }
+
+func projectSteeringToken(text string, canonical bool) string {
+	switch {
+	case canonical && text == "response.interjection":
+		return "response.steering"
+	case canonical && text == "interject":
+		return "steer"
+	case !canonical && text == "response.steering":
+		return "response.interjection"
+	case !canonical && text == "steer":
+		return "interject"
+	default:
+		return text
+	}
+}
+
 func SteeringJSON(w io.Writer, payload any) ([]byte, error) {
 	b, err := json.Marshal(payload)
 	if err != nil {

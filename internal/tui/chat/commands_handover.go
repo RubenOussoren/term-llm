@@ -65,121 +65,46 @@ func (m *Model) cmdHandover(args []string) (tea.Model, tea.Cmd) {
 		return m.showSystemMessage(fmt.Sprintf("Agent @%s not found.", agentName))
 	}
 
-	// Handover results are intermediate context documents. The target agent's
-	// actual system prompt is resolved during executeHandover via the same pipeline
-	// used to start a new chat session.
-
-	// Determine handover mode from the current (source) agent
 	mode := ""
 	if m.currentAgent != nil {
 		mode = m.currentAgent.HandoverMode
 	}
-
 	sourceAgent := m.agentName
 	if sourceAgent == "" {
 		sourceAgent = "default"
 	}
 
-	// Target-declared script takes precedence over source's handover mode, but it
-	// only runs after the user explicitly confirms the handover.
-	if strings.TrimSpace(targetAgent.HandoverScript) != "" {
-		preview := pendingTargetScriptPreview(targetAgent)
-		result := engine.HandoverFromFile(preview, transientHandoverSystemPrompt, sourceAgent, targetAgent.Name)
+	// Previews carry context only. executeHandover resolves the target's actual
+	// system prompt through the same pipeline as a new chat session.
+	preview := func(doc string) (tea.Model, tea.Cmd) {
+		result := engine.HandoverFromFile(doc, transientHandoverSystemPrompt, sourceAgent, targetAgent.Name)
 		return m, func() tea.Msg {
 			return handoverDoneMsg{result: result, agentName: agentName, providerStr: providerStr}
 		}
 	}
 
-	// Light mode: use last assistant message as handover context
-	if mode == "light" {
+	switch {
+	case strings.TrimSpace(targetAgent.HandoverScript) != "":
+		// The target script takes precedence but only runs after confirmation.
+		return preview(pendingTargetScriptPreview(targetAgent))
+	case mode == "light":
 		doc := m.lastAssistantMessage()
 		if doc == "" {
 			doc = "(No assistant response to hand over.)"
 		}
-		result := engine.HandoverFromFile(doc, transientHandoverSystemPrompt, sourceAgent, targetAgent.Name)
-		return m, func() tea.Msg {
-			return handoverDoneMsg{
-				result:      result,
-				agentName:   agentName,
-				providerStr: providerStr,
-			}
-		}
-	}
-
-	// Script mode (source-side): run source agent's handover_script
-	if mode == "script" {
-		script := ""
-		if m.currentAgent != nil {
-			script = m.currentAgent.HandoverScript
-		}
-		if script == "" {
+		return preview(doc)
+	case mode == "script":
+		if m.currentAgent.HandoverScript == "" {
 			return m.showSystemMessage("Agent has handover_mode: script but no handover_script configured.")
 		}
 		return m.startHandoverScriptHandover(m.currentAgent, sourceAgent, targetAgent, providerStr, false, "")
-	}
-
-	// File mode: use this session's pinned handover document. Legacy prompts
-	// without a pinned assignment retain the latest-file fallback.
-	if mode == "file" || (mode == "" && m.currentAgent != nil && m.currentAgent.EnableHandover) {
-		handoverDir := ""
-		pinnedPath := ""
-		pathPinned := false
-		if m.currentAgent != nil && m.currentAgent.EnableHandover {
-			if path, dir, pinned, err := m.resolveHandoverPath(m.currentSystemPromptText()); err == nil {
-				pinnedPath, handoverDir, pathPinned = path, dir, pinned
-			}
+	case (mode == "file" || mode == "") && m.currentAgent != nil && m.currentAgent.EnableHandover:
+		doc, err := m.readHandoverDocument(sourceAgent, mode == "file")
+		if err != nil {
+			return m.showSystemMessage(err.Error())
 		}
-		if handoverDir != "" {
-			// When the prompt assigns a path, never fall back to scanning — a
-			// newer .md from a concurrent session must not shadow this session's
-			// plan, even while ours is empty, missing, or ambiguous.
-			var latestFile string
-			var latestInfo os.FileInfo
-			if pathPinned {
-				if pinnedPath != "" {
-					if info, err := os.Stat(pinnedPath); err == nil {
-						latestFile, latestInfo = pinnedPath, info
-					}
-				}
-			} else {
-				latestFile, latestInfo = findLatestHandoverFile(handoverDir)
-			}
-			if latestFile != "" && latestInfo.Size() > 0 {
-				// Check freshness: file must have been modified after the session started
-				sessionStart := time.Time{}
-				if m.sess != nil {
-					sessionStart = m.sess.CreatedAt
-				}
-				stale := !sessionStart.IsZero() && latestInfo.ModTime().Before(sessionStart)
-				if stale && mode == "file" {
-					// Explicit file mode — hard fail on stale file
-					return m.showSystemMessage(fmt.Sprintf(
-						"Handover file %s exists but predates this session (last modified %s).\n"+
-							"Ask the agent to update it, or remove it to use LLM compression.",
-						latestFile, latestInfo.ModTime().Format("2006-01-02 15:04")))
-				}
-				if !stale {
-					content, readErr := os.ReadFile(latestFile)
-					if readErr == nil && len(content) > 0 {
-						result := engine.HandoverFromFile(string(content), transientHandoverSystemPrompt, sourceAgent, targetAgent.Name)
-						return m, func() tea.Msg {
-							return handoverDoneMsg{
-								result:      result,
-								agentName:   agentName,
-								providerStr: providerStr,
-							}
-						}
-					}
-				}
-				// Auto mode with stale file: fall through to LLM compression
-			}
-			// File mode was explicitly set but no handover file found — warn
-			if mode == "file" {
-				return m.showSystemMessage(fmt.Sprintf(
-					"Agent @%s has handover_mode: file but no .md files found in %s.\n"+
-						"Ask the agent to write the handover document first.",
-					sourceAgent, handoverDir))
-			}
+		if doc != "" {
+			return preview(doc)
 		}
 	}
 
@@ -187,14 +112,7 @@ func (m *Model) cmdHandover(args []string) (tea.Model, tea.Cmd) {
 	// boundary shared with /compact, excluding history hidden by prior compaction.
 	currentSystemPrompt, llmMessages := m.snapshotActiveHelperConversation()
 	if len(llmMessages) < 2 {
-		result := engine.HandoverFromFile("(No prior conversation to hand over.)", transientHandoverSystemPrompt, sourceAgent, targetAgent.Name)
-		return m, func() tea.Msg {
-			return handoverDoneMsg{
-				result:      result,
-				agentName:   agentName,
-				providerStr: providerStr,
-			}
-		}
+		return preview("(No prior conversation to hand over.)")
 	}
 
 	compactConfig := m.helperCompactionConfig()
@@ -277,6 +195,49 @@ func (m *Model) currentSystemPromptText() string {
 		}
 	}
 	return ""
+}
+
+// readHandoverDocument returns an empty document for the compression fallback.
+// Explicit file mode instead reports stale or unavailable files in a resolved directory.
+func (m *Model) readHandoverDocument(sourceAgent string, explicit bool) (string, error) {
+	path, dir, pinned, err := m.resolveHandoverPath(m.currentSystemPromptText())
+	if err != nil || dir == "" {
+		return "", nil
+	}
+
+	var info os.FileInfo
+	if pinned {
+		// Never substitute another session's document for a pinned assignment,
+		// even if this session's path is missing, empty, or ambiguous.
+		if path != "" {
+			info, _ = os.Stat(path)
+		}
+	} else {
+		path, info = findLatestHandoverFile(dir)
+	}
+
+	if info != nil && info.Size() > 0 {
+		stale := m.sess != nil && !m.sess.CreatedAt.IsZero() && info.ModTime().Before(m.sess.CreatedAt)
+		if stale {
+			if !explicit {
+				return "", nil
+			}
+			return "", fmt.Errorf(
+				"Handover file %s exists but predates this session (last modified %s).\n"+
+					"Ask the agent to update it, or remove it to use LLM compression.",
+				path, info.ModTime().Format("2006-01-02 15:04"))
+		}
+		if content, err := os.ReadFile(path); err == nil && len(content) > 0 {
+			return string(content), nil
+		}
+	}
+	if explicit {
+		return "", fmt.Errorf(
+			"Agent @%s has handover_mode: file but no .md files found in %s.\n"+
+				"Ask the agent to write the handover document first.",
+			sourceAgent, dir)
+	}
+	return "", nil
 }
 
 // findLatestHandoverFile scans dir for .md files and returns the path and

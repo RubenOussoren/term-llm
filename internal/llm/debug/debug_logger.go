@@ -397,37 +397,11 @@ func (l *Logger) LogEvent(event Event) {
 		EventType: string(event.Type),
 	}
 
-	// Add event-specific data
 	switch event.Type {
 	case EventTextDelta:
 		entry.Data = map[string]string{"text": event.Text}
 	case EventReasoningDelta:
-		data := map[string]any{}
-		data["reasoning_kind"] = NormalizeReasoningKind(event.ReasoningKind)
-		if event.ReasoningIndex != 0 {
-			data["reasoning_index"] = event.ReasoningIndex
-		}
-		if event.ReasoningFinal {
-			data["reasoning_final"] = true
-		}
-		if event.Text != "" {
-			text := event.Text
-			if len(text) > 500 {
-				text = text[:500] + "...[truncated]"
-			}
-			data["text"] = text
-			data["text_len"] = len(event.Text)
-		}
-		if event.ReasoningItemID != "" {
-			data["reasoning_item_id"] = event.ReasoningItemID
-		}
-		if event.ReasoningEncryptedContent != "" {
-			data["reasoning_encrypted_content_len"] = len(event.ReasoningEncryptedContent)
-			data["reasoning_encrypted_content_hash"] = shortContentHash(event.ReasoningEncryptedContent)
-		}
-		if len(data) > 0 {
-			entry.Data = data
-		}
+		entry.Data = reasoningEventData(&event)
 	case EventToolCall:
 		if event.Tool != nil {
 			entry.Data = map[string]any{
@@ -447,12 +421,7 @@ func (l *Logger) LogEvent(event Event) {
 		if event.Type == EventToolExecEnd {
 			data["success"] = event.ToolSuccess
 			if event.ToolOutput != "" {
-				// Truncate long outputs to avoid bloating logs
-				output := event.ToolOutput
-				if len(output) > 500 {
-					output = output[:500] + "...[truncated]"
-				}
-				data["output"] = output
+				data["output"] = truncateEventText(event.ToolOutput)
 			}
 		}
 		entry.Data = data
@@ -494,20 +463,7 @@ func (l *Logger) LogEvent(event Event) {
 		entry.Data = map[string]string{"phase": event.Text}
 	case EventError:
 		if event.Err != nil {
-			data := map[string]any{"error": event.Err.Error()}
-			var fieldsErr interface{ DebugFields() map[string]any }
-			if errors.As(event.Err, &fieldsErr) {
-				for k, v := range fieldsErr.DebugFields() {
-					if k == "" || k == "error" {
-						continue
-					}
-					data[k] = v
-				}
-			}
-			if event.TerminationReason != "" {
-				data["termination_reason"] = event.TerminationReason
-			}
-			entry.Data = data
+			entry.Data = errorEventData(event.Err, event.TerminationReason)
 		}
 	case EventRetry:
 		entry.Data = map[string]any{
@@ -524,6 +480,52 @@ func (l *Logger) LogEvent(event Event) {
 	if event.Type == EventDone {
 		l.Flush()
 	}
+}
+
+func reasoningEventData(event *Event) map[string]any {
+	data := map[string]any{"reasoning_kind": NormalizeReasoningKind(event.ReasoningKind)}
+	if event.ReasoningIndex != 0 {
+		data["reasoning_index"] = event.ReasoningIndex
+	}
+	if event.ReasoningFinal {
+		data["reasoning_final"] = true
+	}
+	if event.Text != "" {
+		data["text"] = truncateEventText(event.Text)
+		data["text_len"] = len(event.Text)
+	}
+	if event.ReasoningItemID != "" {
+		data["reasoning_item_id"] = event.ReasoningItemID
+	}
+	if content := event.ReasoningEncryptedContent; content != "" {
+		data["reasoning_encrypted_content_len"] = len(content)
+		data["reasoning_encrypted_content_hash"] = shortContentHash(content)
+	}
+	return data
+}
+
+func errorEventData(err error, terminationReason string) map[string]any {
+	data := map[string]any{"error": err.Error()}
+	var fieldsErr interface{ DebugFields() map[string]any }
+	if errors.As(err, &fieldsErr) {
+		for k, v := range fieldsErr.DebugFields() {
+			if k != "" && k != "error" {
+				data[k] = v
+			}
+		}
+	}
+	if terminationReason != "" {
+		data["termination_reason"] = terminationReason
+	}
+	return data
+}
+
+// truncateEventText caps logged reasoning and tool output by byte length.
+func truncateEventText(text string) string {
+	if len(text) > 500 {
+		return text[:500] + "...[truncated]"
+	}
+	return text
 }
 
 // Close closes the debug logger and flushes any buffered data.

@@ -170,8 +170,6 @@ func (m *Model) loadBundledServers() {
 
 // Update handles messages
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmds []tea.Cmd
-
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -180,82 +178,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPressMsg:
-		key := msg.String()
-
-		// Global keys that always work
-		if key == "ctrl+c" {
-			return m, tea.Quit
-		}
-
-		// Tab toggles focus
-		if key == "tab" {
-			if m.input.Focused() {
-				m.input.Blur()
-			} else {
-				m.input.Focus()
-			}
-			return m, nil
-		}
-
-		// Esc blurs input or quits
-		if key == "esc" {
-			if m.input.Focused() {
-				m.input.Blur()
-				return m, nil
-			}
-			return m, tea.Quit
-		}
-
-		// When input is focused, send keys to it (except arrow keys which blur)
-		if m.input.Focused() {
-			// Arrow keys blur input to enter selection mode (don't move cursor yet)
-			if key == "up" || key == "down" {
-				m.input.Blur()
-				return m, nil
-			}
-
-			return m.updateInput(msg)
-		}
-
-		// Input NOT focused - handle navigation and action keys
-		switch key {
-		case "q":
-			return m, tea.Quit
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(m.servers)-1 {
-				m.cursor++
-			}
-		case "i", "enter":
-			if len(m.servers) > 0 && m.cursor < len(m.servers) {
-				return m, m.installServer(m.cursor)
-			}
-		case "u":
-			if len(m.servers) > 0 && m.cursor < len(m.servers) {
-				return m, m.uninstallServer(m.cursor)
-			}
-		case "t":
-			if len(m.servers) > 0 && m.cursor < len(m.servers) {
-				m.testing = true
-				return m, m.testServer(m.cursor)
-			}
-		}
-		return m, nil
+		return m, m.updateKey(msg)
 
 	case tea.PasteMsg:
 		if m.input.Focused() {
-			return m.updateInput(msg)
+			return m, m.updateInput(msg)
 		}
-		return m, nil
 
 	case spinner.TickMsg:
 		if m.loading || m.testing || m.searching {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
-			cmds = append(cmds, cmd)
+			return m, cmd
 		}
 
 	case debounceTickMsg:
@@ -317,10 +251,69 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	return m, tea.Batch(cmds...)
+	return m, nil
 }
 
-func (m *Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *Model) updateKey(msg tea.KeyPressMsg) tea.Cmd {
+	key := msg.String()
+	switch key {
+	case "ctrl+c":
+		return tea.Quit
+	case "tab":
+		if m.input.Focused() {
+			m.input.Blur()
+		} else {
+			m.input.Focus()
+		}
+		return nil
+	case "esc":
+		if m.input.Focused() {
+			m.input.Blur()
+			return nil
+		}
+		return tea.Quit
+	}
+
+	if m.input.Focused() {
+		// The first arrow press enters selection mode without moving the cursor.
+		if key == "up" || key == "down" {
+			m.input.Blur()
+			return nil
+		}
+		return m.updateInput(msg)
+	}
+
+	switch key {
+	case "q":
+		return tea.Quit
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+		}
+		return nil
+	case "down", "j":
+		if m.cursor < len(m.servers)-1 {
+			m.cursor++
+		}
+		return nil
+	}
+
+	if len(m.servers) == 0 || m.cursor >= len(m.servers) {
+		return nil
+	}
+	switch key {
+	case "i", "enter":
+		return m.installServer(m.cursor)
+	case "u":
+		return m.uninstallServer(m.cursor)
+	case "t":
+		m.testing = true
+		return m.testServer(m.cursor)
+	}
+	return nil
+}
+
+func (m *Model) updateInput(msg tea.Msg) tea.Cmd {
 	var cmds []tea.Cmd
 
 	var cmd tea.Cmd
@@ -337,7 +330,7 @@ func (m *Model) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	return m, tea.Batch(cmds...)
+	return tea.Batch(cmds...)
 }
 
 // View renders the model

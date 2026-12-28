@@ -35,8 +35,7 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 				}
 			}
 		}()
-	}
-	if !options.agentCompletion && sessionID != "" {
+	} else if sessionID != "" {
 		defer func() {
 			run.mu.Lock()
 			stopped := run.cancelRequested || run.status == "cancelled"
@@ -71,15 +70,8 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 	var clientToolRunner core.ClientToolRunner
 	if options.clientToolRunner != nil {
 		clientToolRunner = options.clientToolRunner(respID)
-		if provider, ok := clientToolRunner.(core.ClientToolLeaseProvider); ok {
-			run.mu.Lock()
-			run.clientToolLease = provider.ClientToolLease()
-			run.mu.Unlock()
-			if done, ok := clientToolRunner.(interface{ ResponseClientToolsDone() }); ok {
-				defer done.ResponseClientToolsDone()
-			} else if lease := provider.ClientToolLease(); lease != nil {
-				defer lease.Revoke("originating response execution ended")
-			}
+		if release := run.bindResponseClientToolLease(clientToolRunner); release != nil {
+			defer release()
 		}
 		runCtx = core.ContextWithClientToolRunner(runCtx, clientToolRunner)
 	}
@@ -94,14 +86,12 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 	}
 
 	streamState := newResponseRunStreamState(model, llmReq.ReasoningEffort)
-	if options.resume != nil {
-		streamState = options.resume.streamState()
+	var totalUsage core.Usage
+	if saved := options.resume; saved != nil {
+		streamState = saved.streamState()
+		totalUsage = saved.View.Usage
 	}
 	var result serveRunResult
-	var totalUsage core.Usage
-	if options.resume != nil {
-		totalUsage = options.resume.View.Usage
-	}
 	var err error
 	for {
 		runtimeRunCtx := withServeRuntimeSetup(runtime.skillRunContext(runCtx, options), options.runtimeSetup)
@@ -144,73 +134,7 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 		options.onResult(result, err)
 	}
 	if err != nil {
-		runTimedOut := responseRunTimedOut(runCtx)
-		if errors.Is(err, context.Canceled) && !runTimedOut {
-			continuationID := s.responseRunContinuationID(runCtx, runtime, sessionID, respID)
-			cancelled, cancelErr := run.finishCancelled(map[string]any{
-				"response": map[string]any{
-					"id":      continuationID,
-					"object":  "response",
-					"created": created,
-					"model":   model,
-					"status":  "cancelled",
-				},
-			})
-			if cancelled {
-				if options.uiSession {
-					runtime.clearLastUIRunError()
-				}
-				if cancelErr != nil {
-					log.Printf("response run %s failed to append cancellation event: %v", respID, cancelErr)
-				}
-				return
-			}
-			// Unlike Stop, shutdown needs a visible marker after restart.
-			select {
-			case <-s.shutdownCh:
-				err = errResponseInterrupted
-			default:
-			}
-		}
-		errType, errMessage := responseRunErrorType(err), err.Error()
-		if runTimedOut || errType == "timeout_error" {
-			errType, errMessage = "timeout_error", responseRunDeadlineMessage(runCtx, s.responseTimeout())
-		}
-		// A busy rejection never owned this turn's runtime. Do not persist it,
-		// even when a concurrent timeout changes its client-facing error type.
-		if !errors.Is(err, errServeSessionBusy) && (!errors.Is(err, context.Canceled) || runTimedOut) {
-			s.persistResponseRunErrorEvent(runCtx, runtime, sessionID, respID, errType, errMessage)
-		}
-		continuationID := s.responseRunContinuationID(runCtx, runtime, sessionID, respID)
-		hadSubscribers, failErr := run.fail(map[string]any{
-			"response": map[string]any{
-				"id":      continuationID,
-				"object":  "response",
-				"created": created,
-				"model":   model,
-				"status":  "failed",
-			},
-			"error": map[string]any{
-				"message": errMessage,
-				"type":    errType,
-			},
-		}, errType, errMessage)
-		if options.uiSession {
-			switch {
-			case hadSubscribers:
-				runtime.clearLastUIRunError()
-			case errors.Is(err, context.Canceled) && !runTimedOut:
-				runtime.clearLastUIRunError()
-			default:
-				runtime.setLastUIRunError(errMessage)
-			}
-		}
-		if failErr != nil {
-			log.Printf("response run %s failed to append terminal event: %v", respID, failErr)
-		}
-		if failErr != nil && options.uiSession && (!errors.Is(err, context.Canceled) || runTimedOut) {
-			runtime.setLastUIRunError(errMessage)
-		}
+		s.finishResponseRunError(runCtx, runtime, run, model, options.uiSession, err)
 		return
 	}
 
@@ -222,8 +146,9 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 	}
 	completedID := s.responseRunContinuationID(runCtx, runtime, sessionID, respID)
 	finalModel := streamState.appliedModel(model)
-	finalEffort, finalEffortSet := streamState.appliedReasoningEffort(llmReq.ReasoningEffort)
-	if options.uiSession && (finalModel != model || finalEffort != strings.TrimSpace(llmReq.ReasoningEffort) || finalEffortSet != (strings.TrimSpace(llmReq.ReasoningEffort) != "")) {
+	requestedEffort := strings.TrimSpace(llmReq.ReasoningEffort)
+	finalEffort, finalEffortSet := streamState.appliedReasoningEffort(requestedEffort)
+	if options.uiSession && (finalModel != model || finalEffort != requestedEffort || finalEffortSet != (requestedEffort != "")) {
 		s.syncPersistedSessionRuntime(runCtx, sessionID, runtime, finalModel, finalEffort, "", false, "", false)
 	}
 	completeResponse := map[string]any{
@@ -248,6 +173,75 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 		return
 	}
 	s.scheduleAutoTitle(sessionID, runtime.providerKey)
+}
+
+func (run *responseRun) bindResponseClientToolLease(runner core.ClientToolRunner) func() {
+	provider, ok := runner.(core.ClientToolLeaseProvider)
+	if !ok {
+		return nil
+	}
+	run.mu.Lock()
+	run.clientToolLease = provider.ClientToolLease()
+	run.mu.Unlock()
+	if done, ok := runner.(interface{ ResponseClientToolsDone() }); ok {
+		return done.ResponseClientToolsDone
+	}
+	if lease := provider.ClientToolLease(); lease != nil {
+		return func() { lease.Revoke("originating response execution ended") }
+	}
+	return nil
+}
+
+func (s *serveServer) finishResponseRunError(ctx context.Context, runtime *serveRuntime, run *responseRun, model string, uiSession bool, err error) {
+	timedOut := responseRunTimedOut(ctx)
+	contextCancelled := errors.Is(err, context.Canceled) && !timedOut
+	response := map[string]any{"object": "response", "created": run.created, "model": model}
+	payload := map[string]any{"response": response}
+	if contextCancelled {
+		response["id"] = s.responseRunContinuationID(ctx, runtime, run.sessionID, run.id)
+		response["status"] = "cancelled"
+		if stopped, cancelErr := run.finishCancelled(payload); stopped {
+			if uiSession {
+				runtime.clearLastUIRunError()
+			}
+			if cancelErr != nil {
+				log.Printf("response run %s failed to append cancellation event: %v", run.id, cancelErr)
+			}
+			return
+		}
+		// Unlike Stop, shutdown needs a visible marker after restart.
+		select {
+		case <-s.shutdownCh:
+			err, contextCancelled = errResponseInterrupted, false
+		default:
+		}
+	}
+	errType, errMessage := responseRunErrorType(err), err.Error()
+	if timedOut || errType == "timeout_error" {
+		errType, errMessage = "timeout_error", responseRunDeadlineMessage(ctx, s.responseTimeout())
+	}
+	// A busy rejection never owned this turn's runtime. Do not persist it,
+	// even when a concurrent timeout changes its client-facing error type.
+	if !errors.Is(err, errServeSessionBusy) && !contextCancelled {
+		s.persistResponseRunErrorEvent(ctx, runtime, run.sessionID, run.id, errType, errMessage)
+	}
+	response["id"] = s.responseRunContinuationID(ctx, runtime, run.sessionID, run.id)
+	response["status"] = "failed"
+	payload["error"] = map[string]any{"message": errMessage, "type": errType}
+	hadSubscribers, failErr := run.fail(payload, errType, errMessage)
+	if uiSession {
+		if hadSubscribers || contextCancelled {
+			runtime.clearLastUIRunError()
+		} else {
+			runtime.setLastUIRunError(errMessage)
+		}
+	}
+	if failErr != nil {
+		log.Printf("response run %s failed to append terminal event: %v", run.id, failErr)
+	}
+	if failErr != nil && uiSession && !contextCancelled {
+		runtime.setLastUIRunError(errMessage)
+	}
 }
 
 func (s *serveServer) bindResponseRunCallbacks(runCtx context.Context, runtime *serveRuntime, run *responseRun, runTimer *responseRunTimer) func() {

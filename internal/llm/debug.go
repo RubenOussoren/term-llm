@@ -85,57 +85,69 @@ func DebugRawRequest(enabled bool, providerName, credential string, req core.Req
 		}
 	}
 
-	if len(req.Messages) > 0 {
-		b.WriteString("messages:\n")
-		for i, msg := range req.Messages {
-			fmt.Fprintf(&b, "[%d] role=%s\n", i+1, msg.Role)
-			for _, part := range msg.Parts {
-				switch part.Type {
-				case core.PartText, core.PartFile:
-					b.WriteString("text:\n")
-					b.WriteString(part.Text)
-					b.WriteString("\n")
-					if hasReasoningMetadata(part) {
-						fmt.Fprintf(&b, "reasoning_kind: %s\n", core.NormalizeReasoningKind(part.ReasoningKind))
-						if part.ReasoningSummaryTitle != "" {
-							fmt.Fprintf(&b, "reasoning_summary_title: %s\n", part.ReasoningSummaryTitle)
-						}
-						if part.ReasoningContent != "" {
-							fmt.Fprintf(&b, "reasoning_content_len: %d\n", len(part.ReasoningContent))
-						}
-						if part.ReasoningItemID != "" {
-							fmt.Fprintf(&b, "reasoning_item_id: %s\n", part.ReasoningItemID)
-						}
-						if part.ReasoningEncryptedContent != "" {
-							fmt.Fprintf(&b, "reasoning_encrypted_content_len: %d\n", len(part.ReasoningEncryptedContent))
-							fmt.Fprintf(&b, "reasoning_encrypted_content_hash: %s\n", shortDebugHash(part.ReasoningEncryptedContent))
-						}
-					}
-				case core.PartToolCall:
-					if part.ToolCall != nil {
-						fmt.Fprintf(&b, "tool_call name=%s id=%s\n", part.ToolCall.Name, part.ToolCall.ID)
-						b.WriteString("args:\n")
-						b.WriteString(rawJSON(part.ToolCall.Arguments))
-						b.WriteString("\n")
-					}
-				case core.PartImage:
-					if part.ImageData != nil {
-						fmt.Fprintf(&b, "[image %s len=%d]\n", part.ImageData.MediaType, len(part.ImageData.Base64))
-					}
-				case core.PartToolResult:
-					if part.ToolResult != nil {
-						fmt.Fprintf(&b, "tool_result name=%s id=%s\n", part.ToolResult.Name, part.ToolResult.ID)
-						b.WriteString("result:\n")
-						b.WriteString(part.ToolResult.Content)
-						b.WriteString("\n")
-					}
-				}
-			}
-			b.WriteString("---\n")
-		}
-	}
-
+	writeDebugRawMessages(&b, req.Messages)
 	DebugRawSection(enabled, label, strings.TrimRight(b.String(), "\n"))
+}
+
+func writeDebugRawMessages(b *strings.Builder, messages []core.Message) {
+	if len(messages) == 0 {
+		return
+	}
+	b.WriteString("messages:\n")
+	for i, msg := range messages {
+		fmt.Fprintf(b, "[%d] role=%s\n", i+1, msg.Role)
+		for j := range msg.Parts {
+			writeDebugRawPart(b, &msg.Parts[j])
+		}
+		b.WriteString("---\n")
+	}
+}
+
+func writeDebugRawPart(b *strings.Builder, part *core.Part) {
+	// Type determines what may be printed; absent payload pointers are ignored.
+	switch part.Type {
+	case core.PartText, core.PartFile:
+		b.WriteString("text:\n")
+		b.WriteString(part.Text)
+		b.WriteByte('\n')
+		if !hasReasoningMetadata(*part) {
+			return
+		}
+		fmt.Fprintf(b, "reasoning_kind: %s\n", core.NormalizeReasoningKind(part.ReasoningKind))
+		if part.ReasoningSummaryTitle != "" {
+			fmt.Fprintf(b, "reasoning_summary_title: %s\n", part.ReasoningSummaryTitle)
+		}
+		if part.ReasoningContent != "" {
+			fmt.Fprintf(b, "reasoning_content_len: %d\n", len(part.ReasoningContent))
+		}
+		if part.ReasoningItemID != "" {
+			fmt.Fprintf(b, "reasoning_item_id: %s\n", part.ReasoningItemID)
+		}
+		if part.ReasoningEncryptedContent != "" {
+			fmt.Fprintf(b, "reasoning_encrypted_content_len: %d\n", len(part.ReasoningEncryptedContent))
+			fmt.Fprintf(b, "reasoning_encrypted_content_hash: %s\n", shortDebugHash(part.ReasoningEncryptedContent))
+		}
+	case core.PartToolCall:
+		call := part.ToolCall
+		if call == nil {
+			return
+		}
+		fmt.Fprintf(b, "tool_call name=%s id=%s\nargs:\n", call.Name, call.ID)
+		b.WriteString(rawJSON(call.Arguments))
+		b.WriteByte('\n')
+	case core.PartImage:
+		if image := part.ImageData; image != nil {
+			fmt.Fprintf(b, "[image %s len=%d]\n", image.MediaType, len(image.Base64))
+		}
+	case core.PartToolResult:
+		result := part.ToolResult
+		if result == nil {
+			return
+		}
+		fmt.Fprintf(b, "tool_result name=%s id=%s\nresult:\n", result.Name, result.ID)
+		b.WriteString(result.Content)
+		b.WriteByte('\n')
+	}
 }
 
 // DebugRawToolCall prints a tool call with raw JSON arguments and a timestamp.

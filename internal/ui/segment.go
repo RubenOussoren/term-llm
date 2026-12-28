@@ -803,14 +803,12 @@ func renderSegmentsWithLeadingState(leading *Segment, leadingPlan bool, segments
 	var b strings.Builder
 	lastType := SegmentText
 	lastPlan := false
-	hasPrev := false
+	hasPrev := leading != nil
+	if hasPrev {
+		lastType, lastPlan = leading.Type, leadingPlan
+	}
 	line := 0
 	collectHits := script != nil && script.Hits != nil
-	if leading != nil {
-		lastType = leading.Type
-		lastPlan = leadingPlan
-		hasPrev = true
-	}
 
 	for _, seg := range segments {
 		var rendered string
@@ -819,114 +817,115 @@ func renderSegmentsWithLeadingState(leading *Segment, leadingPlan bool, segments
 		case SegmentReasoning:
 			rendered = seg.Rendered
 		case SegmentText:
-			if seg.Complete && seg.Rendered != "" {
-				rendered = seg.Rendered
-			} else if seg.StreamRenderer != nil {
-				rendered = seg.StreamRenderer.RenderedUnflushed()
-			} else {
-				text := seg.GetText()
-				if text == "" {
-					continue
-				}
-				if seg.Complete && renderMarkdown != nil {
-					rendered = renderMarkdown(text, width)
-				} else {
-					rendered = terminaltext.Sanitize(text)
-				}
-			}
-
-			// If this is a completed segment that was partially flushed,
-			// only show the unflushed part. Use safeANSISlice to avoid slicing
-			// mid-escape-sequence which would produce broken ANSI output.
-			if seg.Complete && seg.FlushedRenderedPos > 0 && seg.FlushedRenderedPos < len(rendered) {
-				rendered = safeANSISlice(rendered, seg.FlushedRenderedPos)
-			} else if seg.Complete && seg.FlushedRenderedPos >= len(rendered) {
-				rendered = ""
-			}
-
+			rendered = renderTextSegmentSuffix(seg, width, renderMarkdown)
 		case SegmentTool:
 			rendered = RenderToolSegment(seg, wavePos, width, segExpanded)
-			// Render subagent prompt and preview lines beneath spawn_agent tools.
-			subagentPreview := seg.SubagentPreview
-			if expanded && seg.SubagentExpandedPreview != nil {
-				subagentPreview = seg.SubagentExpandedPreview
-			}
-			if seg.ToolName == "spawn_agent" && (seg.SubagentPrompt != "" || len(subagentPreview) > 0) {
-				var sb strings.Builder
-				sb.WriteString(rendered)
-				for _, line := range renderSubagentPromptLines(terminaltext.Sanitize(seg.SubagentPrompt), width, expanded) {
-					sb.WriteString("\n")
-					sb.WriteString(subagentPromptPrefix)
-					sb.WriteString(line)
-				}
-				var previewLines []string
-				if seg.SubagentPreviewTextOnly {
-					previewLines = renderSubagentTextPreviewLines(subagentPreview, width)
-				} else {
-					previewLines = renderSubagentPreviewLines(subagentPreview, width)
-				}
-				for _, line := range previewLines {
-					sb.WriteString("\n")
-					sb.WriteString(subagentPromptPrefix)
-					sb.WriteString(line)
-				}
-				rendered = sb.String()
-			}
-			// Render subagent diffs after preview (still within spawn_agent block)
-			if seg.ToolName == "spawn_agent" && len(seg.SubagentDiffs) > 0 {
-				var sb strings.Builder
-				sb.WriteString(rendered)
-				for i := range seg.SubagentDiffs {
-					diff := &seg.SubagentDiffs[i]
-					sb.WriteString("\n")
-					if diff.Rendered != "" && diff.Width == width {
-						sb.WriteString(diff.Rendered)
-					} else if d := RenderDiffSegmentWithOperation(diff.Path, diff.Old, diff.New, width, diff.Line, diff.Operation); d != "" {
-						diff.Rendered = d
-						diff.Width = width
-						sb.WriteString(d)
-					}
-				}
-				rendered = sb.String()
+			if seg.ToolName == "spawn_agent" {
+				rendered = appendSubagentSegmentDetails(rendered, seg, width, expanded)
 			}
 		case SegmentAskUserResult:
 			rendered = renderAskUserResult(seg.Text, width)
 		case SegmentImage:
-			if includeImages {
-				if r := RenderImageArtifactWithRenderer(seg.ImagePath, renderer); r != "" {
-					rendered = r + "\r\n"
-				}
+			if !includeImages {
+				continue
+			}
+			if image := RenderImageArtifactWithRenderer(seg.ImagePath, renderer); image != "" {
+				rendered = image + "\r\n"
 			}
 		case SegmentDiff:
-			if seg.DiffRendered != "" && seg.DiffWidth == width {
-				rendered = seg.DiffRendered
-			} else if r := RenderDiffSegmentWithOperation(seg.DiffPath, seg.DiffOld, seg.DiffNew, width, seg.DiffLine, seg.DiffOperation); r != "" {
-				seg.DiffRendered = r
-				seg.DiffWidth = width
-				rendered = r
-			}
+			rendered = renderSegmentDiffCached(seg.DiffPath, seg.DiffOld, seg.DiffNew, width, seg.DiffLine, seg.DiffOperation, &seg.DiffRendered, &seg.DiffWidth)
 		}
 
-		if rendered != "" {
-			if hasPrev {
-				separator := SegmentSeparatorAfter(lastType, seg.Type, lastPlan)
-				b.WriteString(separator)
-				if collectHits {
-					line += strings.Count(separator, "\n")
-				}
-			}
-			if collectHits {
-				script.record(line, seg, rendered, segExpanded)
-				line += strings.Count(rendered, "\n")
-			}
-			b.WriteString(rendered)
-			lastType = seg.Type
-			lastPlan = IsPlanChecklistSegment(seg)
-			hasPrev = true
+		// Invisible segments do not participate in spacing or hit coordinates.
+		if rendered == "" {
+			continue
 		}
+		var separator string
+		if hasPrev {
+			separator = SegmentSeparatorAfter(lastType, seg.Type, lastPlan)
+			b.WriteString(separator)
+		}
+		if collectHits {
+			line += len(separator) // Segment separators consist only of newlines.
+			script.record(line, seg, rendered, segExpanded)
+			line += strings.Count(rendered, "\n")
+		}
+		b.WriteString(rendered)
+		lastType, lastPlan, hasPrev = seg.Type, IsPlanChecklistSegment(seg), true
 	}
 
 	return b.String()
+}
+
+func renderTextSegmentSuffix(seg *Segment, width int, renderMarkdown func(string, int) string) string {
+	var rendered string
+	switch {
+	case seg.Complete && seg.Rendered != "":
+		rendered = seg.Rendered
+	case seg.StreamRenderer != nil:
+		rendered = seg.StreamRenderer.RenderedUnflushed()
+	default:
+		text := seg.GetText()
+		if text == "" {
+			return ""
+		}
+		if seg.Complete && renderMarkdown != nil {
+			rendered = renderMarkdown(text, width)
+		} else {
+			rendered = terminaltext.Sanitize(text)
+		}
+	}
+
+	// The active stream renderer returns only unflushed output already. For
+	// completed segments, trim at a boundary that does not split an ANSI escape.
+	if seg.Complete && seg.FlushedRenderedPos > 0 {
+		return safeANSISlice(rendered, seg.FlushedRenderedPos)
+	}
+	return rendered
+}
+
+func appendSubagentSegmentDetails(rendered string, seg *Segment, width int, expanded bool) string {
+	preview := seg.SubagentPreview
+	if expanded && seg.SubagentExpandedPreview != nil {
+		preview = seg.SubagentExpandedPreview
+	}
+	if seg.SubagentPrompt == "" && len(preview) == 0 && len(seg.SubagentDiffs) == 0 {
+		return rendered
+	}
+
+	var b strings.Builder
+	b.WriteString(rendered)
+	for _, line := range renderSubagentPromptLines(terminaltext.Sanitize(seg.SubagentPrompt), width, expanded) {
+		b.WriteString("\n" + subagentPromptPrefix)
+		b.WriteString(line)
+	}
+	var previewLines []string
+	if seg.SubagentPreviewTextOnly {
+		previewLines = renderSubagentTextPreviewLines(preview, width)
+	} else {
+		previewLines = renderSubagentPreviewLines(preview, width)
+	}
+	for _, line := range previewLines {
+		b.WriteString("\n" + subagentPromptPrefix)
+		b.WriteString(line)
+	}
+	for i := range seg.SubagentDiffs {
+		diff := &seg.SubagentDiffs[i]
+		b.WriteByte('\n') // Keep the boundary even when a diff renders no content.
+		b.WriteString(renderSegmentDiffCached(diff.Path, diff.Old, diff.New, width, diff.Line, diff.Operation, &diff.Rendered, &diff.Width))
+	}
+	return b.String()
+}
+
+func renderSegmentDiffCached(path, old, new string, width, line int, operation string, cached *string, cachedWidth *int) string {
+	if *cached != "" && *cachedWidth == width {
+		return *cached
+	}
+	rendered := RenderDiffSegmentWithOperation(path, old, new, width, line, operation)
+	if rendered != "" {
+		*cached, *cachedWidth = rendered, width
+	}
+	return rendered
 }
 
 // HasPendingTool returns true if any segment has a pending tool

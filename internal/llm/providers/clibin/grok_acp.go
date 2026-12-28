@@ -621,8 +621,6 @@ func (p *GrokBinProvider) runGrokACP(ctx context.Context, req core.Request, mess
 
 	exposeToolBridge := endpoint.enabled()
 	bridge := &cliTurnBridge{toolReqCh: make(chan cliToolRequest, 64), done: make(chan struct{})}
-	var bridgeDoneOnce sync.Once
-	stopBridge := func() { bridgeDoneOnce.Do(func() { close(bridge.done) }) }
 	if exposeToolBridge {
 		p.cliToolBridgeState.activate(bridge, send.ch)
 	}
@@ -630,7 +628,7 @@ func (p *GrokBinProvider) runGrokACP(ctx context.Context, req core.Request, mess
 		if exposeToolBridge {
 			p.cliToolBridgeState.deactivate(bridge)
 		}
-		stopBridge()
+		close(bridge.done)
 	}()
 
 	process.handler.beginTurn(send, false, process.nativeSearch)
@@ -647,10 +645,7 @@ func (p *GrokBinProvider) runGrokACP(ctx context.Context, req core.Request, mess
 	}
 	promptCtx, cancelPrompt := context.WithCancel(context.Background())
 	defer cancelPrompt()
-	promptResultCh := make(chan struct {
-		response acp.PromptResponse
-		err      error
-	}, 1)
+	promptResultCh := make(chan grokACPPromptResult, 1)
 	go func() {
 		var response acp.PromptResponse
 		promptErr := process.client.Connection().CallAfterWrite(promptCtx, "session/prompt", acp.PromptRequest{SessionID: process.sessionID, Prompt: blocks, Meta: promptMeta}, &response, func() {
@@ -670,143 +665,147 @@ func (p *GrokBinProvider) runGrokACP(ctx context.Context, req core.Request, mess
 				p.sendNativeInterrupt()
 			}
 		})
-		promptResultCh <- struct {
-			response acp.PromptResponse
-			err      error
-		}{response: response, err: promptErr}
+		promptResultCh <- grokACPPromptResult{response: response, err: promptErr}
 	}()
 	defer p.acpPromptActive.Store(false)
 
-	var promptResult struct {
-		response acp.PromptResponse
-		err      error
+	result := awaitGrokACPPrompt(ctx, process.handler, promptResultCh, bridge.toolReqCh, send)
+	close(cancelDone)
+	if err := p.checkGrokACPPrompt(ctx, process, req.Messages, promptID, result.err, temporary, debug); err != nil {
+		return grokCommandResult{}, err
 	}
+	if err := p.emitGrokACPCompletion(ctx, send, promptID, result.response, debug); err != nil {
+		return grokCommandResult{}, err
+	}
+	// Even a cancelled prompt that settles cleanly is a durable boundary:
+	// keep the resident session and do not replay the accepted user turn.
+	return grokCommandResult{sawEnd: true, sessionID: process.sessionID}, nil
+}
+
+type grokACPPromptResult struct {
+	response acp.PromptResponse
+	err      error
+}
+
+// The first caller cancellation starts the settle window. From then on, still
+// acknowledge MCP requests, but reject them rather than dispatching new tools.
+func awaitGrokACPPrompt(ctx context.Context, handler *grokACPHandler, results <-chan grokACPPromptResult, tools <-chan cliToolRequest, send eventSender) grokACPPromptResult {
+	callerDone := ctx.Done()
+	var timer *time.Timer
+	var settle <-chan time.Time
 	for {
 		select {
-		case promptResult = <-promptResultCh:
-			close(cancelDone)
-			goto promptComplete
-		case toolRequest := <-bridge.toolReqCh:
-			if err := process.handler.waitToolBarrier(ctx, grokToolDrainGrace); err != nil {
-				toolRequest.ack <- err
+		case result := <-results:
+			if timer != nil {
+				timer.Stop()
+			}
+			return result
+		case tool := <-tools:
+			if settle != nil {
+				tool.ack <- ctx.Err()
 				continue
 			}
-			handleCLIToolRequest(toolRequest, send)
-		case <-ctx.Done():
-			cancelTimer := time.NewTimer(grokACPCancelSettleTimeout)
-			for {
-				select {
-				case promptResult = <-promptResultCh:
-					if !cancelTimer.Stop() {
-						<-cancelTimer.C
-					}
-					close(cancelDone)
-					goto promptComplete
-				case toolRequest := <-bridge.toolReqCh:
-					toolRequest.ack <- ctx.Err()
-				case <-cancelTimer.C:
-					// The session contents are uncertain when Grok does not acknowledge
-					// cancellation in time. Discard the process below, but retain the last
-					// confirmed provider boundary; a later resume may replay this cancelled
-					// user turn, which is safer than silently dropping a turn Grok never stored.
-					promptResult.err = ctx.Err()
-					close(cancelDone)
-					goto promptComplete
-				}
+			if err := handler.waitToolBarrier(ctx, grokToolDrainGrace); err != nil {
+				tool.ack <- err
+				continue
 			}
+			handleCLIToolRequest(tool, send)
+		case <-callerDone:
+			timer = time.NewTimer(grokACPCancelSettleTimeout)
+			settle = timer.C
+			callerDone = nil // The settle timer is armed only once.
+		case <-settle:
+			// Grok did not acknowledge cancellation. The caller discards the
+			// process but retains the last confirmed provider boundary.
+			return grokACPPromptResult{err: ctx.Err()}
 		}
 	}
+}
 
-promptComplete:
+// RPC and policy failures take precedence over errors delivering turn events.
+// A policy violation also invalidates the saved session boundary.
+func (p *GrokBinProvider) checkGrokACPPrompt(ctx context.Context, process *grokACPProcess, messages []core.Message, promptID string, promptErr error, temporary, debug bool) error {
 	policyErr := process.handler.policyError()
-	if promptResult.err != nil {
-		if debug {
-			redact := p.grokACPDiagnosticRedactor(req.Messages, process.cmd.Env, endpoint.token)
-			runtimeoutput.Printf("[grok-bin] ACP prompt %s failed: %s\n", promptID, redact(promptResult.err.Error()))
-		}
-		if !temporary {
-			p.discardGrokACPProcess(process)
-		}
-		classified := p.classifyGrokACPError(promptResult.err, process)
-		if policyErr != nil {
-			if !temporary {
-				p.ResetConversation()
-			}
-			return grokCommandResult{}, errors.Join(classified, policyErr)
-		}
-		return grokCommandResult{}, classified
-	}
-	if policyErr != nil {
-		if debug {
+	if promptErr != nil || policyErr != nil {
+		if debug && promptErr != nil {
+			redact := p.grokACPDiagnosticRedactor(messages, process.cmd.Env, process.mcpEndpoint.token)
+			runtimeoutput.Printf("[grok-bin] ACP prompt %s failed: %s\n", promptID, redact(promptErr.Error()))
+		} else if debug {
 			runtimeoutput.Printf("[grok-bin] ACP prompt %s policy failure: %v\n", promptID, policyErr)
 		}
 		if !temporary {
 			p.discardGrokACPProcess(process)
+		}
+		if promptErr != nil {
+			// Classify after discard so a process exit can supply diagnostics.
+			promptErr = p.classifyGrokACPError(promptErr, process)
+		}
+		if policyErr == nil {
+			return promptErr
+		}
+		if !temporary {
 			p.ResetConversation()
 		}
-		return grokCommandResult{}, policyErr
-	}
-	if turnErr := process.handler.turnError(); turnErr != nil {
-		// Once the caller cancels, late Grok deltas cannot be delivered to the
-		// closed event stream. That transport error must not discard a session
-		// whose prompt RPC still settles cleanly as a durable cancelled turn.
-		callerCancelled := ctx.Err() != nil && (errors.Is(turnErr, context.Canceled) || errors.Is(turnErr, context.DeadlineExceeded) || errors.Is(turnErr, errEventStreamClosed))
-		if !callerCancelled {
-			if debug {
-				runtimeoutput.Printf("[grok-bin] ACP prompt %s turn failure: %v\n", promptID, turnErr)
-			}
-			if !temporary {
-				p.discardGrokACPProcess(process)
-			}
-			return grokCommandResult{}, turnErr
+		if promptErr != nil {
+			return errors.Join(promptErr, policyErr)
 		}
+		return policyErr
+	}
+	turnErr := process.handler.turnError()
+	if turnErr == nil {
+		return nil
+	}
+	// Late deltas after caller cancellation may not reach the closed stream.
+	// That delivery failure must not discard a prompt that settled cleanly.
+	if ctx.Err() != nil && (errors.Is(turnErr, context.Canceled) || errors.Is(turnErr, context.DeadlineExceeded) || errors.Is(turnErr, errEventStreamClosed)) {
 		if debug {
 			runtimeoutput.Printf("[grok-bin] ignoring post-cancel event delivery error for prompt %s: %v\n", promptID, turnErr)
 		}
+		return nil
 	}
-	usage, usageErr := parseGrokACPUsage(promptResult.response.Meta)
+	if debug {
+		runtimeoutput.Printf("[grok-bin] ACP prompt %s turn failure: %v\n", promptID, turnErr)
+	}
+	if !temporary {
+		p.discardGrokACPProcess(process)
+	}
+	return turnErr
+}
+
+func (p *GrokBinProvider) emitGrokACPCompletion(ctx context.Context, send eventSender, promptID string, response acp.PromptResponse, debug bool) error {
+	usage, usageErr := parseGrokACPUsage(response.Meta)
 	if usageErr != nil {
 		if debug {
 			runtimeoutput.Printf("[grok-bin] ignoring invalid ACP usage metadata: %v\n", usageErr)
 		}
-		usage = nil
-	}
-	if usage != nil {
+	} else if usage != nil {
 		usageEvent := core.Event{Type: core.EventUsage, Use: usage}
 		if ctx.Err() != nil {
-			// Best-effort only after caller cancellation; the durable prompt result
-			// still has to commit even when the UI stream can no longer receive usage.
+			// Best effort after cancellation: a closed UI stream must not
+			// prevent the durable prompt result from committing.
 			send.TrySend(usageEvent)
 		} else if err := send.Send(usageEvent); err != nil {
-			return grokCommandResult{}, err
+			return err
 		}
 	}
 	if debug {
-		runtimeoutput.Printf("[grok-bin] ACP prompt %s completed (stop_reason=%s)\n", promptID, promptResult.response.StopReason)
+		runtimeoutput.Printf("[grok-bin] ACP prompt %s completed (stop_reason=%s)\n", promptID, response.StopReason)
 	}
-	switch promptResult.response.StopReason {
+	var warning string
+	switch response.StopReason {
 	case "max_tokens":
-		if err := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + "Grok reached its token limit; partial output was preserved."}); err != nil {
-			return grokCommandResult{}, err
-		}
+		warning = core.WarningPhasePrefix + "Grok reached its token limit; partial output was preserved."
 	case "max_turn_requests":
-		if err := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + fmt.Sprintf("Grok CLI reached its %d-turn safety budget. Tool effects and output from this turn were preserved; send a follow-up to continue.", grokMaxTurns)}); err != nil {
-			return grokCommandResult{}, err
-		}
+		warning = core.WarningPhasePrefix + fmt.Sprintf("Grok CLI reached its %d-turn safety budget. Tool effects and output from this turn were preserved; send a follow-up to continue.", grokMaxTurns)
 	case "cancelled":
-		// Grok records an accepted cancelled prompt as a durable turn boundary.
-		// Preserve the resident session and advance the sent-message boundary so
-		// the cancelled user turn is not replayed on the next request.
-		// A native steering interrupt is that expected boundary, so keep it
-		// quiet. Unexpected agent-side cancels still surface a warning.
 		if p.shouldWarnGrokCancellation(ctx) {
-			if err := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + "Grok cancelled the turn before producing a complete response."}); err != nil {
-				return grokCommandResult{}, err
-			}
+			warning = core.WarningPhasePrefix + "Grok cancelled the turn before producing a complete response."
 		}
-		return grokCommandResult{sawEnd: true, sessionID: process.sessionID}, nil
 	}
-	return grokCommandResult{sawEnd: true, sessionID: process.sessionID}, nil
+	if warning == "" {
+		return nil
+	}
+	return send.Send(core.Event{Type: core.EventPhase, Text: warning})
 }
 
 func (p *grokACPProcess) matchesConfiguration(endpoint cliMCPEndpoint, model, effort, systemPrompt string, nativeSearch bool) bool {

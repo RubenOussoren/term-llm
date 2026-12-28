@@ -109,10 +109,9 @@ func (s *serveServer) prepareUIRuntime(ctx context.Context, request serveRuntime
 	// Reserve capacity before constructing or committing. All installers account
 	// for this slot, so a disconnect after commit cannot make publication lose it.
 	m := s.sessionMgr
-	var evicted *serveRuntime
 	if old == nil {
 		m.mu.Lock()
-		evicted, err = m.makeRoomForNewSessionLocked()
+		evicted, err := m.makeRoomForNewSessionLocked()
 		if err == nil {
 			m.preparationSlots++
 		}
@@ -121,38 +120,54 @@ func (s *serveServer) prepareUIRuntime(ctx context.Context, request serveRuntime
 			return nil, err
 		}
 		defer func() { m.mu.Lock(); m.preparationSlots--; m.mu.Unlock() }()
-	}
-	if evicted != nil {
 		defer m.retireRuntime(evicted)
 	}
-	if old != nil && !request.fresh {
-		// Rebuild on the identity the runtime should have had. Copying it from
-		// the installed runtime is what let a runtime warmed on the default
-		// provider keep the session, so the durable identity wins when it is
-		// known and the installed one is only a fallback.
-		if strings.TrimSpace(request.Provider) == "" || !runtimeKeepsSessionIdentity(old, durableProvider) {
-			// Reuse the identity read once above: a second lookup that fails
-			// would hand the rebuild an empty provider and bind the session to
-			// the configured default, which is the bug this guards.
-			request.Provider, request.Model = runtimeProviderKey(old), old.defaultModel
-			if durableProvider != "" {
-				request.Provider, request.Model = durableProvider, durableModel
-			}
+	if err := s.resolveUIRuntimeRebuild(ctx, &request, old, durableProvider, durableModel, agentEdited); err != nil {
+		return nil, err
+	}
+	return s.replaceUIRuntimeUnderPin(ctx, m, request, binding, inputBinding, ticket, refresher, old, release, agentEdited)
+}
+
+func (s *serveServer) resolveUIRuntimeRebuild(ctx context.Context, request *serveRuntimeRequest, old *serveRuntime, durableProvider, durableModel string, agentEdited bool) error {
+	if old == nil || request.fresh {
+		// Fresh replacements still surface lookup errors but don't inherit the
+		// persisted identity (or any in-memory settings).
+		persisted, err := s.store.Get(ctx, request.SessionID)
+		if err != nil || persisted == nil || request.fresh {
+			return err
 		}
-		if old.settings != nil && !agentEdited {
-			prior := *old.settings
-			prior.Search, prior.MCP, prior.MaxTurns = old.search, old.mcpSetting, old.maxTurns
-			request.settings = &prior
-			request.agentSkills = &old.agentSkills
-		}
-		mode := old.requestedApprovalMode()
-		request.approvalMode = &mode
-	} else if persisted, getErr := s.store.Get(ctx, request.SessionID); getErr != nil {
-		return nil, getErr
-	} else if persisted != nil && !request.fresh {
 		request.Provider = appruntime.ResolveSessionProviderKey(s.cfgRef, persisted)
 		request.Model = persisted.Model
+		return nil
 	}
+
+	if strings.TrimSpace(request.Provider) == "" || !runtimeKeepsSessionIdentity(old, durableProvider) {
+		// Reuse the durable identity read during admission. The installed
+		// runtime might have been warmed on the wrong (default) provider.
+		request.Provider, request.Model = runtimeProviderKey(old), old.defaultModel
+		if durableProvider != "" {
+			request.Provider, request.Model = durableProvider, durableModel
+		}
+	}
+	if old.settings != nil && !agentEdited {
+		prior := *old.settings
+		prior.Search, prior.MCP, prior.MaxTurns = old.search, old.mcpSetting, old.maxTurns
+		request.settings = &prior
+		request.agentSkills = &old.agentSkills
+	}
+	mode := old.requestedApprovalMode()
+	request.approvalMode = &mode
+	return nil
+}
+
+// replaceUIRuntimeUnderPin owns the candidate until publication. On failure it
+// can leave the old runtime installed only if its durable inputs survived.
+func (s *serveServer) replaceUIRuntimeUnderPin(
+	ctx context.Context, m *serveSessionManager, request serveRuntimeRequest,
+	binding serveWorkspaceBinding, inputBinding SessionInputBinding,
+	ticket *SessionInputTicket, refresher session.SessionInputRefresher,
+	old *serveRuntime, release func(), agentEdited bool,
+) (*serveRuntime, error) {
 	createReq, err := s.withDurablePromptForRequest(ctx, request, inputBinding, ticket.Owner())
 	if err != nil {
 		return nil, err
@@ -164,95 +179,122 @@ func (s *serveServer) prepareUIRuntime(ctx context.Context, request serveRuntime
 	if candidate.store == nil {
 		candidate.store = s.store
 	}
-	published := false
-	committed := false
+	published, committed := false, false
 	defer func() {
-		if !published {
-			candidate.Close()
-			if committed && old != nil {
-				old.retiredInputs.Store(true)
-				m.mu.Lock()
-				if m.sessions[request.SessionID] == old {
-					delete(m.sessions, request.SessionID)
-				}
-				m.mu.Unlock()
-				release()
-				m.retireRuntime(old)
-			}
+		if published {
+			return
 		}
+		candidate.Close()
+		if !committed || old == nil {
+			return
+		}
+		old.retiredInputs.Store(true)
+		m.mu.Lock()
+		if m.sessions[request.SessionID] == old {
+			delete(m.sessions, request.SessionID)
+		}
+		m.mu.Unlock()
+		release()
+		m.retireRuntime(old)
 	}()
-	if old != nil && !request.fresh {
-		if !agentEdited {
-			candidate.search = old.search
-			candidate.maxTurns = old.maxTurns
-			candidate.forceExternalSearch = old.forceExternalSearch
-		}
-		candidate.autoCompact = old.autoCompact
-		candidate.approvalDefault = old.approvalDefault
+
+	// A fresh replacement retires the same old runtime but must not inherit
+	// its in-memory policies, executable registry, or context estimates.
+	prior := old
+	if request.fresh {
+		prior = nil
 	}
-	if err = s.ensurePersistedSessionForProjectBinding(ctx, request.SessionID, candidate, request.Model); err != nil {
-		return nil, err
-	}
-	if err = s.bindResolvedWorkspace(ctx, request.SessionID, candidate, binding); err != nil {
-		return nil, err
-	}
-	if err = s.ensureRuntimeBaseDirForSession(ctx, request.SessionID, candidate); err != nil {
-		return nil, err
-	}
-	if err = s.ensureRuntimeMCPForSession(ctx, request.SessionID, candidate); err != nil {
+	if err := s.configureUIRuntimeCandidate(ctx, request, binding, candidate, prior, agentEdited); err != nil {
 		return nil, err
 	}
 	pair := SessionInputSelection{BasePrompt: candidate.systemPrompt, Prompt: candidate.systemPrompt, Tools: candidate.toolsSetting, PromptFrozen: true}
 	candidate.promptFrozen = true
-	if ticket.Owner() {
-		result, refreshErr := refreshPreparedSessionInputs(ctx, refresher, request.SessionID, inputBinding, request.fresh, &pair, candidate, agentEdited)
-		if refreshErr != nil {
-			return nil, refreshErr
+	owner := ticket.Owner()
+	if owner {
+		result, err := refreshPreparedSessionInputs(ctx, refresher, request.SessionID, inputBinding, request.fresh, &pair, candidate, agentEdited)
+		if err != nil {
+			return nil, err
 		}
 		committed = result.Changed() || agentEdited
 		if committed {
 			ticket.MarkCommitted()
 		}
-		if !request.fresh && !committed && old != nil && old.store != nil && old.systemPrompt == pair.Prompt && EqualSessionTools(old.toolsSetting, pair.Tools) {
-			selection := ticket.Finish(pair)
-			if selection == nil {
-				return nil, errServeSessionBusy
-			}
-			old.promptBinding = inputBinding
-			old.applyFrozenPrompt(pair.Prompt)
-			old.toolsSetting = pair.Tools
-			if old.sessionMeta != nil {
-				old.sessionMeta.Tools = pair.Tools
-			}
-			old.inputs.Store(selection)
-			// The existing executable registry and prompt already match. Keep
-			// its live provider continuation and context-estimate baseline.
-			return old, nil
-		}
 	}
+	if owner && !committed && prior != nil && prior.store != nil && prior.systemPrompt == pair.Prompt && EqualSessionTools(prior.toolsSetting, pair.Tools) {
+		selection := ticket.Finish(pair)
+		if selection == nil {
+			return nil, errServeSessionBusy
+		}
+		prior.promptBinding = inputBinding
+		prior.applyFrozenPrompt(pair.Prompt)
+		prior.toolsSetting = pair.Tools
+		if prior.sessionMeta != nil {
+			prior.sessionMeta.Tools = pair.Tools
+		}
+		prior.inputs.Store(selection)
+		// The existing executable registry and prompt already match. Keep
+		// its live provider continuation and context-estimate baseline.
+		return prior, nil
+	}
+
 	// After commit complete publication even if the requester disconnected. No
 	// continuation import or model execution occurs during this preparation.
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer finishCancel()
+	if err := m.publishUIRuntimeCandidate(finishCtx, request, ticket, pair, candidate, old, prior); err != nil {
+		return nil, err
+	}
+	published = true
+	release()
+	if old != nil {
+		m.retireRuntime(old)
+	}
+	return candidate, nil
+}
+
+func (s *serveServer) configureUIRuntimeCandidate(ctx context.Context, request serveRuntimeRequest, binding serveWorkspaceBinding, candidate, prior *serveRuntime, agentEdited bool) error {
+	if prior != nil {
+		if !agentEdited {
+			candidate.search = prior.search
+			candidate.maxTurns = prior.maxTurns
+			candidate.forceExternalSearch = prior.forceExternalSearch
+		}
+		candidate.autoCompact = prior.autoCompact
+		candidate.approvalDefault = prior.approvalDefault
+	}
+	if err := s.ensurePersistedSessionForProjectBinding(ctx, request.SessionID, candidate, request.Model); err != nil {
+		return err
+	}
+	if err := s.bindResolvedWorkspace(ctx, request.SessionID, candidate, binding); err != nil {
+		return err
+	}
+	if err := s.ensureRuntimeBaseDirForSession(ctx, request.SessionID, candidate); err != nil {
+		return err
+	}
+	return s.ensureRuntimeMCPForSession(ctx, request.SessionID, candidate)
+}
+
+func (m *serveSessionManager) publishUIRuntimeCandidate(ctx context.Context, request serveRuntimeRequest, ticket *SessionInputTicket, pair SessionInputSelection, candidate, old, prior *serveRuntime) error {
 	candidate.toolsSetting = pair.Tools
 	if candidate.sessionMeta != nil {
 		candidate.sessionMeta.Tools = pair.Tools
 	}
-	if !candidate.ensurePersistedSession(finishCtx, request.SessionID, nil) {
-		return nil, errServeSessionPersistence
+	if !candidate.ensurePersistedSession(ctx, request.SessionID, nil) {
+		return errServeSessionPersistence
 	}
 	applyPersistedContextEstimate(candidate.engine, candidate.sessionMeta)
-	if old != nil && !request.fresh && old.engine != nil {
-		total, count := old.engine.ContextEstimateBaseline()
+	if prior != nil && prior.engine != nil {
+		total, count := prior.engine.ContextEstimateBaseline()
 		if total > 0 {
 			candidate.engine.SetContextEstimateBaseline(total, count)
 		}
 	}
 	candidate.configureSideQuestionContext()
+
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed {
-		m.mu.Unlock()
-		return nil, errServeSessionManagerClosed
+		return errServeSessionManagerClosed
 	}
 	if ticket.Owner() {
 		candidate.inputs.Store(ticket.Finish(pair))
@@ -260,21 +302,14 @@ func (s *serveServer) prepareUIRuntime(ctx context.Context, request serveRuntime
 		candidate.inputs.Store(request.Inputs)
 	}
 	if candidate.inputs.Load() == nil {
-		m.mu.Unlock()
-		return nil, errServeSessionBusy
+		return errServeSessionBusy
 	}
 	candidate.Touch()
 	m.sessions[request.SessionID] = candidate
-	published = true
 	if old != nil {
 		old.retiredInputs.Store(true)
 	}
-	m.mu.Unlock()
-	release()
-	if old != nil {
-		m.retireRuntime(old)
-	}
-	return candidate, nil
+	return nil
 }
 
 func (s *serveServer) withDurablePromptForRequest(ctx context.Context, request serveRuntimeRequest, binding SessionInputBinding, owner bool) (serveRuntimeRequest, error) {

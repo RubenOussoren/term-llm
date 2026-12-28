@@ -14,8 +14,7 @@ func (rt *serveRuntime) InterruptMessage(ctx context.Context, msg core.Message, 
 	steeringID = strings.TrimSpace(steeringID)
 	if delivery == "" {
 		delivery = interruptDeliveryAuto
-	}
-	if delivery != interruptDeliveryAuto && delivery != interruptDeliverySteer {
+	} else if delivery != interruptDeliveryAuto && delivery != interruptDeliverySteer {
 		return engine.InterruptSteer, false, fmt.Errorf("unsupported interrupt delivery %q", delivery)
 	}
 	if steeringID != "" && msg.Role == core.RoleUser {
@@ -35,71 +34,34 @@ func (rt *serveRuntime) InterruptMessage(ctx context.Context, msg core.Message, 
 	if classifyText == "" {
 		classifyText = strings.TrimSpace(core.MessageText(durableMsg))
 	}
-	if summary := core.MessageAttachmentSummary(durableMsg); summary != "" {
-		if classifyText != "" {
-			classifyText += " "
-		}
-		classifyText += summary
+	attachmentSummary := core.MessageAttachmentSummary(durableMsg)
+	if classifyText == "" {
+		classifyText = attachmentSummary
+	} else if attachmentSummary != "" {
+		classifyText += " " + attachmentSummary
 	}
 
 	rt.interruptMu.Lock()
 	// Cancellation remains a shared control; guidance uses the turn's immutable
 	// selection, never mutable runtime fields protected by the long-held run lock.
 	cancelOnly := false
-	if delivery == interruptDeliveryAuto && core.MessageAttachmentSummary(durableMsg) == "" {
+	if delivery == interruptDeliveryAuto && attachmentSummary == "" {
 		action, immediate := engine.ClassifyInterruptImmediate(classifyText)
 		cancelOnly = immediate && action == engine.InterruptCancel
 	}
-	if !cancelOnly && rt.activeInterrupt != nil {
-		if err := rt.activeInterrupt.checkLinkedGuidance(ctx); err != nil {
-			rt.interruptMu.Unlock()
-			return engine.InterruptSteer, false, err
-		}
-	}
-	now := time.Now()
-	for id, existing := range rt.steeringCalls {
-		if !existing.completedAt.IsZero() && now.Sub(existing.completedAt) > runtimeSteeringCallTTL {
-			delete(rt.steeringCalls, id)
-		}
-	}
-	var call *runtimeSteeringCall
-	if steeringID != "" {
-		if rt.steeringCalls == nil {
-			rt.steeringCalls = make(map[string]*runtimeSteeringCall)
-		}
-		if existing := rt.steeringCalls[steeringID]; existing != nil {
-			if existing.fingerprint != fingerprint {
-				rt.interruptMu.Unlock()
-				return engine.InterruptSteer, false, fmt.Errorf("steering id %q was already used for different content", steeringID)
-			}
-			rt.interruptMu.Unlock()
-			select {
-			case <-existing.done:
-				return existing.action, true, existing.err
-			case <-ctx.Done():
-				return engine.InterruptSteer, true, ctx.Err()
-			}
-		}
-		call = &runtimeSteeringCall{done: make(chan struct{}), fingerprint: fingerprint}
-		rt.steeringCalls[steeringID] = call
-	}
-	state := rt.activeInterrupt
-	if state == nil {
-		if call != nil {
-			delete(rt.steeringCalls, steeringID)
-		}
-		rt.interruptMu.Unlock()
-		return engine.InterruptSteer, false, fmt.Errorf("session has no active stream: %w", errSteeringRunFinished)
-	}
-	persistPendingSteering := state.persistPendingSteering
-	removePendingSteering := state.removePendingSteering
-	activity := engine.InterruptActivity{
-		CurrentTask: state.currentTask,
-		ToolsRun:    append([]string(nil), state.toolsRun...),
-		ProseLen:    state.proseLen,
-		ActiveTool:  state.activeTool,
-	}
+	state, call, activity, err := rt.beginInterrupt(ctx, steeringID, fingerprint, cancelOnly)
 	rt.interruptMu.Unlock()
+	if err != nil {
+		return engine.InterruptSteer, false, err
+	}
+	if state == nil {
+		select {
+		case <-call.done:
+			return call.action, true, call.err
+		case <-ctx.Done():
+			return engine.InterruptSteer, true, ctx.Err()
+		}
+	}
 	action := engine.InterruptSteer
 	if delivery == interruptDeliveryAuto {
 		classifyCtx := ctx
@@ -112,10 +74,9 @@ func (rt *serveRuntime) InterruptMessage(ctx context.Context, msg core.Message, 
 		action = engine.ClassifyInterrupt(classifyCtx, fastProvider, classifyText, activity)
 		classifyCancel()
 	}
-	var resultErr error
 	switch action {
 	case engine.InterruptCancel:
-		resultErr = rt.parkPendingSteering(context.WithoutCancel(ctx), state.sessionID)
+		err = rt.parkPendingSteering(context.WithoutCancel(ctx), state.sessionID)
 		if (state.responseRun == nil || !state.responseRun.cancelRun()) && state.cancel != nil {
 			state.cancel()
 		}
@@ -124,49 +85,88 @@ func (rt *serveRuntime) InterruptMessage(ctx context.Context, msg core.Message, 
 		if len(origins) > 0 {
 			entry.Origin = origins[0]
 		}
-		durableEntry := entry
-		durableEntry.Message = durableMsg
-		rt.steeringMutationMu.Lock()
-		// Classification may have outlived the authorized turn. Teardown
-		// closes done before draining this queue under the same lock.
-		select {
-		case <-state.done:
-			rt.steeringMutationMu.Unlock()
-			rt.completeSteeringCall(steeringID, call, action, errSteeringRunFinished)
-			return action, false, errSteeringRunFinished
-		default:
-		}
-		if state.removedSteering[steeringID] {
-			resultErr = fmt.Errorf("steering %q was removed", steeringID)
-			rt.steeringMutationMu.Unlock()
-			break
-		}
-		if rt.engine.SteeringTransitioning() {
-			resultErr = engine.ErrSteeringTransition
-			rt.steeringMutationMu.Unlock()
-			break
-		}
-		if persistPendingSteering != nil {
-			if err := persistPendingSteering(ctx, durableEntry); err != nil {
-				resultErr = fmt.Errorf("persist pending steering: %w", err)
-				rt.steeringMutationMu.Unlock()
-				break
-			}
-		}
-		rt.grantUploadedFileReads([]core.Message{durableMsg})
-		_, queueStatus := rt.engine.QueueSteeringWithStatus(entry)
-		switch queueStatus {
-		case engine.SteeringQueueTransitioning, engine.SteeringQueueRushOwned, engine.SteeringQueueFollowUpOwned, engine.SteeringQueueCommitted:
-			resultErr = fmt.Errorf("steering %q is already %s", steeringID, queueStatus)
-		case engine.SteeringQueueRunFinished:
-			resultErr = fmt.Errorf("active run finished before steering %q could be consumed: %w", steeringID, errSteeringRunFinished)
-		}
-		if resultErr != nil && removePendingSteering != nil {
-			removePendingSteering(context.WithoutCancel(ctx), steeringID)
-		}
-		state.publishSteeringAdmission(durableEntry, resultErr)
-		rt.steeringMutationMu.Unlock()
+		err = rt.admitSteering(ctx, state, entry, durableMsg)
 	}
-	rt.completeSteeringCall(steeringID, call, action, resultErr)
-	return action, false, resultErr
+	rt.completeSteeringCall(steeringID, call, action, err)
+	return action, false, err
+}
+
+// beginInterrupt runs under interruptMu. A nil state without error means the
+// caller should replay an existing call instead of interrupting the active run.
+func (rt *serveRuntime) beginInterrupt(ctx context.Context, id, fingerprint string, cancelOnly bool) (*runtimeInterruptState, *runtimeSteeringCall, engine.InterruptActivity, error) {
+	var activity engine.InterruptActivity
+	state := rt.activeInterrupt
+	if !cancelOnly && state != nil {
+		if err := state.checkLinkedGuidance(ctx); err != nil {
+			return nil, nil, activity, err
+		}
+	}
+	now := time.Now()
+	for cachedID, existing := range rt.steeringCalls {
+		if !existing.completedAt.IsZero() && now.Sub(existing.completedAt) > runtimeSteeringCallTTL {
+			delete(rt.steeringCalls, cachedID)
+		}
+	}
+	if existing := rt.steeringCalls[id]; id != "" && existing != nil {
+		if existing.fingerprint != fingerprint {
+			return nil, nil, activity, fmt.Errorf("steering id %q was already used for different content", id)
+		}
+		return nil, existing, activity, nil
+	}
+	if state == nil {
+		return nil, nil, activity, fmt.Errorf("session has no active stream: %w", errSteeringRunFinished)
+	}
+	var call *runtimeSteeringCall
+	if id != "" {
+		if rt.steeringCalls == nil {
+			rt.steeringCalls = make(map[string]*runtimeSteeringCall)
+		}
+		call = &runtimeSteeringCall{done: make(chan struct{}), fingerprint: fingerprint}
+		rt.steeringCalls[id] = call
+	}
+	return state, call, engine.InterruptActivity{
+		CurrentTask: state.currentTask,
+		ToolsRun:    append([]string(nil), state.toolsRun...),
+		ProseLen:    state.proseLen,
+		ActiveTool:  state.activeTool,
+	}, nil
+}
+
+func (rt *serveRuntime) admitSteering(ctx context.Context, state *runtimeInterruptState, entry engine.QueuedSteering, durableMsg core.Message) error {
+	rt.steeringMutationMu.Lock()
+	defer rt.steeringMutationMu.Unlock()
+	// Classification may have outlived the authorized turn. Teardown
+	// closes done before draining this queue under the same lock.
+	select {
+	case <-state.done:
+		return errSteeringRunFinished
+	default:
+	}
+	if state.removedSteering[entry.ID] {
+		return fmt.Errorf("steering %q was removed", entry.ID)
+	}
+	if rt.engine.SteeringTransitioning() {
+		return engine.ErrSteeringTransition
+	}
+	durableEntry := entry
+	durableEntry.Message = durableMsg
+	if state.persistPendingSteering != nil {
+		if err := state.persistPendingSteering(ctx, durableEntry); err != nil {
+			return fmt.Errorf("persist pending steering: %w", err)
+		}
+	}
+	rt.grantUploadedFileReads([]core.Message{durableMsg})
+	_, queueStatus := rt.engine.QueueSteeringWithStatus(entry)
+	var err error
+	switch queueStatus {
+	case engine.SteeringQueueTransitioning, engine.SteeringQueueRushOwned, engine.SteeringQueueFollowUpOwned, engine.SteeringQueueCommitted:
+		err = fmt.Errorf("steering %q is already %s", entry.ID, queueStatus)
+	case engine.SteeringQueueRunFinished:
+		err = fmt.Errorf("active run finished before steering %q could be consumed: %w", entry.ID, errSteeringRunFinished)
+	}
+	if err != nil && state.removePendingSteering != nil {
+		state.removePendingSteering(context.WithoutCancel(ctx), entry.ID)
+	}
+	state.publishSteeringAdmission(durableEntry, err)
+	return err
 }

@@ -53,48 +53,24 @@ func (r *LocalToolRegistry) captureCodeModeBindingsLocked(shadow *LocalToolRegis
 		spawnRequested = spawnRequested || wanted[name]
 	}
 	if spawnRequested {
-		// Bind controls in two passes: the shared service first, then controls.
-		// Never depend on the admitted name order (cancel_agent sorts before
-		// spawn_agent) and never construct a second runner-less tool.
-		if live, exists := r.tools[SpawnAgentToolName]; exists {
-			if spawn, ok := live.(*SpawnAgentTool); ok && spawn != nil && spawn.manager != nil {
-				b.spawn = spawn.bindCodeMode()
-				if b.spawn.runner == nil {
-					// wait/cancel/list still observe the shared child registry, but
-					// starting or resuming work without a configured runner must fail
-					// as an affected-tool denial rather than a live fallback.
-					b.deny(SpawnAgentToolName, "the spawn agent runner is not configured")
-					b.deny(ContinueAgentToolName, "the spawn agent runner is not configured")
-				}
-			} else {
-				b.deny(SpawnAgentToolName, "the configured spawn agent service has an unexpected type")
-			}
-		}
-		for _, name := range codeModeAgentControlNames {
-			if _, exists := r.tools[name]; !exists {
-				continue
-			}
-			if b.spawn == nil {
-				b.deny(name, "the shared spawn agent service is not available")
-			}
-		}
+		r.captureCodeModeSpawnLocked(b)
 	}
-	if _, exists := r.tools[QueueAgentToolName]; exists && wanted[QueueAgentToolName] {
-		if queue, ok := r.tools[QueueAgentToolName].(*QueueAgentTool); ok && queue != nil && queue.client != nil {
+	if live, exists := r.tools[QueueAgentToolName]; exists && wanted[QueueAgentToolName] {
+		if queue, ok := live.(*QueueAgentTool); ok && queue != nil && queue.client != nil {
 			b.queue = queue.bindCodeMode(shadow.approval, shadow.config)
 		} else {
 			b.deny(QueueAgentToolName, "the configured jobs client is unavailable")
 		}
 	}
-	if _, exists := r.tools[WaitForJobsToolName]; exists && wanted[WaitForJobsToolName] {
-		if wait, ok := r.tools[WaitForJobsToolName].(*WaitForJobsTool); ok && wait != nil && wait.client != nil {
+	if live, exists := r.tools[WaitForJobsToolName]; exists && wanted[WaitForJobsToolName] {
+		if wait, ok := live.(*WaitForJobsTool); ok && wait != nil && wait.client != nil {
 			b.waitJobs = wait.bindCodeMode()
 		} else {
 			b.deny(WaitForJobsToolName, "the configured jobs client is unavailable")
 		}
 	}
-	if _, exists := r.tools[UpdatePlanToolName]; exists && wanted[UpdatePlanToolName] {
-		if plan, ok := r.tools[UpdatePlanToolName].(*UpdatePlanTool); ok && plan != nil && plan.controller != nil {
+	if live, exists := r.tools[UpdatePlanToolName]; exists && wanted[UpdatePlanToolName] {
+		if plan, ok := live.(*UpdatePlanTool); ok && plan != nil && plan.controller != nil {
 			// Share the session-keyed controller so nested updates persist and
 			// are observed by the same request-context projection.
 			b.plan = &UpdatePlanTool{controller: plan.controller}
@@ -102,8 +78,8 @@ func (r *LocalToolRegistry) captureCodeModeBindingsLocked(shadow *LocalToolRegis
 			b.deny(UpdatePlanToolName, "the configured plan controller is unavailable")
 		}
 	}
-	if _, exists := r.tools[RunAgentScriptToolName]; exists && wanted[RunAgentScriptToolName] {
-		if _, ok := r.tools[RunAgentScriptToolName].(*RunAgentScriptTool); ok {
+	if live, exists := r.tools[RunAgentScriptToolName]; exists && wanted[RunAgentScriptToolName] {
+		if _, ok := live.(*RunAgentScriptTool); ok {
 			// The shadow config freezes AgentDir and the working directory at
 			// admission; filename-only containment is enforced by the tool.
 			b.runScript = NewRunAgentScriptTool(shadow.config, shadow.limits)
@@ -112,22 +88,54 @@ func (r *LocalToolRegistry) captureCodeModeBindingsLocked(shadow *LocalToolRegis
 		}
 	}
 	if wanted[SearchSkillsToolName] {
-		// The live search tool may be registered directly on the engine rather
-		// than in this registry. Prefer its catalogue when present; otherwise use
-		// the registry that activation shares, which is the same namespace.
-		if search, ok := r.tools[SearchSkillsToolName].(*SearchSkillsTool); ok && search != nil && search.registry != nil {
-			b.skills = search.registry
-		} else if activate, ok := r.tools[ActivateSkillToolName].(*ActivateSkillTool); ok && activate != nil && activate.registry != nil {
-			b.skills = activate.registry
-		} else if _, localSearch := r.tools[SearchSkillsToolName]; localSearch {
-			b.deny(SearchSkillsToolName, "the configured skill catalogue is unavailable")
-		} else if _, localActivate := r.tools[ActivateSkillToolName]; localActivate {
-			b.deny(SearchSkillsToolName, "the configured skill catalogue is unavailable")
-		}
-		// No local registration at all: leave the name to live resolution (for
-		// example an engine-registered or remote tool).
+		r.captureCodeModeSkillsLocked(b)
 	}
 	return b
+}
+
+func (r *LocalToolRegistry) captureCodeModeSpawnLocked(b *codeModeBindings) {
+	// Bind the shared spawn service before its controls, regardless of the
+	// admitted name order (cancel_agent sorts before spawn_agent).
+	if live, exists := r.tools[SpawnAgentToolName]; exists {
+		if spawn, ok := live.(*SpawnAgentTool); ok && spawn != nil && spawn.manager != nil {
+			b.spawn = spawn.bindCodeMode()
+		} else {
+			b.deny(SpawnAgentToolName, "the configured spawn agent service has an unexpected type")
+		}
+	}
+	if b.spawn != nil {
+		if b.spawn.runner == nil {
+			// Wait/cancel/list can still observe the shared child registry, but
+			// starting or resuming work must fail rather than fall back live.
+			b.deny(SpawnAgentToolName, "the spawn agent runner is not configured")
+			b.deny(ContinueAgentToolName, "the spawn agent runner is not configured")
+		}
+		return
+	}
+	for _, name := range codeModeAgentControlNames {
+		if _, exists := r.tools[name]; exists {
+			b.deny(name, "the shared spawn agent service is not available")
+		}
+	}
+}
+
+func (r *LocalToolRegistry) captureCodeModeSkillsLocked(b *codeModeBindings) {
+	// Prefer a local search catalogue; if search is engine-registered, use
+	// the catalogue shared by activation in the same namespace.
+	search, localSearch := r.tools[SearchSkillsToolName]
+	if search, ok := search.(*SearchSkillsTool); ok && search != nil && search.registry != nil {
+		b.skills = search.registry
+		return
+	}
+	activate, localActivate := r.tools[ActivateSkillToolName]
+	if activate, ok := activate.(*ActivateSkillTool); ok && activate != nil && activate.registry != nil {
+		b.skills = activate.registry
+		return
+	}
+	// Without any local registration, leave the name to live resolution.
+	if localSearch || localActivate {
+		b.deny(SearchSkillsToolName, "the configured skill catalogue is unavailable")
+	}
 }
 
 // codeModeBindingManagedName reports names owned by the binding passes. The

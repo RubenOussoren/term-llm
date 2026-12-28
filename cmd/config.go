@@ -1169,149 +1169,64 @@ func configValueCompletions(key, toComplete string) []string {
 	if err != nil {
 		return nil
 	}
+	if isApprovalConfigKey(key) {
+		return filterPrefix([]string{"prompt", "auto"}, toComplete)
+	}
 
 	switch key {
 	case "live.control_plane":
 		return filterPrefix([]string{"off", "agent", "classify"}, toComplete)
-
 	case "provider_discovery":
 		return filterPrefix([]string{config.ProviderDiscoveryAuto, config.ProviderDiscoveryEnv, config.ProviderDiscoveryConfig}, toComplete)
-
-	case "approval.default_mode", "chat.approval_mode", "ask.approval_mode", "edit.approval_mode", "exec.approval_mode", "loop.approval_mode", "serve.approval_mode", "serve.mcp.approval_mode":
-		return filterPrefix([]string{"prompt", "auto"}, toComplete)
-
 	case "default_provider", "exec.provider", "ask.provider", "chat.provider", "edit.provider", "guardian.provider", "guardian.fallback.provider":
-		// Provider names
-		names := llm.GetProviderNames(cfg)
-		var completions []string
-		for _, name := range names {
-			if strings.HasPrefix(name, toComplete) {
-				completions = append(completions, name)
-			}
-		}
-		return completions
-
+		return filterPrefix(llm.GetProviderNames(cfg), toComplete)
 	case "image.provider":
-		providers := llm.GetConfiguredImageProviderNames(cfg)
-		var completions []string
-		for _, p := range providers {
-			if strings.HasPrefix(p, toComplete) {
-				completions = append(completions, p)
-			}
-		}
-		return completions
-
+		return filterPrefix(llm.GetConfiguredImageProviderNames(cfg), toComplete)
 	case "search.provider":
-		providers := []string{"duckduckgo", "exa", "exa_mcp", "perplexity", "parallel", "tavily", "brave", "google", "youcom", "keenable", "sofya", "specstream"}
-		var completions []string
-		for _, p := range providers {
-			if strings.HasPrefix(p, toComplete) {
-				completions = append(completions, p)
-			}
-		}
-		return completions
-
+		return filterPrefix([]string{"duckduckgo", "exa", "exa_mcp", "perplexity", "parallel", "tavily", "brave", "google", "youcom", "keenable", "sofya", "specstream"}, toComplete)
 	case "search.fetch_provider":
-		providers := []string{"jina", "exa_mcp", "none"}
-		var completions []string
-		for _, p := range providers {
-			if strings.HasPrefix(p, toComplete) {
-				completions = append(completions, p)
-			}
-		}
-		return completions
-
+		return filterPrefix([]string{"jina", "exa_mcp", "none"}, toComplete)
 	case "edit.diff_format":
-		formats := []string{"auto", "udiff", "replace"}
-		var completions []string
-		for _, f := range formats {
-			if strings.HasPrefix(f, toComplete) {
-				completions = append(completions, f)
-			}
-		}
-		return completions
+		return filterPrefix([]string{"auto", "udiff", "replace"}, toComplete)
 	}
 
 	if isBoolConfigKey(key) {
 		return filterPrefix([]string{"true", "false"}, toComplete)
 	}
 
-	// Check for provider model keys
-	if strings.HasPrefix(key, "providers.") && strings.HasSuffix(key, ".model") {
-		parts := strings.Split(key, ".")
-		if len(parts) == 3 {
-			provider := parts[1]
-			models := configModelCandidates(provider, cfg)
-			var completions []string
-			for _, m := range models {
-				if strings.HasPrefix(m, toComplete) {
-					completions = append(completions, m)
-				}
-			}
-			return completions
-		}
+	path, ok := strings.CutPrefix(key, "providers.")
+	if !ok {
+		return capabilityConfigValueCompletions(cfg, key, toComplete)
 	}
 
-	// Check for provider fast model keys
-	if strings.HasPrefix(key, "providers.") && strings.HasSuffix(key, ".fast_model") {
-		parts := strings.Split(key, ".")
-		if len(parts) == 3 {
-			provider := parts[1]
-			if target := strings.TrimSpace(cfg.Providers[provider].FastProvider); target != "" {
-				provider = target
-			}
-			models := configModelCandidates(provider, cfg)
-			var completions []string
-			for _, m := range models {
-				if strings.HasPrefix(m, toComplete) {
-					completions = append(completions, m)
-				}
-			}
-			return completions
-		}
-	}
-
-	// Check for provider fast provider keys
-	if strings.HasPrefix(key, "providers.") && strings.HasSuffix(key, ".fast_provider") {
-		names := llm.GetProviderNames(cfg)
-		var completions []string
-		for _, name := range names {
-			if strings.HasPrefix(name, toComplete) {
-				completions = append(completions, name)
-			}
-		}
-		return completions
-	}
-
-	// Check for provider reasoning keys
-	if strings.HasPrefix(key, "providers.") && strings.HasSuffix(key, ".reasoning") {
+	// These two fields have historically matched by suffix, regardless of path depth.
+	switch {
+	case strings.HasSuffix(key, ".fast_provider"):
+		return filterPrefix(llm.GetProviderNames(cfg), toComplete)
+	case strings.HasSuffix(key, ".reasoning"):
 		return filterPrefix([]string{"auto", "enabled", "disabled"}, toComplete)
 	}
 
-	// Check for provider credentials keys
-	if strings.HasPrefix(key, "providers.") && strings.HasSuffix(key, ".credentials") {
-		parts := strings.Split(key, ".")
-		if len(parts) == 3 {
-			provider := parts[1]
-			providerType := config.InferProviderType(provider, "")
-			var creds []string
-			switch providerType {
-			case config.ProviderTypeAnthropic:
-				creds = []string{"api_key", "claude"}
-			default:
-				creds = []string{"api_key"}
-			}
-			var completions []string
-			for _, c := range creds {
-				if strings.HasPrefix(c, toComplete) {
-					completions = append(completions, c)
-				}
-			}
-			return completions
-		}
+	// The other fields must match exactly providers.<name>.<field>.
+	provider, field, ok := strings.Cut(path, ".")
+	if !ok {
+		return nil
 	}
-
-	return capabilityConfigValueCompletions(cfg, key, toComplete)
+	switch field {
+	case "model", "fast_model":
+		if field == "fast_model" {
+			if target := strings.TrimSpace(cfg.Providers[provider].FastProvider); target != "" {
+				provider = target
+			}
+		}
+		return filterPrefix(configModelCandidates(provider, cfg), toComplete)
+	case "credentials":
+		if config.InferProviderType(provider, "") == config.ProviderTypeAnthropic {
+			return filterPrefix([]string{"api_key", "claude"}, toComplete)
+		}
+		return filterPrefix([]string{"api_key"}, toComplete)
+	}
+	return nil
 }
 
 // capabilityConfigValueCompletions completes provider choices for non-chat capabilities.

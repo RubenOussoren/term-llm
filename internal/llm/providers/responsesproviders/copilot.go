@@ -343,16 +343,12 @@ func (p *CopilotProvider) streamChatCompletions(ctx context.Context, req Request
 		// parser accepted EOF without [DONE], so keep this lenient for now.
 		decoder := newSSEDecoder(stream.LimitStalls(resp.Body, "Copilot SSE"), sseDecoderOptions{RequireDone: false, Transport: "Copilot SSE"})
 
-		toolState := newCompatToolState()
-		var lastUsage *Usage
-		var termination opencompat.ChatTermination
-		sawVisibleText := false
+		state := copilotChatStreamState{send: send, tools: newCompatToolState()}
 		unmarshalErrors := 0
-
 		for {
 			eventType, data, err := decoder.Next()
 			if err == io.EOF {
-				break
+				return state.finish()
 			}
 			if err != nil {
 				return fmt.Errorf("Copilot streaming error: %w", err)
@@ -362,8 +358,8 @@ func (p *CopilotProvider) streamChatCompletions(ctx context.Context, req Request
 				DebugRawSection(debugRaw, "Copilot SSE Event", string(data))
 			}
 
-			var chatResp oaiChatResponse
-			if err := json.Unmarshal(data, &chatResp); err != nil {
+			var chunk oaiChatResponse
+			if err := json.Unmarshal(data, &chunk); err != nil {
 				unmarshalErrors++
 				if debugRaw {
 					DebugRawSection(debugRaw, "Copilot SSE Parse Error", fmt.Sprintf("error: %v, data: %s", err, string(data)))
@@ -374,73 +370,84 @@ func (p *CopilotProvider) streamChatCompletions(ctx context.Context, req Request
 				}
 				continue
 			}
-
-			if eventType == "error" || chatResp.Error != nil {
-				errMsg := "unknown error"
-				if chatResp.Error != nil {
-					errMsg = chatResp.Error.Message
-				}
-				return fmt.Errorf("Copilot API error: %s", errMsg)
-			}
-
-			if chatResp.Usage != nil {
-				cached := chatResp.Usage.PromptTokensDetails.CachedTokens
-				lastUsage = &Usage{
-					// OpenAI prompt_tokens includes cached; subtract to get non-cached portion.
-					InputTokens:            chatResp.Usage.PromptTokens - cached,
-					OutputTokens:           chatResp.Usage.CompletionTokens,
-					CachedInputTokens:      cached,
-					ProviderRawInputTokens: chatResp.Usage.PromptTokens,
-					ProviderTotalTokens:    chatResp.Usage.TotalTokens,
-					ReasoningTokens:        chatResp.Usage.ReasoningTokenCount(),
-				}
-			}
-			for _, choice := range chatResp.Choices {
-				termination.ObserveFinish(choice.FinishReason)
-				if choice.Delta != nil {
-					content, reasoningDelta := termination.ObserveMessage(choice.Delta)
-					if content != "" {
-						if !isLeadingReasoningWhitespaceArtifact(content, reasoningDelta, sawVisibleText) {
-							if hasVisibleTextDelta(content) {
-								sawVisibleText = true
-							}
-							if err := send.Send(Event{Type: EventTextDelta, Text: content}); err != nil {
-								return err
-							}
-						}
-					}
-					if reasoningDelta != "" {
-						if err := send.Send(Event{Type: EventReasoningDelta, Text: reasoningDelta, ReasoningKind: ReasoningKindRaw}); err != nil {
-							return err
-						}
-					}
-					if len(choice.Delta.ToolCalls) > 0 {
-						toolState.Add(choice.Delta.ToolCalls)
-					}
-				}
+			if err := state.consumeChunk(eventType, &chunk); err != nil {
+				return err
 			}
 		}
+	}), nil
+}
 
-		if err := toolState.Validate(); err != nil {
-			if lastUsage != nil {
-				if usageErr := send.Send(Event{Type: EventUsage, Use: lastUsage}); usageErr != nil {
-					return usageErr
-				}
+type copilotChatStreamState struct {
+	send           eventSender
+	tools          *opencompat.CompatToolState
+	lastUsage      *Usage
+	termination    opencompat.ChatTermination
+	sawVisibleText bool
+}
+
+func (s *copilotChatStreamState) consumeChunk(eventType string, chunk *oaiChatResponse) error {
+	if chunk.Error != nil {
+		return fmt.Errorf("Copilot API error: %s", chunk.Error.Message)
+	}
+	if eventType == "error" {
+		return fmt.Errorf("Copilot API error: unknown error")
+	}
+	if usage := chunk.Usage; usage != nil {
+		cached := usage.PromptTokensDetails.CachedTokens
+		s.lastUsage = &Usage{
+			// OpenAI prompt_tokens includes cached; subtract to get non-cached portion.
+			InputTokens:            usage.PromptTokens - cached,
+			OutputTokens:           usage.CompletionTokens,
+			CachedInputTokens:      cached,
+			ProviderRawInputTokens: usage.PromptTokens,
+			ProviderTotalTokens:    usage.TotalTokens,
+			ReasoningTokens:        usage.ReasoningTokenCount(),
+		}
+	}
+	for _, choice := range chunk.Choices {
+		s.termination.ObserveFinish(choice.FinishReason)
+		delta := choice.Delta
+		if delta == nil {
+			continue
+		}
+		content, reasoning := s.termination.ObserveMessage(delta)
+		if content != "" && !isLeadingReasoningWhitespaceArtifact(content, reasoning, s.sawVisibleText) {
+			s.sawVisibleText = s.sawVisibleText || hasVisibleTextDelta(content)
+			if err := s.send.Send(Event{Type: EventTextDelta, Text: content}); err != nil {
+				return err
 			}
+		}
+		if reasoning != "" {
+			if err := s.send.Send(Event{Type: EventReasoningDelta, Text: reasoning, ReasoningKind: ReasoningKindRaw}); err != nil {
+				return err
+			}
+		}
+		if len(delta.ToolCalls) > 0 {
+			s.tools.Add(delta.ToolCalls)
+		}
+	}
+	return nil
+}
+
+func (s *copilotChatStreamState) finish() error {
+	toolErr := s.tools.Validate()
+	if toolErr == nil {
+		for _, call := range s.tools.Calls() {
+			if err := s.send.Send(Event{Type: EventToolCall, Tool: &call}); err != nil {
+				return err
+			}
+		}
+	}
+	// Report usage even if tool validation failed, but don't send Done in that case.
+	if s.lastUsage != nil {
+		if err := s.send.Send(Event{Type: EventUsage, Use: s.lastUsage}); err != nil {
 			return err
 		}
-		for _, call := range toolState.Calls() {
-			if err := send.Send(Event{Type: EventToolCall, Tool: &call}); err != nil {
-				return err
-			}
-		}
-		if lastUsage != nil {
-			if err := send.Send(Event{Type: EventUsage, Use: lastUsage}); err != nil {
-				return err
-			}
-		}
-		return send.Send(Event{Type: EventDone, TerminationReason: termination.Reason()})
-	}), nil
+	}
+	if toolErr != nil {
+		return toolErr
+	}
+	return s.send.Send(Event{Type: EventDone, TerminationReason: s.termination.Reason()})
 }
 
 // streamResponses streams using the Responses API for GPT-5+, codex, and reasoning models

@@ -3,7 +3,6 @@ package tea
 import (
 	"bytes"
 	"fmt"
-	"image/color"
 	"io"
 	"runtime"
 	"strings"
@@ -450,303 +449,66 @@ func (s *cursedRenderer) flush(closing bool) (active bool, err error) {
 	var postFrameErr error
 	var postFrameMsg func(error) Msg
 	defer func() {
-		if err != nil {
-			// The side-band bytes belong to this exact frame. A failed frame is
-			// not a boundary they can be retried against later. The retained cell
-			// and terminal renderer state may already have advanced, so force the
-			// next accepted View through a complete repaint.
+		switch {
+		case err != nil:
+			// Side-band bytes belong to this exact frame and cannot be retried.
+			// A failed frame write may also have advanced retained render state.
 			s.view.PostFrame = ""
 			s.view.PostFrameMsg = nil
 			s.invalidateIncrementalLocked()
-		} else if postFrameErr != nil {
-			// A partial side-band write can disturb terminal state independently of
-			// the text cells. Repaint the next frame before another payload.
+		case postFrameErr != nil:
+			// A partial side-band write can disturb terminal state independently
+			// of the text cells. Repaint before another payload.
 			s.invalidateIncrementalLocked()
 		}
 		s.mu.Unlock()
-		if postFrameMsg != nil && !closing && !s.shuttingDown.Load() {
-			if msg := postFrameMsg(postFrameErr); msg != nil {
-				// Renderer results are acknowledgements, not backpressure. If Update
-				// is temporarily unable to drain the bounded queue, drop this result.
-				// The owner retains unacknowledged state and may retransmit it on a
-				// later frame; the ticker and shutdown path must never block here.
-				select {
-				case s.postFrameMsgs <- msg:
-				default:
-				}
-			}
+		if postFrameMsg == nil || closing || s.shuttingDown.Load() {
+			return
+		}
+		msg := postFrameMsg(postFrameErr)
+		if msg == nil {
+			return
+		}
+		// Drop the newest acknowledgement if Update cannot drain the queue.
+		// The renderer and shutdown path must never wait on result delivery.
+		select {
+		case s.postFrameMsgs <- msg:
+		default:
 		}
 	}()
 
 	view := s.view
-	frameArea := uv.Rect(0, 0, s.width, s.height)
-	if len(view.Content) == 0 {
-		// If the component is nil, we should clear the screen buffer.
-		frameArea.Max.Y = 0
-	}
-
-	// Equality is checked before parsing ANSI content. For inline Views, equal
-	// content has the retained frame height; only a width change can alter its
-	// wrapping. Alt-screen Views additionally require the retained full height.
+	// Equal inline content keeps its retained height unless the width changes.
+	// Alt-screen views also require the retained full terminal height.
 	unchangedGeometry := s.cellbuf.Width() == s.width && (!view.AltScreen || s.cellbuf.Height() == s.height)
-	if !s.forceRedraw && !s.starting && !s.pendingErase && !closing && s.hasLastView && viewEquals(&s.lastView, &view) && unchangedGeometry {
-		postFrame, msg := s.takePostFrameLocked(&view)
-		s.lastView = view
-		s.hasLastView = true
-		postFrameErr = s.writePostFrame(postFrame)
-		postFrameMsg = msg
-		return len(postFrame) > 0 || msg != nil, nil
-	}
+	repaint := s.forceRedraw || s.starting || s.pendingErase || closing || !s.hasLastView ||
+		!viewEquals(&s.lastView, &view) || !unchangedGeometry
 
-	content := uv.NewStyledString(view.Content)
-	if !view.AltScreen {
-		// Inline frame height follows its content; alternate-screen geometry is
-		// fixed to the terminal dimensions.
-		frameHeight := content.Height()
-		if frameHeight != frameArea.Dy() {
-			frameArea.Max.Y = frameHeight
+	var lines []string
+	var independent bool
+	if repaint {
+		lines, independent = s.drawFrameLocked(&view)
+		altScreenChanged := s.updateTerminalModesLocked(view, closing)
+		s.updateFrameAppearanceLocked(&view)
+		if err := s.writeFrameLocked(view, altScreenChanged); err != nil {
+			return true, err
 		}
 	}
 
-	// Restore tab stops if we have tab optimizations enabled.
-	if s.starting && s.hardTabs {
-		_, _ = s.scr.WriteString(ansi.SetTabEvery8Columns)
-	}
-
-	// We're no longer starting and any pending erase will be painted below.
-	s.starting = false
-	s.pendingErase = false
-
-	if frameArea != s.cellbuf.Bounds() {
-		s.scr.Erase() // Force a full redraw to avoid artifacts.
-
-		// Resize the retained cell buffer and invalidate scroll detection. The
-		// previous line indices no longer describe this geometry.
-		s.cellbuf.Touched = nil
-		s.cellbuf.Resize(frameArea.Dx(), frameArea.Dy())
-		s.nextContentLines = s.lastContentLines[:0]
-		s.lastContentLines = nil
-		s.lastContentIndependent = true
-	}
-
-	var newContentLines []string
-	// A frame with no retained rows is vacuously independent.
-	newContentIndependent := true
-	didIncrementalDraw := false
-	if view.AltScreen {
-		newContentLines = splitLinesReuse(s.nextContentLines, view.Content)
-		// Both incremental paths need this verdict, and the next flush reuses it
-		// for the rows it retains, so compute it exactly once per frame.
-		newContentIndependent = s.contentLinesIndependent(newContentLines)
-		if !s.forceRedraw {
-			if shift, top, bottom := detectContentShift(s.lastContentLines, newContentLines); shift != 0 {
-				didIncrementalDraw = s.drawVerticalScroll(newContentLines, newContentIndependent, shift, top, bottom)
-			}
-			if !didIncrementalDraw {
-				didIncrementalDraw = s.drawChangedRows(newContentLines, newContentIndependent)
-			}
-		}
-	}
-	if !didIncrementalDraw {
-		// The general path clears and parses the complete frame. Incremental
-		// DrawOver is used only after an exact shift or for a bounded set of
-		// independently styled rows; all other content takes this safe fallback.
-		s.cellbuf.Clear()
-		content.Draw(s.cellbuf, s.cellbuf.Bounds())
-	}
-
-	// If the frame height is greater than the screen height, we drop the
-	// lines from the top of the buffer.
-	if frameHeight := frameArea.Dy(); frameHeight > s.height {
-		s.cellbuf.Lines = s.cellbuf.Lines[frameHeight-s.height:]
-	}
-
-	shouldUpdateAltScreen := s.updateTerminalModesLocked(view, closing)
-	// Set terminal colors.
-	var (
-		cc, lcc  color.Color
-		lfg, lbg color.Color
-	)
-	if view.Cursor != nil {
-		cc = view.Cursor.Color
-	}
-	if s.hasLastView {
-		if s.lastView.Cursor != nil {
-			lcc = s.lastView.Cursor.Color
-		}
-		lfg = s.lastView.ForegroundColor
-		lbg = s.lastView.BackgroundColor
-	}
-	for _, c := range []struct {
-		newColor color.Color
-		oldColor color.Color
-		reset    string
-		setter   func(string) string
-	}{
-		{newColor: cc, oldColor: lcc, reset: ansi.ResetCursorColor, setter: ansi.SetCursorColor},
-		{newColor: view.ForegroundColor, oldColor: lfg, reset: ansi.ResetForegroundColor, setter: ansi.SetForegroundColor},
-		{newColor: view.BackgroundColor, oldColor: lbg, reset: ansi.ResetBackgroundColor, setter: ansi.SetBackgroundColor},
-	} {
-		if c.newColor != c.oldColor {
-			if c.newColor == nil {
-				// Reset the color if it was set to nil.
-				_, _ = s.scr.WriteString(c.reset)
-			} else {
-				// Set the color.
-				col, ok := colorful.MakeColor(c.newColor)
-				if ok {
-					_, _ = s.scr.WriteString(c.setter(col.Hex()))
-				}
-			}
-		}
-	}
-
-	// Set cursor shape and blink if set.
-	var ccStyle, lcStyle int
-	var lcur *Cursor
-	ccur := view.Cursor
-	if s.hasLastView {
-		lv := &s.lastView
-		lcur = lv.Cursor
-	}
-	if ccur != nil {
-		ccStyle = encodeCursorStyle(ccur.Shape, ccur.Blink)
-	}
-	if lcur != nil {
-		lcStyle = encodeCursorStyle(lcur.Shape, lcur.Blink)
-	}
-	if ccStyle != lcStyle {
-		_, _ = s.scr.WriteString(ansi.SetCursorStyle(ccStyle))
-	}
-
-	// Render progress bar if it's changed.
-	if (!s.hasLastView && view.ProgressBar != nil && view.ProgressBar.State != ProgressBarNone) ||
-		(s.hasLastView && (s.lastView.ProgressBar == nil) != (view.ProgressBar == nil)) ||
-		(s.hasLastView && s.lastView.ProgressBar != nil && view.ProgressBar != nil && *s.lastView.ProgressBar != *view.ProgressBar) {
-		// Render or clear the progress bar if it was added or removed.
-		setProgressBar(s, view.ProgressBar)
-	}
-
-	// Render and queue changes to the screen buffer.
-	s.scr.Render(s.cellbuf.RenderBuffer)
-
-	if cur := view.Cursor; cur != nil {
-		// MoveTo must come after [uv.TerminalRenderer.Render] because the
-		// cursor position might get updated during rendering.
-		s.scr.MoveTo(view.Cursor.X, view.Cursor.Y)
-	} else if !view.AltScreen {
-		// We don't want the cursor to be dangling at the end of the line in
-		// inline mode because it can cause unwanted line wraps in some
-		// terminals. So we move it to the beginning of the next line if
-		// necessary.
-		// This is only needed when the cursor is hidden because when it's
-		// visible, we already set its position above.
-		x, y := s.scr.Position()
-		if x >= s.width-1 {
-			s.scr.MoveTo(0, y)
-		}
-	}
-
-	if err := s.scr.Flush(); err != nil {
-		return true, fmt.Errorf("bubbletea: error flushing screen writer: %w", err)
-	}
-
-	// Check if we have any render updates to flush.
-	hasUpdates := s.buf.Len() > 0
-
-	// Cursor visibility.
-	didShowCursor := s.hasLastView && s.lastView.Cursor != nil
-	showCursor := view.Cursor != nil
-	hideCursor := !showCursor
-	shouldUpdateCursorVis := (!s.hasLastView || didShowCursor != showCursor) || shouldUpdateAltScreen
-
-	// Build final output buffer with synchronized output or hide/show cursor
-	// updates. But first, enter/exit alt screen mode if needed.
-	//
-	// Here, we have two scenarios:
-	// 1. Synchronized output updates are supported. In this case, we want to
-	//    wrap all updates, unless it's just a cursor visibility change, in
-	//    synchronized output mode. This is because synchronized output mode
-	//    takes care of rendering the updates atomically. In the case of
-	//    just a cursor visibility change, we don't need to enter
-	//    synchronized output mode because it's just a single sequence to
-	//    flush out to the terminal.
-	//
-	// 2. We don't have synchronized output updates support. In this case, and
-	//    if the cursor is visible or should be visible, we wrap the updates
-	//    with hide/show cursor sequences to try and mitigate cursor
-	//    flickering. This is terminal dependent and may still result in
-	//    flickering in some terminals. It's the best effort we can do instead
-	//    of showing the cursor flying around the screen during updates.
-
-	var buf bytes.Buffer
-	s.writeAltScreenTransition(&buf, view, shouldUpdateAltScreen)
-
-	if s.syncdUpdates {
-		if hasUpdates {
-			// We have synchronized output updates enabled.
-			buf.WriteString(ansi.SetModeSynchronizedOutput)
-		}
-		if shouldUpdateCursorVis && hideCursor {
-			// Do we need to update the cursor visibility to hidden? If so, do
-			// it here before writing any updates to the buffer.
-			_, _ = buf.WriteString(ansi.ResetModeTextCursorEnable)
-		}
-	} else if (shouldUpdateCursorVis && hideCursor) || (hasUpdates && showCursor && didShowCursor) {
-		_, _ = buf.WriteString(ansi.ResetModeTextCursorEnable)
-	}
-
-	if hasUpdates {
-		buf.Write(s.buf.Bytes())
-	}
-
-	if s.syncdUpdates {
-		if shouldUpdateCursorVis && showCursor {
-			// Do we need to update the cursor visibility to visible? If so, do
-			// it here after writing any updates to the buffer.
-			_, _ = buf.WriteString(ansi.SetModeTextCursorEnable)
-		}
-		if hasUpdates {
-			// Close synchronized output mode.
-			buf.WriteString(ansi.ResetModeSynchronizedOutput)
-		}
-	} else if (shouldUpdateCursorVis && showCursor) || (hasUpdates && showCursor && didShowCursor) {
-		_, _ = buf.WriteString(ansi.SetModeTextCursorEnable)
-	}
-
-	// Reset internal screen renderer buffer.
-	s.buf.Reset()
-
-	// If our updates flush buffer has content, write it to the output writer.
-	if buf.Len() > 0 {
-		if s.logger != nil {
-			s.logger.Printf("output: %q", buf.String())
-		}
-		if _, err := io.Copy(s.w, &buf); err != nil {
-			return true, fmt.Errorf("bubbletea: error flushing update to the writer: %w", err)
-		}
-	}
-
-	// Commit renderer bookkeeping before attempting the side-band write. A
-	// post-frame failure must not cause the frame to be rendered again or leave
-	// cursor/view state describing the previous frame.
+	// Accept the exact view even if no repaint was needed. Commit bookkeeping
+	// before its side-band write so a payload error cannot roll back the view.
 	postFrame, msg := s.takePostFrameLocked(&view)
 	s.lastView = view
 	s.hasLastView = true
-	s.forceRedraw = false
-	if view.AltScreen {
+	if repaint {
+		s.forceRedraw = false
 		s.nextContentLines = s.lastContentLines[:0]
-		s.lastContentLines = newContentLines
-		s.lastContentIndependent = newContentIndependent
-	} else {
-		s.nextContentLines = s.lastContentLines[:0]
-		s.lastContentLines = nil
-		s.lastContentIndependent = true
+		s.lastContentLines = lines
+		s.lastContentIndependent = independent
 	}
 	postFrameErr = s.writePostFrame(postFrame)
 	postFrameMsg = msg
-
-	return true, nil
+	return repaint || len(postFrame) > 0 || msg != nil, nil
 }
 
 // render implements renderer.

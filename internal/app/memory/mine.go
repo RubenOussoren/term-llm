@@ -160,76 +160,40 @@ type transcriptMessage struct {
 
 // Mine mines complete and active sessions into memory fragments.
 func Mine(opts MineOptions) error {
-	env := opts.Env
-	if err := opts.validateMessageBounds(); err != nil {
+	promoteMode, err := opts.validateMineOptions()
+	if err != nil {
 		return err
 	}
-	if opts.BatchSize <= 0 {
-		return fmt.Errorf("--batch-size must be > 0")
-	}
-	if opts.Limit < 0 {
-		return fmt.Errorf("--limit must be >= 0")
-	}
-	if opts.MaxMessages < 0 {
-		return fmt.Errorf("--max-messages must be >= 0")
-	}
-	if opts.ReadBytes < 0 {
-		return fmt.Errorf("--read-bytes must be >= 0")
-	}
-	if opts.PromptMaxTokens <= 0 {
-		return fmt.Errorf("--prompt-max-tokens must be > 0")
-	}
-	if opts.TaxonomyMaxTokens <= 0 {
-		return fmt.Errorf("--taxonomy-max-tokens must be > 0")
-	}
-	if opts.ToolMaxTurns <= 0 {
-		return fmt.Errorf("--tool-max-turns must be > 0")
-	}
-	if opts.MaxOutputTokens <= 0 {
-		return fmt.Errorf("--max-output-tokens must be > 0")
-	}
-
-	promoteMode := strings.ToLower(strings.TrimSpace(opts.Promote))
-	switch promoteMode {
-	case "auto", "always", "never":
-	default:
-		return fmt.Errorf("--promote must be one of: auto, always, never")
-	}
-	if promoteMode == "auto" && opts.PromoteEvery <= 0 {
-		return fmt.Errorf("--promote-every must be > 0 when --promote=auto")
-	}
-
-	cfg, err := env.LoadConfig()
+	cfg, err := opts.LoadConfig()
 	if err != nil {
 		return err
 	}
 
-	env, err = env.withProtection(cfg)
+	opts.Env, err = opts.withProtection(cfg)
 	if err != nil {
 		return err
 	}
-	opts.Env = env
 
-	if err := env.ApplyAskProviderOverrides(cfg); err != nil {
+	if err := opts.ApplyAskProviderOverrides(cfg); err != nil {
 		return err
 	}
-	if strings.TrimSpace(opts.Model) != "" {
-		cfg.ApplyOverrides("", strings.TrimSpace(opts.Model))
+	if model := strings.TrimSpace(opts.Model); model != "" {
+		cfg.ApplyOverrides("", model)
 	}
 
 	provider, modelName, err := opts.newMemoryMineProvider(cfg)
 	if err != nil {
 		return err
 	}
-	engine := env.NewEngine(provider, cfg)
+	engine := opts.NewEngine(provider, cfg)
 
-	memStore, err := env.OpenStore()
+	memStore, err := opts.OpenStore()
 	if err != nil {
 		return err
 	}
 	defer memStore.Close()
 
-	sessStore, err := openReadOnlySessionStore(env, cfg)
+	sessStore, err := openReadOnlySessionStore(opts.Env, cfg)
 	if err != nil {
 		return err
 	}
@@ -253,131 +217,28 @@ func Mine(opts MineOptions) error {
 
 	modelName = strings.TrimSpace(modelName)
 	if modelName == "" {
-		modelName = env.ActiveModel(cfg)
+		modelName = opts.ActiveModel(cfg)
 	}
 	if modelName == "" {
 		modelName = "(default model)"
 	}
-	if len(sourceSessions) > 0 {
-		if opts.Limit > 0 {
-			fmt.Printf("Scanning %d session(s) for up to %d extraction attempt(s) with %s / %s\n",
-				len(sourceSessions), opts.Limit, provider.Name(), modelName)
-		} else {
-			fmt.Printf("Scanning %d session(s) for extraction with %s / %s\n",
-				len(sourceSessions), provider.Name(), modelName)
-		}
+	switch {
+	case len(sourceSessions) > 0 && opts.Limit > 0:
+		fmt.Printf("Scanning %d session(s) for up to %d extraction attempt(s) with %s / %s\n",
+			len(sourceSessions), opts.Limit, provider.Name(), modelName)
+	case len(sourceSessions) > 0:
+		fmt.Printf("Scanning %d session(s) for extraction with %s / %s\n",
+			len(sourceSessions), provider.Name(), modelName)
 	}
-	if env.DryRun {
+	if opts.DryRun {
 		fmt.Println("Dry run mode: no database writes will be performed.")
 	}
 
-	var totalCreated, totalUpdated, totalSkipped int
-	failedBatches := 0
-	var batchErrors []error
-	var phaseErrors []error
-	var summaryStats memoryMineSummaryStats
-	fragmentCache := newMemoryAgentFragmentCache(opts.TaxonomyMaxTokens)
-	fragmentCache.protection = env.protection
-
+	cache := newMemoryAgentFragmentCache(opts.TaxonomyMaxTokens)
+	cache.protection = opts.protection
+	run := memoryMineRun{opts: &opts, cfg: cfg, engine: engine, memStore: memStore, sessStore: sessStore, fragmentCache: cache}
 	walkResult, err := opts.walkMineCandidates(ctx, sessStore, memStore, sourceSessions, currentID, func(position, total int, candidate memoryMineCandidate) (memoryMineCandidateVisitResult, error) {
-		visitResult := memoryMineCandidateVisitResult{}
-
-		// Discovery uses a snapshot only to prune completed work. Refresh state at
-		// processing time to narrow the stale-state window; monotonic state updates
-		// prevent a concurrent miner's newer cursor from being overwritten.
-		state, err := memStore.GetState(ctx, candidate.Session.ID)
-		if err != nil {
-			return visitResult, fmt.Errorf("get mining state for session %s: %w", candidate.Session.ID, err)
-		}
-
-		startOffset := 0
-		if state != nil {
-			startOffset = state.LastMinedOffset
-		}
-
-		existing, taxonomyMap, err := fragmentCache.get(ctx, memStore, candidate.Agent)
-		if err != nil {
-			return visitResult, fmt.Errorf("list existing fragments for agent %s: %w", candidate.Agent, err)
-		}
-
-		loadResult, err := opts.loadMessagesForMining(ctx, sessStore, candidate, startOffset, taxonomyMap)
-		if err != nil {
-			var blocked *memoryMessageBlockedError
-			if errors.As(err, &blocked) {
-				failedBatches++
-				batchErrors = append(batchErrors, fmt.Errorf("session %s: %w", candidate.Session.ID, err))
-				fmt.Fprintf(os.Stderr, "warning: session %s blocked: %v\n", candidate.Session.ID, blocked)
-				return visitResult, nil // No model call, so no extraction attempt used.
-			}
-			return visitResult, fmt.Errorf("load messages for session %s: %w", candidate.Session.ID, err)
-		}
-		opts.reportMessageScope(candidate.Summary.Number, loadResult)
-		if len(loadResult.Messages) == 0 || (opts.hasMessageBounds() && !hasTextEvidence(loadResult.Messages)) {
-			if opts.hasMessageBounds() && loadResult.SkippedBefore > 0 {
-				fmt.Printf("[%d/%d] #%d nothing in window; checkpoint unchanged\n", position, total, candidate.Summary.Number)
-				return visitResult, nil
-			}
-			if !env.DryRun && loadResult.NextOffset > startOffset {
-				if err := memStore.UpsertState(ctx, &memorydb.MiningState{SessionID: candidate.Session.ID, Agent: candidate.Agent, LastMinedOffset: loadResult.NextOffset, MinedAt: time.Now()}); err != nil {
-					return visitResult, err
-				}
-			}
-			fmt.Printf("[%d/%d] #%d no new messages to mine\n", position, total, candidate.Summary.Number)
-			return visitResult, nil
-		}
-		visitResult.Attempted = true
-
-		promptParts := opts.extractionPrompt(candidate, startOffset, loadResult, taxonomyMap)
-		batchStats := opts.newMemoryExtractionStats(candidate, startOffset, loadResult.NextOffset, len(existing), loadResult, promptParts)
-		batchStart := time.Now()
-		extractionResult, err := opts.runExtractionRequest(ctx, engine, memStore, candidate.Agent, promptParts.Prompt, &batchStats)
-		if !env.DryRun {
-			opts.recordExtractionSources(ctx, memStore, candidate, startOffset, loadResult, extractionResult)
-		}
-		batchStats.Duration = time.Since(batchStart)
-		if err != nil {
-			if opts.ShowStats {
-				fmt.Printf("[%d/%d] #%d failed %s\n", position, total, candidate.Summary.Number, batchStats.oneLine())
-				summaryStats.add(batchStats)
-			}
-			fragmentCache.invalidate(candidate.Agent)
-			failedBatches++
-			batchErrors = append(batchErrors, err)
-			totalCreated += extractionResult.Created
-			totalUpdated += extractionResult.Updated
-			fmt.Fprintf(os.Stderr, "warning: session %s batch at offset %d incomplete; cursor retained; create=%d update=%d rejected=%s: %v\n", candidate.Session.ID, startOffset, extractionResult.Created, extractionResult.Updated, extractionResult.rejectionSummary(), err)
-			return visitResult, nil
-		}
-
-		created, updated, skipped, affectedPaths := extractionResult.Created, extractionResult.Updated, extractionResult.Skipped, extractionResult.AffectedPaths
-
-		if !env.DryRun {
-			if err := memStore.UpsertState(ctx, &memorydb.MiningState{
-				SessionID:       candidate.Session.ID,
-				Agent:           candidate.Agent,
-				LastMinedOffset: loadResult.NextOffset,
-				MinedAt:         time.Now(),
-			}); err != nil {
-				return visitResult, fmt.Errorf("update mining state for session %s: %w", candidate.Session.ID, err)
-			}
-			if err := fragmentCache.applyChanges(ctx, memStore, candidate.Agent, affectedPaths); err != nil {
-				fragmentCache.invalidate(candidate.Agent)
-				fmt.Fprintf(os.Stderr, "warning: refresh fragment cache for agent %s: %v\n", candidate.Agent, err)
-			}
-		}
-
-		totalCreated += created
-		totalUpdated += updated
-		totalSkipped += skipped
-
-		fmt.Printf("[%d/%d] #%d mined messages [%d,%d): create=%d update=%d skip=%d rejected=%s\n",
-			position, total, candidate.Summary.Number, startOffset, loadResult.NextOffset, created, updated, skipped, extractionResult.rejectionSummary())
-		if opts.ShowStats {
-			fmt.Printf("[%d/%d] #%d %s\n", position, total, candidate.Summary.Number, batchStats.oneLine())
-			summaryStats.add(batchStats)
-		}
-		visitResult.Successful = true
-		return visitResult, nil
+		return run.visit(ctx, position, total, candidate)
 	})
 	if err != nil {
 		return err
@@ -385,99 +246,7 @@ func Mine(opts MineOptions) error {
 	if walkResult.Eligible == 0 {
 		fmt.Println("No sessions eligible for memory mining.")
 	}
-
-	if opts.hasMessageBounds() {
-		fmt.Println("Message-bounded mode: skipping image mining phase; image watermark unchanged.")
-	} else if env.DryRun {
-		fmt.Println("Dry run mode: skipping image mining phase.")
-	} else {
-		imageMined, err := env.mineGeneratedImages(ctx, memStore)
-		if err != nil {
-			phaseErrors = append(phaseErrors, err)
-			fmt.Fprintf(os.Stderr, "warning: image mining incomplete: %v\n", err)
-		}
-		if imageMined > 0 {
-			fmt.Printf("mined %d image fragment(s)\n", imageMined)
-		}
-	}
-
-	embeddedCount := 0
-	if opts.Embed {
-		if env.DryRun {
-			fmt.Println("Dry run mode: skipping EMBED phase.")
-		} else {
-			embeddedCount, err = opts.runMemoryEmbedPhase(ctx, cfg, memStore)
-			if err != nil {
-				phaseErrors = append(phaseErrors, err)
-				fmt.Fprintf(os.Stderr, "warning: embedding phase: %v\n", err)
-			}
-			fmt.Printf("embedded %d fragments\n", embeddedCount)
-		}
-	}
-
-	if promoteMode != "never" {
-		if env.DryRun {
-			fmt.Println("Dry run mode: skipping PROMOTE phase.")
-		} else {
-			for _, promoteAgent := range minePromoteAgents(env.Agent, walkResult.SuccessfulCandidates) {
-				shouldPromote := promoteMode == "always"
-				if promoteMode == "auto" {
-					shouldPromote, err = shouldRunAutoPromote(ctx, memStore, promoteAgent, opts.PromoteEvery)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "warning: failed checking auto-promote schedule for %s: %v\n", promoteAgent, err)
-						continue
-					}
-				}
-				if !shouldPromote {
-					continue
-				}
-
-				if _, err := runMemoryPromoteFlow(ctx, env, cfg, engine, memStore, memoryPromoteOptions{
-					Agent:          promoteAgent,
-					RecentMaxBytes: DefaultRecentMaxBytes,
-					Model:          strings.TrimSpace(opts.Model),
-					DryRun:         false,
-					QuietNothing:   true,
-				}); err != nil {
-					phaseErrors = append(phaseErrors, err)
-					fmt.Fprintf(os.Stderr, "warning: promote failed for %s: %v\n", promoteAgent, err)
-				}
-			}
-		}
-	}
-
-	fmt.Printf("Done. create=%d update=%d skip=%d\n", totalCreated, totalUpdated, totalSkipped)
-	if opts.ShowStats {
-		summaryStats.print()
-	}
-
-	if opts.Insights && !env.DryRun {
-		fmt.Println("\n--- INSIGHT EXTRACTION ---")
-		insightCandidates, err := opts.collectInsightCandidates(ctx, sessStore, memStore, sourceSessions, currentID)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: collect insight candidates failed: %v\n", err)
-		} else {
-			if len(insightCandidates) > 0 {
-				fmt.Printf("Insight extraction: %d unprocessed session(s) selected\n", len(insightCandidates))
-			}
-			insightCount, insightStats, err := opts.runInsightExtractionPass(ctx, cfg, engine, sessStore, memStore, insightCandidates)
-			if err != nil {
-				phaseErrors = append(phaseErrors, err)
-				fmt.Fprintf(os.Stderr, "warning: insight extraction failed: %v\n", err)
-			} else {
-				fmt.Printf("insights: %d created/reinforced\n", insightCount)
-				if opts.ShowStats {
-					insightStats.print()
-				}
-			}
-		}
-	}
-
-	if failedBatches > 0 {
-		phaseErrors = append(phaseErrors, fmt.Errorf("%d failed memory batch(es); cursors retained for retry: %w", failedBatches, errors.Join(batchErrors...)))
-	}
-	return errors.Join(phaseErrors...)
-
+	return run.finish(ctx, promoteMode, walkResult.SuccessfulCandidates, sourceSessions, currentID)
 }
 
 func (opts MineOptions) newMemoryMineProvider(cfg *config.Config) (core.Provider, string, error) {

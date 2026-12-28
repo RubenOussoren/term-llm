@@ -3,17 +3,20 @@ package testutil
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 )
 
 // MockTool is a configurable tool for testing.
 type MockTool struct {
-	SpecData    core.ToolSpec
-	Exposure    core.CodeModeExposure
-	ExecuteFn   func(ctx context.Context, args json.RawMessage) (core.ToolOutput, error)
-	PreviewFn   func(args json.RawMessage) string
-	Invocations []MockToolInvocation
+	SpecData  core.ToolSpec
+	Exposure  core.CodeModeExposure
+	ExecuteFn func(ctx context.Context, args json.RawMessage) (core.ToolOutput, error)
+	PreviewFn func(args json.RawMessage) string
+
+	mu          sync.Mutex
+	invocations []MockToolInvocation
 }
 
 // MockToolInvocation records a single tool invocation.
@@ -35,12 +38,15 @@ func (m *MockTool) Execute(ctx context.Context, args json.RawMessage) (core.Tool
 		return core.ToolOutput{}, nil
 	}
 	result, err := m.ExecuteFn(ctx, args)
-	m.Invocations = append(m.Invocations, MockToolInvocation{
+	// Parallel calls may finish together. Only serialize recording, not ExecuteFn.
+	m.mu.Lock()
+	m.invocations = append(m.invocations, MockToolInvocation{
 		Args:   args,
 		Output: result,
 		Result: result.Content,
 		Error:  err,
 	})
+	m.mu.Unlock()
 	return result, err
 }
 
@@ -83,15 +89,19 @@ func NewMockToolWithSchema(name, description string, schema map[string]interface
 
 // InvocationCount returns the number of times the tool was invoked.
 func (m *MockTool) InvocationCount() int {
-	return len(m.Invocations)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.invocations)
 }
 
 // LastArgs returns the arguments from the last invocation, or nil if never invoked.
 func (m *MockTool) LastArgs() json.RawMessage {
-	if len(m.Invocations) == 0 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.invocations) == 0 {
 		return nil
 	}
-	return m.Invocations[len(m.Invocations)-1].Args
+	return m.invocations[len(m.invocations)-1].Args
 }
 
 // CodeModeExposure lets each fixture explicitly opt into script composition.

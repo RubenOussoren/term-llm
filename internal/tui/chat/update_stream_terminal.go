@@ -31,13 +31,7 @@ func (m *Model) handleStreamError(msg streamEventMsg, ev ui.StreamEvent, state *
 		m.setRetryStatus("")
 		// Flush any buffered text on error
 		if m.smoothBuffer != nil {
-			remaining := m.smoothBuffer.FlushAll()
-			if remaining != "" {
-				m.currentResponse.WriteString(remaining)
-				if m.tracker != nil {
-					m.tracker.AddTextSegment(remaining, m.width)
-				}
-			}
+			m.flushBufferedStreamText()
 			m.smoothBuffer.Reset()
 		}
 		m.smoothTickPending = false
@@ -104,15 +98,7 @@ func (m *Model) handleStreamError(msg streamEventMsg, ev ui.StreamEvent, state *
 			m.streamPerf.EmitSummaryIfActive(time.Now())
 		}
 
-		m.textarea.Focus()
-
-		// Recover pending steering text into textarea on error.
-		// If the engine queue is already empty but we never rendered the
-		// steering inline, fall back to the visible pending draft.
-		m.restorePendingSteeringDraft()
-		if m.steeringHandoff == "" && len(m.listPendingSteering()) == 0 {
-			m.clearPendingSteering()
-		}
+		m.restoreStreamComposer()
 
 		titleCmd := m.terminalTitleCmd()
 		if m.altScreen {
@@ -148,13 +134,7 @@ func (m *Model) handleStreamDone(msg streamEventMsg, ev ui.StreamEvent, state *s
 
 	// Flush any remaining buffered text and mark done
 	if m.smoothBuffer != nil {
-		remaining := m.smoothBuffer.FlushAll()
-		if remaining != "" {
-			m.currentResponse.WriteString(remaining)
-			if m.tracker != nil {
-				m.tracker.AddTextSegment(remaining, m.width)
-			}
-		}
+		m.flushBufferedStreamText()
 		m.smoothBuffer.MarkDone()
 	}
 
@@ -172,95 +152,8 @@ func (m *Model) handleStreamDone(msg streamEventMsg, ev ui.StreamEvent, state *s
 	// Clear callbacks
 	m.clearStreamCallbacks()
 
-	// Mark all text segments as complete and render
-	m.commitCurrentReasoningToStream()
-	if m.tracker != nil {
-		m.tracker.CompleteTextSegments(func(text string) string {
-			return m.renderMarkdown(text)
-		})
-
-		if m.altScreen {
-			if !m.mainRunViewComplete {
-				// A durable-prefix fallback may only contain events observed after
-				// reattachment. Do not let that partial tracker hide the complete
-				// persisted assistant/tool turn after the session reload below.
-				m.viewCache.completedStream = ""
-			} else {
-				// The stream is finished, so no tool should still be pending.
-				// Force any stragglers complete before rendering: the tracker
-				// is now retained after done (for reasoning click-toggling),
-				// and CompletedSegments() truncates at the first pending tool,
-				// so a stale pending tool would otherwise drop trailing content
-				// both here and in later rerenderCompletedStreamFromTracker calls.
-				m.tracker.ForceCompletePendingTools()
-				// In alt screen mode, save the full rendered content to completedStream.
-				// This preserves the correct position of images/diffs relative to text.
-				// The last assistant message will be skipped in renderHistory() to avoid duplication.
-				completed := m.tracker.CompletedSegments()
-				m.viewCache.completedStream = m.renderCompletedSegments(completed)
-				m.bumpContentVersion()
-			}
-		} else {
-			// In inline mode, print remaining content to scrollback before
-			// acknowledging that the normal composer may submit another turn.
-			m.tracker.ForceCompletePendingTools()
-			result := m.tracker.FlushAllRemaining(m.width, 0, m.renderMd)
-			state.flushCmds = append(state.flushCmds, ui.ScrollbackPrintlnCommands(result.ToPrint, true)...)
-		}
-	} else if !m.altScreen {
-		state.flushCmds = append(state.flushCmds, ui.ScrollbackPrintlnCommands("", true)...)
-	}
-	if !m.altScreen {
-		m.inlineCompletionPending = true
-		m.inlineCompletionPendingKey = nil
-		state.flushCmds = append(state.flushCmds, func() tea.Msg { return inlineCompletionRenderedMsg{} })
-	}
-
-	// Sync in-memory messages with persisted state.
-	// Keep full scrollback loaded for live sessions, but recompute the
-	// compacted-window prefix so the next LLM request skips old history.
-	if m.store != nil {
-		ctx := context.Background()
-		if err := m.refreshSessionFromStore(ctx); err != nil {
-			_, cmd := m.showFooterError(fmt.Sprintf("Session refresh failed after compaction: %v", err))
-			state.cmds = append(state.cmds, cmd)
-		} else if loadedMsgs, compactionIdx, err := loadSessionMessagesForScrollback(ctx, m.store, m.sess); err != nil {
-			_, cmd := m.showFooterError(fmt.Sprintf("Session message reload failed after compaction: %v", err))
-			state.cmds = append(state.cmds, cmd)
-		} else {
-			m.messagesMu.Lock()
-			m.messages = loadedMsgs
-			m.compactionIdx = compactionIdx
-			m.messagesMu.Unlock()
-			m.invalidateHistoryCache()
-			m.noteTranscriptRev(ctx)
-			if cmd := m.loadPersistedSubagentsCmd(); cmd != nil {
-				state.cmds = append(state.cmds, cmd)
-			}
-		}
-		_ = m.store.UpdateStatus(ctx, m.sess.ID, session.StatusComplete)
-	} else {
-		// No store - append locally for in-memory only sessions
-		responseContent := m.currentResponse.String()
-		if responseContent != "" {
-			part := core.Part{Type: core.PartText, Text: responseContent}
-			if reasoningContent, reasoningKind, reasoningTitle := m.currentReasoningPartMetadata(); reasoningContent != "" {
-				part.ReasoningContent = reasoningContent
-				part.ReasoningKind = reasoningKind
-				part.ReasoningSummaryTitle = reasoningTitle
-			}
-			assistantMsg := session.Message{
-				SessionID:   m.sess.ID,
-				Role:        core.RoleAssistant,
-				Parts:       []core.Part{part},
-				TextContent: responseContent,
-				CreatedAt:   time.Now(),
-				Sequence:    len(m.messages),
-			}
-			m.messages = append(m.messages, assistantMsg)
-			m.invalidateHistoryCache()
-		}
-	}
+	m.renderFinishedStream(state)
+	m.syncFinishedStreamTranscript(state)
 
 	// Reset streaming state
 	m.currentResponse.Reset()
@@ -312,67 +205,152 @@ func (m *Model) handleStreamDone(msg streamEventMsg, ev ui.StreamEvent, state *s
 
 	m.appendTerminalTitleCmd(&state.cmds)
 
-	// In auto-send mode, check if there are more messages to send
-	if m.autoSendQueue != nil {
-		var messageStatsCmd tea.Cmd
-		if summary := m.autoSendMessageStats(); summary != "" {
-			// tea.Println writes above the managed program output without
-			// bypassing Bubble Tea's renderer.
-			messageStatsCmd = tea.Println(summary)
-		}
+	if updated, cmd, immediate := m.advanceAutoSendAfterStream(state); immediate {
+		return updated, ui.ComposeFlushFirstCommands(state.flushCmds, []tea.Cmd{cmd}), true, nil, nil
+	}
+	m.restoreStreamComposer()
+	return m, nil, false, state.cmds, state.flushCmds
+}
 
-		if len(m.autoSendQueue) > 0 {
-			// Validate before removing the queue head. A blocked delegation
-			// terminates deterministic auto-send instead of losing an entry and
-			// stalling with no stream to trigger the next pop.
-			next := m.autoSendQueue[0]
-			if _, err := m.agentMentionDelegationContext(next); err != nil {
-				m.err = err
-				m.quitting = true
-				_, footerCmd := m.showFooterError(err.Error())
-				failureCmds := []tea.Cmd{footerCmd, tea.Quit}
-				if messageStatsCmd != nil {
-					failureCmds = append([]tea.Cmd{messageStatsCmd}, failureCmds...)
-				}
-				return m, ui.ComposeFlushFirstCommands(state.flushCmds, []tea.Cmd{tea.Sequence(failureCmds...)}), true, nil, nil
-			}
-			m.textarea.SetValue(next)
-			m.updateTextareaHeight()
-			model, sendCmd := m.sendMessage(next)
-			m.autoSendQueue = m.autoSendQueue[1:]
-			followupCmd := tea.Sequence(messageStatsCmd, sendCmd)
-			return model, ui.ComposeFlushFirstCommands(state.flushCmds, []tea.Cmd{followupCmd}), true, nil, nil
+func (m *Model) flushBufferedStreamText() {
+	if remaining := m.smoothBuffer.FlushAll(); remaining != "" {
+		m.currentResponse.WriteString(remaining)
+		if m.tracker != nil {
+			m.tracker.AddTextSegment(remaining, m.width)
 		}
+	}
+}
 
-		if m.autoSendExitOnDone {
-			// Queue exhausted and exit requested, quit after the final inline
-			// response and spacer have reached scrollback.
-			m.quitting = true
-			var quitCmd tea.Cmd
-			if summary := m.exitStatsSummary(); summary != "" {
-				quitCmd = m.quitCmd(messageStatsCmd, tea.Println(summary))
-			} else {
-				quitCmd = m.quitCmd(messageStatsCmd)
-			}
-			return m, ui.ComposeFlushFirstCommands(state.flushCmds, []tea.Cmd{quitCmd}), true, nil, nil
+func (m *Model) renderFinishedStream(state *streamCommandBuffer) {
+	m.commitCurrentReasoningToStream()
+	if m.tracker != nil {
+		m.tracker.CompleteTextSegments(m.renderMarkdown)
+		if m.altScreen && !m.mainRunViewComplete {
+			// A reattached tracker may only contain events after the durable prefix.
+			// Let the full persisted turn render after the session reload instead.
+			m.viewCache.completedStream = ""
+			return
 		}
-
-		// Queue exhausted, continue in interactive mode
-		if messageStatsCmd != nil {
-			state.cmds = append(state.cmds, messageStatsCmd)
+		// A pending tool would hide trailing segments, including during later
+		// rerenders from the retained tracker when reasoning is toggled.
+		m.tracker.ForceCompletePendingTools()
+	}
+	if m.altScreen {
+		if m.tracker != nil {
+			// Preserve image/diff positions in the cached turn without duplicating
+			// the last assistant message in history.
+			m.viewCache.completedStream = m.renderCompletedSegments(m.tracker.CompletedSegments())
+			m.bumpContentVersion()
 		}
-		m.autoSendQueue = nil
+		return
 	}
 
-	// Re-enable textarea
-	m.textarea.Focus()
+	// Print the remaining content and spacer before the next composer submit.
+	var output string
+	if m.tracker != nil {
+		output = m.tracker.FlushAllRemaining(m.width, 0, m.renderMd).ToPrint
+	}
+	state.flushCmds = append(state.flushCmds, ui.ScrollbackPrintlnCommands(output, true)...)
+	m.inlineCompletionPending = true
+	m.inlineCompletionPendingKey = nil
+	state.flushCmds = append(state.flushCmds, func() tea.Msg { return inlineCompletionRenderedMsg{} })
+}
 
-	// Recover any pending steering that wasn't consumed. If the
-	// engine queue is already empty but the UI still shows a pending
-	// steering, restore that draft rather than letting it vanish.
+func (m *Model) syncFinishedStreamTranscript(state *streamCommandBuffer) {
+	// Sync in-memory messages with persisted state.
+	// Keep full scrollback loaded for live sessions, but recompute the
+	// compacted-window prefix so the next LLM request skips old history.
+	if m.store != nil {
+		ctx := context.Background()
+		if err := m.refreshSessionFromStore(ctx); err != nil {
+			_, cmd := m.showFooterError(fmt.Sprintf("Session refresh failed after compaction: %v", err))
+			state.cmds = append(state.cmds, cmd)
+		} else if loadedMsgs, compactionIdx, err := loadSessionMessagesForScrollback(ctx, m.store, m.sess); err != nil {
+			_, cmd := m.showFooterError(fmt.Sprintf("Session message reload failed after compaction: %v", err))
+			state.cmds = append(state.cmds, cmd)
+		} else {
+			m.messagesMu.Lock()
+			m.messages = loadedMsgs
+			m.compactionIdx = compactionIdx
+			m.messagesMu.Unlock()
+			m.invalidateHistoryCache()
+			m.noteTranscriptRev(ctx)
+			if cmd := m.loadPersistedSubagentsCmd(); cmd != nil {
+				state.cmds = append(state.cmds, cmd)
+			}
+		}
+		_ = m.store.UpdateStatus(ctx, m.sess.ID, session.StatusComplete)
+	} else {
+		// No store - append locally for in-memory only sessions
+		responseContent := m.currentResponse.String()
+		if responseContent != "" {
+			part := core.Part{Type: core.PartText, Text: responseContent}
+			if reasoningContent, reasoningKind, reasoningTitle := m.currentReasoningPartMetadata(); reasoningContent != "" {
+				part.ReasoningContent = reasoningContent
+				part.ReasoningKind = reasoningKind
+				part.ReasoningSummaryTitle = reasoningTitle
+			}
+			assistantMsg := session.Message{
+				SessionID:   m.sess.ID,
+				Role:        core.RoleAssistant,
+				Parts:       []core.Part{part},
+				TextContent: responseContent,
+				CreatedAt:   time.Now(),
+				Sequence:    len(m.messages),
+			}
+			m.messages = append(m.messages, assistantMsg)
+			m.invalidateHistoryCache()
+		}
+	}
+}
+
+// advanceAutoSendAfterStream reports whether to send or exit instead of
+// restoring interactive input.
+func (m *Model) advanceAutoSendAfterStream(state *streamCommandBuffer) (tea.Model, tea.Cmd, bool) {
+	if m.autoSendQueue == nil {
+		return nil, nil, false
+	}
+	var messageStatsCmd tea.Cmd
+	if summary := m.autoSendMessageStats(); summary != "" {
+		messageStatsCmd = tea.Println(summary)
+	}
+	if len(m.autoSendQueue) > 0 {
+		// Validate before removing the queue head. A blocked delegation must
+		// terminate auto-send instead of dropping input and stalling the queue.
+		next := m.autoSendQueue[0]
+		if _, err := m.agentMentionDelegationContext(next); err != nil {
+			m.err = err
+			m.quitting = true
+			_, footerCmd := m.showFooterError(err.Error())
+			return m, tea.Sequence(messageStatsCmd, footerCmd, tea.Quit), true
+		}
+		m.textarea.SetValue(next)
+		m.updateTextareaHeight()
+		model, sendCmd := m.sendMessage(next)
+		m.autoSendQueue = m.autoSendQueue[1:]
+		return model, tea.Sequence(messageStatsCmd, sendCmd), true
+	}
+	if m.autoSendExitOnDone {
+		// The caller flushes the final response and spacer before quitting.
+		m.quitting = true
+		if summary := m.exitStatsSummary(); summary != "" {
+			return m, m.quitCmd(messageStatsCmd, tea.Println(summary)), true
+		}
+		return m, m.quitCmd(messageStatsCmd), true
+	}
+	if messageStatsCmd != nil {
+		state.cmds = append(state.cmds, messageStatsCmd)
+	}
+	m.autoSendQueue = nil
+	return nil, nil, false
+}
+
+func (m *Model) restoreStreamComposer() {
+	m.textarea.Focus()
+	// Recover any unconsumed steering, falling back to the visible draft
+	// if the engine queue is already empty.
 	m.restorePendingSteeringDraft()
 	if m.steeringHandoff == "" && len(m.listPendingSteering()) == 0 {
 		m.clearPendingSteering()
 	}
-	return m, nil, false, state.cmds, state.flushCmds
 }

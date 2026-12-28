@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
@@ -181,65 +182,25 @@ func (p *Planner) activate(runID string, input searchInput) (loaded []mcp.Catalo
 	if snapshot == nil {
 		return nil, nil, nil, 0, nil, "", fmt.Errorf("tool catalogue is unavailable")
 	}
-	engine := p.currentEngine()
-	if engine == nil {
+	eng := p.currentEngine()
+	if eng == nil {
 		return nil, nil, nil, 0, nil, "", fmt.Errorf("tool discovery engine is unavailable")
-	}
-	byName := make(map[string]mcp.CatalogTool, len(snapshot.Tools))
-	byOriginal := make(map[string][]string)
-	byQualified := make(map[string][]string)
-	for _, tool := range snapshot.Tools {
-		if !p.catalogueToolAvailable(engine, tool) {
-			continue
-		}
-		byName[tool.Name] = tool
-		byOriginal[strings.ToLower(tool.OriginalName)] = append(byOriginal[strings.ToLower(tool.OriginalName)], tool.Name)
-		for _, key := range qualifiedToolNames(tool) {
-			byQualified[key] = append(byQualified[key], tool.Name)
-		}
 	}
 
 	var candidateIDs []string
 	var ranked []SearchResult
+	exact := len(input.ToolNames) > 0
 	label = input.Query
-	if len(input.ToolNames) > 0 {
+	if exact {
 		label = strings.Join(input.ToolNames, ", ")
-		seen := make(map[string]bool)
-		for _, requested := range input.ToolNames {
-			if tool, ok := byName[requested]; ok {
-				if !seen[tool.Name] {
-					candidateIDs = append(candidateIDs, tool.Name)
-					seen[tool.Name] = true
-				}
-				continue
-			}
-			matches := byOriginal[strings.ToLower(requested)]
-			if len(matches) == 0 {
-				// Native discovery presents tools as namespace children, so models
-				// may name them "namespace.child" (or server/tool).
-				matches = byQualified[strings.ToLower(requested)]
-			}
-			sort.Strings(matches)
-			switch len(matches) {
-			case 0:
-				unavailable = append(unavailable, requested)
-				continue
-			case 1:
-				if !seen[matches[0]] {
-					candidateIDs = append(candidateIDs, matches[0])
-					seen[matches[0]] = true
-				}
-			default:
-				return nil, nil, nil, 0, unavailable, label, fmt.Errorf("tool name %q is ambiguous; use one of: %s", requested, strings.Join(matches, ", "))
-			}
-		}
-		if len(candidateIDs) == 0 && len(unavailable) > 0 {
-			return nil, nil, nil, 0, unavailable, label, fmt.Errorf("requested tool(s) are unavailable or denied: %s", strings.Join(unavailable, ", "))
+		candidateIDs, unavailable, err = p.resolveExactToolNames(eng, snapshot.Tools, input.ToolNames)
+		if err != nil {
+			return nil, nil, nil, 0, unavailable, label, err
 		}
 	} else {
+		byName := p.authorizedCatalogueTools(eng, snapshot.Tools)
 		ranked = p.index.search(input.Query, input.MaxResults, func(name string) bool {
-			_, ok := byName[name]
-			if !ok {
+			if _, ok := byName[name]; !ok {
 				return false
 			}
 			p.mu.Lock()
@@ -257,17 +218,11 @@ func (p *Planner) activate(runID string, input searchInput) (loaded []mcp.Catalo
 	}
 	runtimeoutput.Debug("MCP tool catalogue search ranked candidates", "run_id", runID, "query", input.Query, "exact_names", input.ToolNames, "catalogue_generation", snapshot.Generation, "catalogue_hash", snapshot.Hash, "ranked", ranked)
 
-	// Resolve ranked IDs against the latest committed catalogue and policy. The
-	// index may have been replaced while the model/tool call was in flight.
-	latest := p.manager.CatalogueSnapshot()
-	latestByName := make(map[string]mcp.CatalogTool)
-	if latest != nil {
-		latestByName = make(map[string]mcp.CatalogTool, len(latest.Tools))
-		for _, tool := range latest.Tools {
-			if p.catalogueToolAvailable(engine, tool) {
-				latestByName[tool.Name] = tool
-			}
-		}
+	// Resolve candidate IDs against the latest committed catalogue and policy.
+	// The index may have been replaced while the model/tool call was in flight.
+	var latestByName map[string]mcp.CatalogTool
+	if latest := p.manager.CatalogueSnapshot(); latest != nil {
+		latestByName = p.authorizedCatalogueTools(eng, latest.Tools)
 	}
 
 	p.mu.Lock()
@@ -277,111 +232,22 @@ func (p *Planner) activate(runID string, input searchInput) (loaded []mcp.Catalo
 		return nil, nil, nil, 0, unavailable, label, fmt.Errorf("tool_search run ended before activation")
 	}
 
-	requested := make(map[string]bool, len(candidateIDs))
-	newTools := make([]mcp.CatalogTool, 0, len(candidateIDs))
-	protectedDynamic := 0
-	for _, name := range candidateIDs {
-		tool, ok := latestByName[name]
-		if !ok {
-			continue
-		}
-		requested[name] = true
-		if active, ok := state.active[name]; ok {
-			delete(state.evicted, name)
-			state.lastUsed++
-			active.LastUsed = state.lastUsed
-			state.active[name] = active
-			if !active.Pinned {
-				protectedDynamic++
-			}
-			if len(input.ToolNames) > 0 {
-				already = append(already, name)
-			}
-			continue
-		}
-		newTools = append(newTools, tool)
-	}
-
-	admitCount := len(newTools)
-	if available := p.maxActiveTools - protectedDynamic; admitCount > available {
-		admitCount = available
-		if admitCount < 0 {
-			admitCount = 0
-		}
-	}
-	omitted = len(newTools) - admitCount
-	newTools = newTools[:admitCount]
-
-	dynamicCount := 0
-	for _, active := range state.active {
-		if !active.Pinned {
-			dynamicCount++
-		}
-	}
-	evictionsNeeded := dynamicCount + len(newTools) - p.maxActiveTools
-	if evictionsNeeded > 0 {
-		type evictionCandidate struct {
-			name  string
-			state activeToolState
-			sent  bool
-		}
-		victims := make([]evictionCandidate, 0, dynamicCount)
-		for name, active := range state.active {
-			if active.Pinned || requested[name] {
-				continue
-			}
-			_, sent := state.sent[name]
-			victims = append(victims, evictionCandidate{name: name, state: active, sent: sent})
-		}
-		sort.Slice(victims, func(i, j int) bool {
-			if victims[i].sent != victims[j].sent {
-				return !victims[i].sent
-			}
-			if victims[i].state.Executed != victims[j].state.Executed {
-				return !victims[i].state.Executed
-			}
-			if victims[i].state.LastUsed != victims[j].state.LastUsed {
-				return victims[i].state.LastUsed < victims[j].state.LastUsed
-			}
-			if !victims[i].state.ActivatedAt.Equal(victims[j].state.ActivatedAt) {
-				return victims[i].state.ActivatedAt.Before(victims[j].state.ActivatedAt)
-			}
-			return victims[i].name < victims[j].name
-		})
-		if evictionsNeeded > len(victims) {
-			evictionsNeeded = len(victims)
-		}
-		for _, victim := range victims[:evictionsNeeded] {
-			delete(state.active, victim.name)
-			state.evicted[victim.name] = true
-			reason := "never executed"
-			if victim.state.Executed {
-				reason = "least recently used"
-			}
-			state.evictionCount++
-			state.recentEvictions = append(state.recentEvictions, core.ToolEvictionDiagnostic{Name: victim.name, Reason: reason, Executed: victim.state.Executed})
-			if len(state.recentEvictions) > maxRecentEvents {
-				state.recentEvictions = append([]core.ToolEvictionDiagnostic(nil), state.recentEvictions[len(state.recentEvictions)-maxRecentEvents:]...)
-			}
-			if _, sent := state.sent[victim.name]; sent {
-				state.resetRequired = "an LRU-evicted MCP tool is no longer visible"
-			}
-			evicted = append(evicted, victim.name)
-		}
-	}
+	newTools, already, protected, omitted := p.planToolAdmissionLocked(state, candidateIDs, latestByName, exact)
+	evicted, remainingDynamic := p.evictForAdmissionLocked(state, len(newTools), protected)
 
 	for _, tool := range newTools {
 		// Catalogue sync owns registration. Activation must never replace an
 		// unrelated occupant or report a schema whose binding is not installed.
-		if !p.catalogueToolAvailable(engine, tool) {
+		if !p.catalogueToolAvailable(eng, tool) {
 			unavailable = append(unavailable, tool.Name)
 			continue
 		}
+		reason := activationReason(input)
 		delete(state.evicted, tool.Name)
 		state.lastUsed++
 		state.active[tool.Name] = activeToolState{
 			SchemaHash:  tool.SchemaHash,
-			ActivatedBy: activationReason(input),
+			ActivatedBy: reason,
 			ActivatedAt: timeNowUTC(),
 			LastUsed:    state.lastUsed,
 		}
@@ -389,7 +255,7 @@ func (p *Planner) activate(runID string, input searchInput) (loaded []mcp.Catalo
 			Name:      tool.Name,
 			Namespace: tool.Namespace,
 			ChildName: tool.ChildName,
-			Reason:    activationReason(input),
+			Reason:    reason,
 		})
 		if len(state.recent) > maxRecentEvents {
 			state.recent = append([]core.ToolActivationDiagnostic(nil), state.recent[len(state.recent)-maxRecentEvents:]...)
@@ -403,8 +269,153 @@ func (p *Planner) activate(runID string, input searchInput) (loaded []mcp.Catalo
 	for _, tool := range loaded {
 		loadedNames = append(loadedNames, tool.Name)
 	}
-	runtimeoutput.Debug("MCP tool catalogue activation", "run_id", runID, "loaded", loadedNames, "already_active", already, "evicted", evicted, "working_set_omitted", omitted, "dynamic_active", dynamicCount-len(evicted)+len(loaded), "dynamic_limit", p.maxActiveTools)
+	runtimeoutput.Debug("MCP tool catalogue activation", "run_id", runID, "loaded", loadedNames, "already_active", already, "evicted", evicted, "working_set_omitted", omitted, "dynamic_active", remainingDynamic+len(loaded), "dynamic_limit", p.maxActiveTools)
 	return loaded, already, evicted, omitted, unavailable, label, nil
+}
+
+// resolveExactToolNames preserves request order across canonical names and
+// aliases. An ambiguous alias fails the whole batch before anything is loaded.
+func (p *Planner) resolveExactToolNames(eng *engine.Engine, tools []mcp.CatalogTool, names []string) (ids, unavailable []string, err error) {
+	canonical := make(map[string]bool, len(tools))
+	byOriginal := make(map[string][]string)
+	byQualified := make(map[string][]string)
+	for _, tool := range tools {
+		if !p.catalogueToolAvailable(eng, tool) {
+			continue
+		}
+		canonical[tool.Name] = true
+		original := strings.ToLower(tool.OriginalName)
+		byOriginal[original] = append(byOriginal[original], tool.Name)
+		for _, key := range qualifiedToolNames(tool) {
+			byQualified[key] = append(byQualified[key], tool.Name)
+		}
+	}
+
+	seen := make(map[string]bool)
+	for _, requested := range names {
+		name := requested
+		if !canonical[name] {
+			key := strings.ToLower(requested)
+			matches := byOriginal[key]
+			if len(matches) == 0 {
+				// Native discovery may use "namespace.child" or "server/tool".
+				matches = byQualified[key]
+			}
+			switch len(matches) {
+			case 0:
+				unavailable = append(unavailable, requested)
+				continue
+			case 1:
+				name = matches[0]
+			default:
+				sort.Strings(matches)
+				return nil, unavailable, fmt.Errorf("tool name %q is ambiguous; use one of: %s", requested, strings.Join(matches, ", "))
+			}
+		}
+		if !seen[name] {
+			ids = append(ids, name)
+			seen[name] = true
+		}
+	}
+	if len(ids) == 0 && len(unavailable) > 0 {
+		return nil, unavailable, fmt.Errorf("requested tool(s) are unavailable or denied: %s", strings.Join(unavailable, ", "))
+	}
+	return ids, unavailable, nil
+}
+
+// planToolAdmissionLocked refreshes requested active tools and reserves their
+// dynamic slots before admitting new tools in candidate order. Hold p.mu.
+func (p *Planner) planToolAdmissionLocked(state *sessionState, candidateIDs []string, latestByName map[string]mcp.CatalogTool, exact bool) (newTools []mcp.CatalogTool, already []string, protected map[string]bool, omitted int) {
+	protected = make(map[string]bool, len(candidateIDs))
+	newTools = make([]mcp.CatalogTool, 0, len(candidateIDs))
+	room := p.maxActiveTools
+	for _, name := range candidateIDs {
+		tool, ok := latestByName[name]
+		if !ok {
+			continue
+		}
+		active, ok := state.active[name]
+		if !ok {
+			newTools = append(newTools, tool)
+			continue
+		}
+		delete(state.evicted, name)
+		state.lastUsed++
+		active.LastUsed = state.lastUsed
+		state.active[name] = active
+		if !active.Pinned {
+			protected[name] = true
+			room--
+		}
+		if exact {
+			already = append(already, name)
+		}
+	}
+	admit := min(len(newTools), max(0, room))
+	return newTools[:admit], already, protected, len(newTools) - admit
+}
+
+// evictForAdmissionLocked makes room for new tools without evicting pinned or
+// requested tools, and returns the dynamic count left before installation.
+// Hold p.mu so eviction, reset bookkeeping, and installation stay ordered.
+func (p *Planner) evictForAdmissionLocked(state *sessionState, admitting int, protected map[string]bool) (evicted []string, remainingDynamic int) {
+	for _, active := range state.active {
+		if !active.Pinned {
+			remainingDynamic++
+		}
+	}
+	needed := remainingDynamic + admitting - p.maxActiveTools
+	if needed <= 0 {
+		return nil, remainingDynamic
+	}
+
+	type evictionCandidate struct {
+		name  string
+		state activeToolState
+		sent  bool
+	}
+	victims := make([]evictionCandidate, 0, remainingDynamic)
+	for name, active := range state.active {
+		if active.Pinned || protected[name] {
+			continue
+		}
+		_, sent := state.sent[name]
+		victims = append(victims, evictionCandidate{name: name, state: active, sent: sent})
+	}
+	sort.Slice(victims, func(i, j int) bool {
+		a, b := &victims[i], &victims[j]
+		if a.sent != b.sent {
+			return !a.sent
+		}
+		if a.state.Executed != b.state.Executed {
+			return !a.state.Executed
+		}
+		if a.state.LastUsed != b.state.LastUsed {
+			return a.state.LastUsed < b.state.LastUsed
+		}
+		if !a.state.ActivatedAt.Equal(b.state.ActivatedAt) {
+			return a.state.ActivatedAt.Before(b.state.ActivatedAt)
+		}
+		return a.name < b.name
+	})
+	for _, victim := range victims[:min(needed, len(victims))] {
+		delete(state.active, victim.name)
+		state.evicted[victim.name] = true
+		reason := "never executed"
+		if victim.state.Executed {
+			reason = "least recently used"
+		}
+		state.evictionCount++
+		state.recentEvictions = append(state.recentEvictions, core.ToolEvictionDiagnostic{Name: victim.name, Reason: reason, Executed: victim.state.Executed})
+		if len(state.recentEvictions) > maxRecentEvents {
+			state.recentEvictions = append([]core.ToolEvictionDiagnostic(nil), state.recentEvictions[len(state.recentEvictions)-maxRecentEvents:]...)
+		}
+		if victim.sent {
+			state.resetRequired = "an LRU-evicted MCP tool is no longer visible"
+		}
+		evicted = append(evicted, victim.name)
+	}
+	return evicted, remainingDynamic - len(evicted)
 }
 
 var timeNowUTC = func() time.Time { return time.Now().UTC() }

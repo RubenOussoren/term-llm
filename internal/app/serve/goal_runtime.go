@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -186,16 +187,17 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 	if refreshed := rt.loadGoal(context.Background(), req.SessionID); refreshed != nil {
 		goal = refreshed
 	}
-	if goal == nil || !goal.IsActive() {
+	if !goal.IsActive() {
 		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent)
 	}
 	goal.Normalize(time.Now())
 	goalState := newGoalRuntimeState(goal)
 
-	updateTool := toolpkg.NewUpdateGoalTool()
-	getTool := toolpkg.NewGetGoalTool(func() *session.Goal { return goalState.Clone() })
-	createTool := toolpkg.NewCreateGoalTool()
-	goalTools := []core.Tool{updateTool, getTool, createTool}
+	goalTools := []core.Tool{
+		toolpkg.NewUpdateGoalTool(),
+		toolpkg.NewGetGoalTool(goalState.Clone),
+		toolpkg.NewCreateGoalTool(),
+	}
 	for _, tool := range goalTools {
 		rt.engine.RegisterTool(tool)
 		defer rt.engine.UnregisterTool(tool.Spec().Name)
@@ -208,21 +210,17 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 	tracker := newGoalToolTracker()
 	currentInput := append([]core.Message(nil), inputMessages...)
 	var aggregate serveRunResult
-	autoPasses := 0
 	budgetWrapupPending := false
 	planCallable := false
 	if rt.provider != nil && rt.provider.Capabilities().ToolCalls {
-		for _, spec := range rt.engine.FilterAllowedToolSpecs(req.Tools) {
-			if spec.Name == toolpkg.UpdatePlanToolName {
-				planCallable = true
-				break
-			}
-		}
+		planCallable = slices.ContainsFunc(rt.engine.FilterAllowedToolSpecs(req.Tools), func(spec core.ToolSpec) bool {
+			return spec.Name == toolpkg.UpdatePlanToolName
+		})
 	}
 
 	appendSynthetic := func(kind prompt.GoalPromptKind) error {
 		promptGoal := goalState.Clone()
-		if promptGoal == nil || !promptGoal.Exists() {
+		if !promptGoal.Exists() {
 			return nil
 		}
 		text := prompt.BuildGoalPromptWithPlan(goalPromptData(promptGoal), kind, planCallable)
@@ -255,86 +253,27 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 		return aggregate, err
 	}
 
-	for {
-		runGoal := rt.loadGoal(context.Background(), req.SessionID)
-		if runGoal == nil || !runGoal.Exists() {
-			goalState.Set(nil)
-			rt.syncSessionMetaGoal(nil)
+	for autoPasses := 0; ; autoPasses++ {
+		runGoal := rt.loadRunnableGoal(req.SessionID, goalState, budgetWrapupPending)
+		if runGoal == nil {
 			return aggregate, nil
 		}
-		runGoal.Normalize(time.Now())
-		if budgetWrapupPending && runGoal.Status == session.GoalStatusBudgetLimited && sameGoalRuntimeTarget(goalState.Clone(), runGoal) {
-			// This is the single budget wrap-up pass requested by the runner. The
-			// persisted state remains budget_limited so other clients see that new
-			// substantive work should not start.
-		} else {
-			budgetWrapupPending = false
-			if !runGoal.IsActive() {
-				goalState.Set(runGoal)
-				rt.syncSessionMetaGoal(runGoal)
-				return aggregate, nil
-			}
-		}
-		goal = runGoal
-		goalState.Set(goal)
-
-		autoPasses++
-		if autoPasses > goalMaxAutoPasses {
-			paused := rt.updateCurrentGoal(context.Background(), req.SessionID, goalState.Clone(), false, func(g *session.Goal) {
-				g.Status = session.GoalStatusPaused
-				g.PausedAt = time.Now()
-				g.LastReason = fmt.Sprintf("paused after %d automatic goal continuations", goalMaxAutoPasses)
-			})
-			goalState.Set(paused)
+		budgetWrapupPending = runGoal.Status == session.GoalStatusBudgetLimited
+		if autoPasses >= goalMaxAutoPasses {
+			reason := fmt.Sprintf("paused after %d automatic goal continuations", goalMaxAutoPasses)
+			goalState.Set(rt.stopCurrentGoal(req.SessionID, goalState.Clone(), session.GoalStatusPaused, reason))
 			return aggregate, nil
 		}
 
 		passReq := req
 		req.SwarmModel = "" // Only the initial user submission opted in, not automatic goal passes.
 		passReq.Tools = appendGoalToolSpecs(req.Tools, goalSpecs)
-		maxTurnsWarning := engine.MaxTurnsExceededWarning(passReq.MaxTurns)
-		passUsage := core.Usage{}
-		goalCompleted := false
-		wrappedOnEvent := func(ev core.Event) error {
-			switch ev.Type {
-			case core.EventToolCall:
-				if ev.Tool != nil {
-					callID := strings.TrimSpace(ev.Tool.ID)
-					if callID == "" {
-						callID = strings.TrimSpace(ev.ToolCallID)
-					}
-					tracker.observeToolCall(callID, strings.TrimSpace(ev.Tool.Name), ev.Tool.Arguments)
-				}
-			case core.EventToolExecEnd:
-				if commit := tracker.commitToolCall(strings.TrimSpace(ev.ToolCallID), strings.TrimSpace(ev.ToolName), ev.ToolSuccess); commit != nil {
-					latest := rt.applyGoalCommit(context.Background(), req.SessionID, goalState.Clone(), commit)
-					goalState.Set(latest)
-					goal = latest
-					if goal != nil && (goal.Status == session.GoalStatusComplete || goal.Status == session.GoalStatusBlocked) {
-						goalCompleted = true
-					}
-				}
-			case core.EventUsage:
-				if ev.Use != nil {
-					passUsage.Add(*ev.Use)
-				}
-			}
-			if onEvent != nil {
-				// A goal uses max turns as a per-pass yield boundary. Keep the
-				// transient boundary warning/error internal to the goal runner.
-				if ev.Type == core.EventError && engine.IsMaxTurnsExceeded(ev.Err) {
-					return nil
-				}
-				if ev.Type == core.EventPhase && ev.Text == maxTurnsWarning {
-					return nil
-				}
-				return onEvent(ev)
-			}
-			return nil
+		pass := activeGoalPass{
+			rt: rt, state: goalState, tracker: tracker, sessionID: req.SessionID,
+			onEvent: onEvent, maxTurnsWarning: engine.MaxTurnsExceededWarning(passReq.MaxTurns),
 		}
-
 		passStart := time.Now()
-		result, produced, err := rt.runGoalPass(ctx, stateful, replaceHistory, currentInput, passReq, onStart, wrappedOnEvent)
+		result, produced, err := rt.runGoalPass(ctx, stateful, replaceHistory, currentInput, passReq, onStart, pass.handleEvent)
 		onStart = nil
 		replaceHistory = false
 		aggregate.Text.WriteString(result.Text.String())
@@ -342,107 +281,157 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 		aggregate.clientCalls = result.clientCalls
 		aggregate.Usage.Add(result.Usage)
 		aggregate.SessionUsage = result.SessionUsage
-		if passUsage.IsZero() {
-			passUsage = result.Usage
-		}
-		goal = rt.accountGoalUsage(context.Background(), req.SessionID, passUsage, time.Since(passStart))
-		goalState.Set(goal)
-
-		// Active goals continue in a fresh pass when the engine reaches its
-		// per-pass turn boundary; all other errors still end the goal run.
-		if err != nil && !engine.IsMaxTurnsExceeded(err) {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-				paused := rt.updateCurrentGoal(context.Background(), req.SessionID, goalState.Clone(), false, func(g *session.Goal) {
-					g.Status = session.GoalStatusPaused
-					g.PausedAt = time.Now()
-					g.LastReason = "paused because the run was cancelled"
-				})
-				goalState.Set(paused)
-			}
+		goal, err := pass.finish(ctx, result.Usage, passStart, err)
+		if goal == nil {
 			return aggregate, err
 		}
 
-		if goal == nil || !goal.Exists() {
-			rt.syncSessionMetaGoal(nil)
-			return aggregate, nil
-		}
-		if goalCompleted || goal.Status == session.GoalStatusComplete || goal.Status == session.GoalStatusBlocked {
-			rt.syncSessionMetaGoal(goal)
-			return aggregate, nil
-		}
-		if !goal.IsActive() {
-			rt.syncSessionMetaGoal(goal)
-			return aggregate, nil
-		}
-
-		if goal.BudgetExhausted() {
-			budgetGoal := rt.updateCurrentGoal(context.Background(), req.SessionID, goalState.Clone(), false, func(g *session.Goal) {
-				g.Status = session.GoalStatusBudgetLimited
-				g.PausedAt = time.Now()
-				g.LastReason = "token budget exhausted"
-			})
-			if budgetGoal == nil || !budgetGoal.Exists() {
-				goalState.Set(budgetGoal)
-				rt.syncSessionMetaGoal(budgetGoal)
-				return aggregate, nil
+		// Budget steering keeps the current input; only normal continuations
+		// advance it to the latest history and emit a continuation event.
+		budgetExhausted := goal.BudgetExhausted()
+		if !budgetExhausted {
+			if stateful {
+				currentInput = nil
+			} else {
+				currentInput = append(currentInput, produced...)
 			}
-			goalChanged := !sameGoalRuntimeTarget(goalState.Clone(), budgetGoal)
-			goal = budgetGoal
-			goalState.Set(goal)
-			if goal.Status != session.GoalStatusBudgetLimited {
-				if !goal.IsActive() {
-					rt.syncSessionMetaGoal(goal)
-					return aggregate, nil
-				}
-				nextKind := prompt.GoalPromptContinuation
-				if goal.UpdatedNotice || goalChanged {
-					nextKind = prompt.GoalPromptObjectiveUpdated
-				}
-				if err := appendSynthetic(nextKind); err != nil {
-					return aggregate, err
-				}
-				continue
-			}
+		}
+		nextGoal, kind := rt.nextGoalPrompt(req.SessionID, goal, budgetExhausted)
+		goalState.Set(nextGoal)
+		if kind == "" {
+			rt.syncSessionMetaGoal(nextGoal)
+			return aggregate, nil
+		}
+		if kind == prompt.GoalPromptBudgetLimit {
 			budgetWrapupPending = true
-			if err := appendSynthetic(prompt.GoalPromptBudgetLimit); err != nil {
-				return aggregate, err
-			}
-			continue
 		}
-
-		if stateful {
-			currentInput = nil
-		} else {
-			currentInput = append(currentInput, produced...)
-		}
-
-		nextKind := prompt.GoalPromptContinuation
-		latest := rt.loadGoal(context.Background(), req.SessionID)
-		if latest == nil || !latest.Exists() {
-			goalState.Set(nil)
-			rt.syncSessionMetaGoal(nil)
-			return aggregate, nil
-		}
-		latest.Normalize(time.Now())
-		if !latest.IsActive() {
-			goalState.Set(latest)
-			rt.syncSessionMetaGoal(latest)
-			return aggregate, nil
-		}
-		if latest.UpdatedNotice || !sameGoalRuntimeTarget(goal, latest) {
-			nextKind = prompt.GoalPromptObjectiveUpdated
-		}
-		goal = latest
-		goalState.Set(goal)
-		if err := appendSynthetic(nextKind); err != nil {
+		if err := appendSynthetic(kind); err != nil {
 			return aggregate, err
 		}
-		if onEvent != nil {
+		if !budgetExhausted && onEvent != nil {
 			if err := onEvent(core.Event{Type: core.EventPhase, Text: "Continuing toward active goal..."}); err != nil {
 				return aggregate, err
 			}
 		}
 	}
+}
+
+// loadRunnableGoal refreshes state before each pass. Only an active goal, or
+// the same budget-limited goal awaiting its wrap-up pass, may run.
+func (rt *serveRuntime) loadRunnableGoal(sessionID string, state *goalRuntimeState, wrapupPending bool) *session.Goal {
+	goal := rt.loadGoal(context.Background(), sessionID)
+	if !goal.Exists() {
+		goal = nil
+	} else {
+		goal.Normalize(time.Now())
+	}
+	wrapup := wrapupPending && goal != nil && goal.Status == session.GoalStatusBudgetLimited && sameGoalRuntimeTarget(state.Clone(), goal)
+	state.Set(goal)
+	if !goal.IsActive() && !wrapup {
+		rt.syncSessionMetaGoal(goal)
+		return nil
+	}
+	return goal
+}
+
+// nextGoalPrompt reconciles the goal with the store before selecting steering
+// for another pass. An empty kind means the run should stop.
+func (rt *serveRuntime) nextGoalPrompt(sessionID string, goal *session.Goal, budgetExhausted bool) (*session.Goal, prompt.GoalPromptKind) {
+	var latest *session.Goal
+	if budgetExhausted {
+		latest = rt.stopCurrentGoal(sessionID, goal, session.GoalStatusBudgetLimited, "token budget exhausted")
+		if latest.Exists() && latest.Status == session.GoalStatusBudgetLimited {
+			return latest, prompt.GoalPromptBudgetLimit
+		}
+	} else {
+		latest = rt.loadGoal(context.Background(), sessionID)
+		if !latest.Exists() {
+			return nil, ""
+		}
+		latest.Normalize(time.Now())
+	}
+	if !latest.IsActive() {
+		return latest, ""
+	}
+	if latest.UpdatedNotice || !sameGoalRuntimeTarget(goal, latest) {
+		return latest, prompt.GoalPromptObjectiveUpdated
+	}
+	return latest, prompt.GoalPromptContinuation
+}
+
+// activeGoalPass tracks the effects of one pass. The tool tracker is shared
+// across passes; usage and completion are per-pass.
+type activeGoalPass struct {
+	rt              *serveRuntime
+	state           *goalRuntimeState
+	tracker         *goalToolTracker
+	sessionID       string
+	onEvent         func(core.Event) error
+	maxTurnsWarning string
+	usage           core.Usage
+	completed       bool
+}
+
+func (p *activeGoalPass) handleEvent(ev core.Event) error {
+	switch ev.Type {
+	case core.EventToolCall:
+		if ev.Tool != nil {
+			callID := strings.TrimSpace(ev.Tool.ID)
+			if callID == "" {
+				callID = strings.TrimSpace(ev.ToolCallID)
+			}
+			p.tracker.observeToolCall(callID, ev.Tool.Name, ev.Tool.Arguments)
+		}
+	case core.EventToolExecEnd:
+		if commit := p.tracker.commitToolCall(strings.TrimSpace(ev.ToolCallID), ev.ToolName, ev.ToolSuccess); commit != nil {
+			latest := p.rt.applyGoalCommit(context.Background(), p.sessionID, p.state.Clone(), commit)
+			p.state.Set(latest)
+			if latest != nil && (latest.Status == session.GoalStatusComplete || latest.Status == session.GoalStatusBlocked) {
+				p.completed = true
+			}
+		}
+	case core.EventUsage:
+		if ev.Use != nil {
+			p.usage.Add(*ev.Use)
+		}
+	}
+	if p.onEvent == nil {
+		return nil
+	}
+	// Keep transient per-pass turn limits internal to the goal runner.
+	if ev.Type == core.EventError && engine.IsMaxTurnsExceeded(ev.Err) {
+		return nil
+	}
+	if ev.Type == core.EventPhase && ev.Text == p.maxTurnsWarning {
+		return nil
+	}
+	return p.onEvent(ev)
+}
+
+// finish accounts for the pass even on error, returning a goal only if work
+// should continue. A per-pass turn limit is a yield, not a run failure.
+func (p *activeGoalPass) finish(ctx context.Context, fallbackUsage core.Usage, started time.Time, err error) (*session.Goal, error) {
+	usage := p.usage
+	if usage.IsZero() {
+		usage = fallbackUsage
+	}
+	goal := p.rt.accountGoalUsage(context.Background(), p.sessionID, usage, time.Since(started))
+	p.state.Set(goal)
+	if err != nil && !engine.IsMaxTurnsExceeded(err) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			p.state.Set(p.rt.stopCurrentGoal(p.sessionID, p.state.Clone(), session.GoalStatusPaused, "paused because the run was cancelled"))
+		}
+		return nil, err
+	}
+	if !goal.Exists() {
+		p.rt.syncSessionMetaGoal(nil)
+		return nil, nil
+	}
+	if p.completed || !goal.IsActive() {
+		p.rt.syncSessionMetaGoal(goal)
+		return nil, nil
+	}
+	return goal, nil
 }
 
 func (rt *serveRuntime) runGoalPass(ctx context.Context, stateful bool, replaceHistory bool, inputMessages []core.Message, req core.Request, onStart func(), onEvent func(core.Event) error) (serveRunResult, []core.Message, error) {
@@ -584,18 +573,15 @@ func (rt *serveRuntime) consumeGoalUpdatedNotice(ctx context.Context, sessionID 
 	return latest
 }
 
-func (rt *serveRuntime) updateCurrentGoal(ctx context.Context, sessionID string, expected *session.Goal, allowBudgetLimited bool, mutate func(*session.Goal)) *session.Goal {
+func (rt *serveRuntime) stopCurrentGoal(sessionID string, expected *session.Goal, status session.GoalStatus, reason string) *session.Goal {
+	ctx := context.Background()
 	latest := rt.loadGoal(ctx, sessionID)
-	if latest == nil || !latest.Exists() {
+	if !latest.IsActive() || !sameGoalRuntimeTarget(expected, latest) {
 		return latest
 	}
-	if !sameGoalRuntimeTarget(expected, latest) {
-		return latest
-	}
-	if !latest.IsActive() && !(allowBudgetLimited && latest.Status == session.GoalStatusBudgetLimited) {
-		return latest
-	}
-	mutate(latest)
+	latest.Status = status
+	latest.PausedAt = time.Now()
+	latest.LastReason = reason
 	latest.UpdatedAt = time.Now()
 	_ = rt.persistGoal(ctx, sessionID, latest)
 	return latest

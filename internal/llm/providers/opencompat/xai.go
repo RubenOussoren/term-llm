@@ -119,23 +119,17 @@ func (p *XAIProvider) streamStandard(ctx context.Context, req Request) (Stream, 
 		return nil, newOpenAICompatStatusErrorFromResponse("xAI", resp)
 	}
 
-	return newEventStreamWithCancelHook(ctx, func() { _ = resp.Body.Close() }, func(ctx context.Context, send eventSender) (retErr error) {
+	return newEventStreamWithCancelHook(ctx, func() { _ = resp.Body.Close() }, func(_ context.Context, send eventSender) (retErr error) {
 		defer resp.Body.Close()
 
 		decoder := newSSEDecoder(stream.LimitStalls(resp.Body, "xAI SSE"), sseDecoderOptions{RequireDone: false, Transport: "xAI SSE"})
-
-		toolState := newCompatToolState()
-		tagStripper := newXAITagStripper()
-		var lastUsage *Usage
-		sawVisibleText := false
-		var termination ChatTermination
+		state := xaiChatStreamState{send: send, tools: newCompatToolState(), tags: newXAITagStripper()}
 		defer func() {
-			if retErr != nil && termination.raw != "" {
-				retErr = &terminationError{err: retErr, reason: termination.raw}
+			if retErr != nil && state.termination.raw != "" {
+				retErr = &terminationError{err: retErr, reason: state.termination.raw}
 			}
 		}()
 		skippedJSONChunks := 0
-
 		for {
 			eventType, data, err := decoder.Next()
 			if err == io.EOF {
@@ -144,123 +138,112 @@ func (p *XAIProvider) streamStandard(ctx context.Context, req Request) (Stream, 
 			if err != nil {
 				return fmt.Errorf("xAI streaming error: %w", err)
 			}
-
-			var chatResp oaiChatResponse
-			if err := json.Unmarshal(data, &chatResp); err != nil {
+			var chunk oaiChatResponse
+			if err := json.Unmarshal(data, &chunk); err != nil {
 				skippedJSONChunks++
 				if req.DebugRaw {
 					DebugRawSection(req.DebugRaw, "xAI SSE Skipped JSON Chunk", fmt.Sprintf("skipped_chunks: %d\nerror: %v\ndata:\n%s", skippedJSONChunks, err, string(data)))
 				}
 				continue
 			}
-
-			if eventType == "error" || chatResp.Error != nil {
-				errMsg := "unknown error"
-				if chatResp.Error != nil {
-					errMsg = chatResp.Error.Message
-				}
-				return fmt.Errorf("xAI API error: %s", errMsg)
-			}
-
-			if chatResp.Usage != nil {
-				cached := chatResp.Usage.PromptTokensDetails.CachedTokens
-				lastUsage = &Usage{
-					// XAI prompt_tokens includes cached; subtract to get non-cached portion.
-					InputTokens:            chatResp.Usage.PromptTokens - cached,
-					OutputTokens:           chatResp.Usage.CompletionTokens,
-					CachedInputTokens:      cached,
-					ProviderRawInputTokens: chatResp.Usage.PromptTokens,
-					ProviderTotalTokens:    chatResp.Usage.TotalTokens,
-					ReasoningTokens:        chatResp.Usage.CompletionTokensDetails.ReasoningTokens,
-				}
-			}
-			emitStrippedText := func(content string) error {
-				stripped := tagStripper.Add(content)
-				if stripped == "" {
-					return nil
-				}
-				if hasVisibleTextDelta(stripped) {
-					sawVisibleText = true
-				}
-				return send.Send(Event{Type: EventTextDelta, Text: stripped})
-			}
-
-			for _, choice := range chatResp.Choices {
-				termination.ObserveFinish(choice.FinishReason)
-				if choice.Delta != nil {
-					content, reasoningDelta := termination.ObserveMessage(choice.Delta)
-					if content != "" {
-						if !isLeadingReasoningWhitespaceArtifact(content, reasoningDelta, sawVisibleText) {
-							// Use buffered tag stripper to handle tags split across chunks.
-							// Track sawVisibleText from what is actually emitted, not raw
-							// provider content that might be stripped or held back.
-							if err := emitStrippedText(content); err != nil {
-								return err
-							}
-						}
-					}
-					if reasoningDelta != "" {
-						if err := send.Send(Event{Type: EventReasoningDelta, Text: reasoningDelta, ReasoningKind: ReasoningKindRaw}); err != nil {
-							return err
-						}
-					}
-					if len(choice.Delta.ToolCalls) > 0 {
-						toolState.Add(choice.Delta.ToolCalls)
-					}
-				}
-				if choice.Message != nil {
-					content, reasoning := termination.ObserveMessage(choice.Message)
-					if content != "" {
-						if !isLeadingReasoningWhitespaceArtifact(content, reasoning, sawVisibleText) {
-							if err := emitStrippedText(content); err != nil {
-								return err
-							}
-						}
-					}
-					if reasoning != "" {
-						if err := send.Send(Event{Type: EventReasoningDelta, Text: reasoning, ReasoningKind: ReasoningKindRaw}); err != nil {
-							return err
-						}
-					}
-				}
+			if err := state.consumeChunk(eventType, &chunk); err != nil {
+				return err
 			}
 		}
-
 		if skippedJSONChunks > 0 && req.DebugRaw {
 			DebugRawSection(req.DebugRaw, "xAI SSE Skipped JSON Summary", fmt.Sprintf("skipped_chunks: %d", skippedJSONChunks))
 		}
+		return state.finish(req.MaxOutputTokens)
+	}), nil
+}
 
-		// Flush any remaining buffered content
-		if remaining := tagStripper.Flush(); remaining != "" {
-			if err := send.Send(Event{Type: EventTextDelta, Text: remaining}); err != nil {
-				return err
-			}
-		}
+type xaiChatStreamState struct {
+	send           eventSender
+	tools          *compatToolState
+	tags           *xaiTagStripper
+	lastUsage      *Usage
+	termination    ChatTermination
+	sawVisibleText bool
+}
 
-		if termination.sawLength {
-			if len(toolState.order) > 0 {
-				if err := emitCompatUsage(send, lastUsage); err != nil {
-					return err
-				}
-				return &OutputLimitError{Provider: "xAI", Limit: req.MaxOutputTokens, TruncTool: true}
-			}
-			if !sawVisibleText {
-				if err := emitCompatUsage(send, lastUsage); err != nil {
-					return err
-				}
-				return &OutputLimitError{Provider: "xAI", Limit: req.MaxOutputTokens}
-			}
+func (s *xaiChatStreamState) consumeChunk(eventType string, chunk *oaiChatResponse) error {
+	if chunk.Error != nil {
+		return fmt.Errorf("xAI API error: %s", chunk.Error.Message)
+	}
+	if eventType == "error" {
+		return fmt.Errorf("xAI API error: unknown error")
+	}
+	if usage := chunk.Usage; usage != nil {
+		cached := usage.PromptTokensDetails.CachedTokens
+		s.lastUsage = &Usage{
+			// xAI prompt_tokens includes cached tokens; report them separately.
+			InputTokens:            usage.PromptTokens - cached,
+			OutputTokens:           usage.CompletionTokens,
+			CachedInputTokens:      cached,
+			ProviderRawInputTokens: usage.PromptTokens,
+			ProviderTotalTokens:    usage.TotalTokens,
+			ReasoningTokens:        usage.CompletionTokensDetails.ReasoningTokens,
 		}
-		for _, call := range toolState.Calls() {
-			if err := send.Send(Event{Type: EventToolCall, Tool: &call}); err != nil {
-				return err
-			}
-		}
-		if err := emitCompatUsage(send, lastUsage); err != nil {
+	}
+	for _, choice := range chunk.Choices {
+		s.termination.ObserveFinish(choice.FinishReason)
+		if err := s.emitMessage(choice.Delta); err != nil {
 			return err
 		}
-		return send.Send(Event{Type: EventDone, TerminationReason: termination.Reason()})
-	}), nil
+		// Only deltas contribute tool calls, even if a choice also has a message.
+		if choice.Delta != nil && len(choice.Delta.ToolCalls) > 0 {
+			s.tools.Add(choice.Delta.ToolCalls)
+		}
+		if err := s.emitMessage(choice.Message); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *xaiChatStreamState) emitMessage(message *oaiMessage) error {
+	if message == nil {
+		return nil
+	}
+	content, reasoning := s.termination.ObserveMessage(message)
+	if content != "" && !isLeadingReasoningWhitespaceArtifact(content, reasoning, s.sawVisibleText) {
+		if text := s.tags.Add(content); text != "" {
+			// Count only text released by the tag stripper, not raw or buffered content.
+			s.sawVisibleText = s.sawVisibleText || hasVisibleTextDelta(text)
+			if err := s.send.Send(Event{Type: EventTextDelta, Text: text}); err != nil {
+				return err
+			}
+		}
+	}
+	if reasoning != "" {
+		return s.send.Send(Event{Type: EventReasoningDelta, Text: reasoning, ReasoningKind: ReasoningKindRaw})
+	}
+	return nil
+}
+
+func (s *xaiChatStreamState) finish(maxOutputTokens int) error {
+	// Flush pending text first, but don't count a dangling tag prefix as visible output.
+	if remaining := s.tags.Flush(); remaining != "" {
+		if err := s.send.Send(Event{Type: EventTextDelta, Text: remaining}); err != nil {
+			return err
+		}
+	}
+	hasTools := len(s.tools.order) > 0
+	truncated := s.termination.sawLength && (hasTools || !s.sawVisibleText)
+	if !truncated {
+		for _, call := range s.tools.Calls() {
+			if err := s.send.Send(Event{Type: EventToolCall, Tool: &call}); err != nil {
+				return err
+			}
+		}
+	}
+	if err := emitCompatUsage(s.send, s.lastUsage); err != nil {
+		return err
+	}
+	if truncated {
+		return &OutputLimitError{Provider: "xAI", Limit: maxOutputTokens, TruncTool: hasTools}
+	}
+	return s.send.Send(Event{Type: EventDone, TerminationReason: s.termination.Reason()})
 }
 
 // streamWithSearch uses the xAI Responses API for native web and X search.

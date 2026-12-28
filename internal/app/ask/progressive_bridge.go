@@ -169,77 +169,10 @@ func (b *ProgressiveBridge) HandleEvent(event core.Event) error {
 			title = internalreasoning.ParseReasoningSummary(event.Text).Title
 		}
 		return b.send(ui.ReasoningEvent(kind, event.Text, title, event.ReasoningItemID, event.ReasoningFinal, displayable))
-	case core.EventToolCall:
-		b.markAttemptCommitted()
-		if event.Tool == nil {
-			break
-		}
-		if isProgressToolName(event.Tool.Name) {
-			break
-		}
-		toolCallID := event.ToolCallID
-		if toolCallID == "" {
-			toolCallID = event.Tool.ID
-		}
-		if toolCallID != "" {
-			if _, ok := b.seenToolStarts[toolCallID]; ok {
-				break
-			}
-			b.seenToolStarts[toolCallID] = struct{}{}
-		}
-		toolInfo := event.ToolInfo
-		if toolInfo == "" {
-			toolInfo = engine.ExtractToolInfo(*event.Tool)
-		}
-		toolArgs := event.ToolArgs
-		if len(toolArgs) == 0 {
-			toolArgs = event.Tool.Arguments
-		}
-		b.stats.ToolStart()
-		return b.send(ui.ToolStartEvent(toolCallID, event.Tool.Name, toolInfo, toolArgs))
-	case core.EventToolExecStart:
-		b.markAttemptCommitted()
-		if isProgressToolName(event.ToolName) {
-			break
-		}
-		if event.ToolCallID != "" {
-			if _, ok := b.seenToolStarts[event.ToolCallID]; ok {
-				break
-			}
-			b.seenToolStarts[event.ToolCallID] = struct{}{}
-		}
-		b.stats.ToolStart()
-		return b.send(ui.ToolStartEvent(event.ToolCallID, event.ToolName, event.ToolInfo, event.ToolArgs))
+	case core.EventToolCall, core.EventToolExecStart:
+		return b.handleToolStart(&event)
 	case core.EventToolExecEnd:
-		if isProgressToolName(event.ToolName) {
-			break
-		}
-		if event.ToolCallID != "" {
-			if _, ok := b.seenToolEnds[event.ToolCallID]; ok {
-				break
-			}
-			b.seenToolEnds[event.ToolCallID] = struct{}{}
-		}
-		b.stats.ToolEnd()
-		b.resetAttemptUsage()
-		if err := b.send(ui.ToolEndEvent(event.ToolCallID, event.ToolName, event.ToolInfo, event.ToolSuccess)); err != nil {
-			return err
-		}
-		for _, imagePath := range event.ToolImages {
-			if err := b.send(ui.ImageEvent(imagePath)); err != nil {
-				return err
-			}
-		}
-		for _, media := range event.ToolMedia {
-			if err := b.send(ui.MediaEvent(media)); err != nil {
-				return err
-			}
-		}
-		for _, d := range event.ToolDiffs {
-			if err := b.send(ui.DiffEventWithOperation(d.File, d.Old, d.New, d.Line, d.Operation)); err != nil {
-				return err
-			}
-		}
+		return b.handleToolEnd(&event)
 	case core.EventUsage:
 		b.stats.GenerationEnd()
 		if event.Use != nil {
@@ -281,6 +214,76 @@ func (b *ProgressiveBridge) HandleEvent(event core.Event) error {
 		}
 	}
 	return nil
+}
+
+func (b *ProgressiveBridge) handleToolStart(event *core.Event) error {
+	// Even hidden or duplicate starts commit the attempt that produced the call.
+	b.markAttemptCommitted()
+	callID, name := event.ToolCallID, event.ToolName
+	var call *core.ToolCall
+	if event.Type == core.EventToolCall {
+		call = event.Tool
+		if call == nil {
+			return nil
+		}
+		name = call.Name
+		if callID == "" {
+			callID = call.ID
+		}
+	}
+	if isProgressToolName(name) || !firstToolEvent(b.seenToolStarts, callID) {
+		return nil
+	}
+	info, args := event.ToolInfo, event.ToolArgs
+	if call != nil {
+		if info == "" {
+			info = engine.ExtractToolInfo(*call)
+		}
+		if len(args) == 0 {
+			args = call.Arguments
+		}
+	}
+	b.stats.ToolStart()
+	return b.send(ui.ToolStartEvent(callID, name, info, args))
+}
+
+func (b *ProgressiveBridge) handleToolEnd(event *core.Event) error {
+	if isProgressToolName(event.ToolName) || !firstToolEvent(b.seenToolEnds, event.ToolCallID) {
+		return nil
+	}
+	b.stats.ToolEnd()
+	b.resetAttemptUsage()
+	if err := b.send(ui.ToolEndEvent(event.ToolCallID, event.ToolName, event.ToolInfo, event.ToolSuccess)); err != nil {
+		return err
+	}
+	for _, imagePath := range event.ToolImages {
+		if err := b.send(ui.ImageEvent(imagePath)); err != nil {
+			return err
+		}
+	}
+	for _, media := range event.ToolMedia {
+		if err := b.send(ui.MediaEvent(media)); err != nil {
+			return err
+		}
+	}
+	for _, d := range event.ToolDiffs {
+		if err := b.send(ui.DiffEventWithOperation(d.File, d.Old, d.New, d.Line, d.Operation)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Anonymous tool events cannot be correlated and are never deduplicated.
+func firstToolEvent(seen map[string]struct{}, id string) bool {
+	if id == "" {
+		return true
+	}
+	if _, ok := seen[id]; ok {
+		return false
+	}
+	seen[id] = struct{}{}
+	return true
 }
 
 func (b *ProgressiveBridge) CloseSuccess() {

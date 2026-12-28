@@ -60,45 +60,14 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 			req.ToolChoice = core.ToolChoice{Mode: core.ToolChoiceAuto}
 		}
 	}
-	if planner != nil {
-		resetReason, err := planner.PrepareTurn(ctx, e.provider, req, runID, attempt, maxTurns)
-		if err != nil {
-			return nil, fmt.Errorf("prepare tool discovery turn: %w", err)
-		}
-		if resetReason != "" {
-			resetProviderConversation(e.provider)
-			runtimeoutput.Debug("reset provider conversation for tool-surface change", "reason", resetReason, "session_id", req.SessionID, "turn", attempt)
-		}
+	if err := e.prepareTurnToolSurface(ctx, req, planner, runID, attempt, maxTurns, originalTools); err != nil {
+		return nil, err
 	}
-	clearEmptyToolChoice(req)
-
-	// Inject any tool specs registered mid-loop (e.g. via skill activation).
-	if pending := e.drainPendingToolSpecs(runID); len(pending) > 0 {
-		pending = e.FilterAllowedToolSpecs(pending)
-		for _, spec := range pending {
-			if canAppendPendingTool(req.Tools, spec.Name) {
-				req.Tools = append(req.Tools, spec)
-			}
-			if canAppendPendingTool(*originalTools, spec.Name) {
-				(*originalTools) = append((*originalTools), spec)
-			}
-		}
-	}
-
 	if err := e.prepareSwarmAndCompactTurn(ctx, req, compaction, swarm); err != nil {
 		return nil, err
 	}
-	// Warning when compaction is disabled but tracking detects high usage
-	if compaction.config == nil && compaction.inputLimit > 0 && !e.contextNoticeEmitted.Load() && attempt > 0 {
-		threshold := int(float64(compaction.inputLimit) * DefaultThresholdRatio)
-		est := e.estimatedTokens(req.Messages)
-		if est >= threshold {
-			e.contextNoticeEmitted.Store(true)
-			pct := int(100 * float64(est) / float64(compaction.inputLimit))
-			if err := send.Send(core.Event{Type: core.EventPhase, Text: fmt.Sprintf(core.WarningPhasePrefix+"context is %d%% full. Add auto_compact: true to your config to enable automatic compaction.", pct)}); err != nil {
-				return nil, err
-			}
-		}
+	if err := e.warnNearTurnContextLimit(req, send, compaction, attempt); err != nil {
+		return nil, err
 	}
 	// Prepare the final turn (follow-up turns were prepared before the planner).
 	if attempt == maxTurns-1 && attempt > 0 && !compaction.softActive {
@@ -152,34 +121,83 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 	}
 	stream, err := e.provider.Stream(providerCtx, providerReq)
 	if err != nil {
-		// Reactive compaction: if this is a context overflow error, try compacting and retrying (once)
-		if compaction.config != nil && IsContextOverflowError(err) && !compaction.reactiveDone {
-			if retry, reactErr := compaction.compactReactiveOverflow((*originalTools), originalToolChoice); reactErr != nil {
-				return nil, reactErr
-			} else if retry {
-				return nil, errEngineTurnRetry
-			}
-		}
-		if compaction.softActive {
-			compaction.restoreSoftFailure((*originalTools), originalToolChoice, err)
-		}
-		// Warn when compaction is disabled and we hit context overflow
-		if compaction.config == nil && compaction.inputLimit > 0 && !e.contextNoticeEmitted.Load() && IsContextOverflowError(err) {
-			e.contextNoticeEmitted.Store(true)
-			if err := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + "context overflow. Add auto_compact: true to your config to enable automatic compaction."}); err != nil {
-				return nil, err
-			}
-		}
-		if fallback, reason := requestNativeFallback(err, false); fallback {
-			if sendErr := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + reason}); sendErr != nil {
-				return nil, sendErr
-			}
-			return nil, errEngineTurnRetry
-		}
-		return nil, err
+		return nil, e.handleProviderOpenFailure(send, compaction, *originalTools, originalToolChoice, requestNativeFallback, err)
 	}
 
 	swarm.Report(send)
 	e.rememberTurnRequest(providerReq)
 	return stream, nil
+}
+
+func (e *Engine) prepareTurnToolSurface(ctx context.Context, req *core.Request, planner core.ToolSurfacePlanner, runID string, attempt, maxTurns int, originalTools *[]core.ToolSpec) error {
+	if planner != nil {
+		resetReason, err := planner.PrepareTurn(ctx, e.provider, req, runID, attempt, maxTurns)
+		if err != nil {
+			return fmt.Errorf("prepare tool discovery turn: %w", err)
+		}
+		if resetReason != "" {
+			resetProviderConversation(e.provider)
+			runtimeoutput.Debug("reset provider conversation for tool-surface change", "reason", resetReason, "session_id", req.SessionID, "turn", attempt)
+		}
+	}
+	clearEmptyToolChoice(req)
+
+	// Inject any tool specs registered mid-loop (e.g. via skill activation).
+	pending := e.drainPendingToolSpecs(runID)
+	if len(pending) == 0 {
+		return nil
+	}
+	for _, spec := range e.FilterAllowedToolSpecs(pending) {
+		if canAppendPendingTool(req.Tools, spec.Name) {
+			req.Tools = append(req.Tools, spec)
+		}
+		if canAppendPendingTool(*originalTools, spec.Name) {
+			*originalTools = append(*originalTools, spec)
+		}
+	}
+	return nil
+}
+
+// Without automatic compaction, warn when a follow-up turn nears the limit.
+func (e *Engine) warnNearTurnContextLimit(req *core.Request, send corestream.Sender, compaction *runCompactionController, attempt int) error {
+	if compaction.config != nil || compaction.inputLimit <= 0 || e.contextNoticeEmitted.Load() || attempt <= 0 {
+		return nil
+	}
+	threshold := int(float64(compaction.inputLimit) * DefaultThresholdRatio)
+	est := e.estimatedTokens(req.Messages)
+	if est < threshold {
+		return nil
+	}
+	e.contextNoticeEmitted.Store(true)
+	pct := int(100 * float64(est) / float64(compaction.inputLimit))
+	return send.Send(core.Event{Type: core.EventPhase, Text: fmt.Sprintf(core.WarningPhasePrefix+"context is %d%% full. Add auto_compact: true to your config to enable automatic compaction.", pct)})
+}
+
+func (e *Engine) handleProviderOpenFailure(send corestream.Sender, compaction *runCompactionController, originalTools []core.ToolSpec, originalToolChoice core.ToolChoice, requestNativeFallback func(error, bool) (bool, string), err error) error {
+	// Try compacting and retrying a context overflow once.
+	if compaction.config != nil && IsContextOverflowError(err) && !compaction.reactiveDone {
+		retry, reactErr := compaction.compactReactiveOverflow(originalTools, originalToolChoice)
+		if reactErr != nil {
+			return reactErr
+		}
+		if retry {
+			return errEngineTurnRetry
+		}
+	}
+	if compaction.softActive {
+		compaction.restoreSoftFailure(originalTools, originalToolChoice, err)
+	}
+	if compaction.config == nil && compaction.inputLimit > 0 && !e.contextNoticeEmitted.Load() && IsContextOverflowError(err) {
+		e.contextNoticeEmitted.Store(true)
+		if err := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + "context overflow. Add auto_compact: true to your config to enable automatic compaction."}); err != nil {
+			return err
+		}
+	}
+	if fallback, reason := requestNativeFallback(err, false); fallback {
+		if sendErr := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + reason}); sendErr != nil {
+			return sendErr
+		}
+		return errEngineTurnRetry
+	}
+	return err
 }

@@ -830,75 +830,17 @@ func (s *TerminalRenderer) el0Cost() int {
 // corresponding line in the new window. It uses [ansi.ICH] and [ansi.DCH] to
 // insert or delete characters.
 func (s *TerminalRenderer) transformLine(newbuf *RenderBuffer, y int) {
-	var firstCell, oLastCell, nLastCell int // first, old last, new last index
 	oldLine := s.curbuf.Line(y)
 	newLine := newbuf.Line(y)
-
-	// Find the first changed cell in the line
-	blank := newLine.At(0)
-
-	// It might be cheaper to clear leading spaces with [ansi.EL] 1 i.e.
-	// [ansi.EraseLineLeft].
-	if canClearWith(blank) { //nolint:nestif
-		var oFirstCell, nFirstCell int
-		for oFirstCell = 0; oFirstCell < s.curbuf.Width(); oFirstCell++ {
-			if !cellEqual(oldLine.At(oFirstCell), blank) {
-				break
-			}
-		}
-		for nFirstCell = 0; nFirstCell < newbuf.Width(); nFirstCell++ {
-			if !cellEqual(newLine.At(nFirstCell), blank) {
-				break
-			}
-		}
-
-		if nFirstCell == oFirstCell {
-			firstCell = nFirstCell
-
-			// Find the first differing cell
-			for firstCell < newbuf.Width() &&
-				cellEqual(oldLine.At(firstCell), newLine.At(firstCell)) {
-				firstCell++
-			}
-		} else if oFirstCell > nFirstCell {
-			firstCell = nFirstCell
-		} else if oFirstCell < nFirstCell {
-			firstCell = oFirstCell
-			el1Cost := len(ansi.EraseLineLeft)
-			if el1Cost < nFirstCell-oFirstCell {
-				if nFirstCell >= newbuf.Width() {
-					s.move(newbuf, 0, y)
-					s.updatePen(blank)
-					_, _ = s.buf.WriteString(ansi.EraseLineRight)
-				} else {
-					s.move(newbuf, nFirstCell-1, y)
-					s.updatePen(blank)
-					_, _ = s.buf.WriteString(ansi.EraseLineLeft)
-				}
-
-				for firstCell < nFirstCell {
-					oldLine.Set(firstCell, blank)
-					firstCell++
-				}
-			}
-		}
-	} else {
-		// Find the first differing cell
-		for firstCell < newbuf.Width() && cellEqual(newLine.At(firstCell), oldLine.At(firstCell)) {
-			firstCell++
-		}
-	}
-
-	// If we didn't find one, we're done
-	if firstCell >= newbuf.Width() {
+	first := s.firstChangedCell(newbuf, oldLine, newLine, y)
+	width := newbuf.Width()
+	if first >= width {
 		return
 	}
 
-	// Inserting, deleting, or resuming a diff beside a wide cell can target its
-	// zero-width continuation column, which terminals do not expose as an
-	// independently writable cell. Redraw the complete changed line instead of
-	// risking a split glyph. ASCII-only lines retain the optimized path below.
-	for x := 0; x < newbuf.Width(); x++ {
+	// A diff can land beside or inside a wide glyph. Repaint the whole row
+	// instead: its continuation columns aren't independently writable.
+	for x := 0; x < width; x++ {
 		oldCell, newCell := oldLine.At(x), newLine.At(x)
 		if (oldCell != nil && oldCell.Width > 1) || (newCell != nil && newCell.Width > 1) {
 			s.repaintWideLine(newbuf, newLine, y)
@@ -907,145 +849,9 @@ func (s *TerminalRenderer) transformLine(newbuf *RenderBuffer, y int) {
 		}
 	}
 
-	blank = newLine.At(newbuf.Width() - 1)
-	if blank != nil && !canClearWith(blank) {
-		// Find the last differing cell
-		nLastCell = newbuf.Width() - 1
-		for nLastCell > firstCell && cellEqual(newLine.At(nLastCell), oldLine.At(nLastCell)) {
-			nLastCell--
-		}
-
-		if nLastCell >= firstCell {
-			s.move(newbuf, firstCell, y)
-			s.putRange(newbuf, oldLine, newLine, y, firstCell, nLastCell)
-			if firstCell < len(oldLine) && firstCell < len(newLine) {
-				copy(oldLine[firstCell:], newLine[firstCell:])
-			} else {
-				copy(oldLine, newLine)
-			}
-		}
-
-		return
-	}
-
-	// Find last non-blank cell in the old line.
-	// We always use the newbuf width to detect new cell changes.
-	oLastCell = newbuf.Width() - 1
-	for oLastCell > firstCell && cellEqual(oldLine.At(oLastCell), blank) {
-		oLastCell--
-	}
-
-	// Find last non-blank cell in the new line.
-	// We always use the newbuf width to detect new cell changes.
-	nLastCell = newbuf.Width() - 1
-	for nLastCell > firstCell && cellEqual(newLine.At(nLastCell), blank) {
-		nLastCell--
-	}
-
-	if nLastCell == firstCell && s.el0Cost() < oLastCell-nLastCell { //nolint:nestif
-		s.move(newbuf, firstCell, y)
-		if !cellEqual(newLine.At(firstCell), blank) {
-			s.putCell(newbuf, newLine.At(firstCell))
-		}
-		s.clearToEnd(newbuf, blank, false)
-	} else if nLastCell != oLastCell &&
-		!cellEqual(newLine.At(nLastCell), oldLine.At(oLastCell)) {
-		s.move(newbuf, firstCell, y)
-		if oLastCell-nLastCell > s.el0Cost() {
-			if s.putRange(newbuf, oldLine, newLine, y, firstCell, nLastCell) {
-				s.move(newbuf, nLastCell+1, y)
-			}
-			s.clearToEnd(newbuf, blank, false)
-		} else {
-			n := max(nLastCell, oLastCell)
-			s.putRange(newbuf, oldLine, newLine, y, firstCell, n)
-		}
-	} else {
-		nLastNonBlank := nLastCell
-		oLastNonBlank := oLastCell
-
-		// Find the last cells that really differ.
-		// Can be -1 if no cells differ.
-		for cellEqual(newLine.At(nLastCell), oldLine.At(oLastCell)) {
-			if !cellEqual(newLine.At(nLastCell-1), oldLine.At(oLastCell-1)) {
-				break
-			}
-			nLastCell--
-			oLastCell--
-			if nLastCell == -1 || oLastCell == -1 {
-				break
-			}
-		}
-
-		n := min(oLastCell, nLastCell)
-		if n >= firstCell {
-			s.move(newbuf, firstCell, y)
-			s.putRange(newbuf, oldLine, newLine, y, firstCell, n)
-		}
-
-		if oLastCell < nLastCell {
-			m := max(nLastNonBlank, oLastNonBlank)
-			if n != 0 {
-				for n > 0 {
-					wide := newLine.At(n + 1)
-					if wide == nil || !wide.IsZero() {
-						break
-					}
-					n--
-					oLastCell--
-				}
-			} else if n >= firstCell && newLine.At(n) != nil && newLine.At(n).Width > 1 {
-				next := newLine.At(n + 1)
-				for next != nil && next.IsZero() {
-					n++
-					oLastCell++
-					next = newLine.At(n + 1)
-				}
-			}
-
-			// TODO: This can sometimes send unnecessary cursor movements with
-			// negative or zero ranges. This could happen on a screen resize
-			// where oLastCell < nLastCell and oLastCell is -1 or less.
-			// Investigate and fix.
-			s.move(newbuf, n+1, y)
-			ichCost := 3 + nLastCell - oLastCell
-			if s.caps.Contains(capICH) && (nLastCell < nLastNonBlank || ichCost > (m-n)) {
-				s.putRange(newbuf, oldLine, newLine, y, n+1, m)
-			} else {
-				s.insertCells(newbuf, newLine[n+1:], nLastCell-oLastCell)
-			}
-		} else if oLastCell > nLastCell {
-			// If the last reprinted cell (at n) is a wide character, its
-			// continuation (zero-width) cell occupies n+1. Deleting at n+1
-			// would split the wide character and corrupt the display (e.g.
-			// injecting a phantom space between CJK glyphs). Advance past the
-			// continuation cell(s) so that DCH targets the first real cell to
-			// remove. This mirrors the wide-char adjustment in the insert
-			// branch above.
-			if n >= firstCell && newLine.At(n) != nil && newLine.At(n).Width > 1 {
-				next := newLine.At(n + 1)
-				for next != nil && next.IsZero() {
-					n++
-					next = newLine.At(n + 1)
-				}
-			}
-			s.move(newbuf, n+1, y)
-			dchCost := 3 + oLastCell - nLastCell
-			if dchCost > len(ansi.EraseLineRight)+nLastNonBlank-(n+1) {
-				if s.putRange(newbuf, oldLine, newLine, y, n+1, nLastNonBlank) {
-					s.move(newbuf, nLastNonBlank+1, y)
-				}
-				s.clearToEnd(newbuf, blank, false)
-			} else {
-				s.updatePen(blank)
-				s.deleteCells(oLastCell - nLastCell)
-			}
-		}
-	}
-
-	// Update the old line with the new line
-	if firstCell < len(oldLine) && firstCell < len(newLine) {
-		copy(oldLine[firstCell:], newLine[firstCell:])
+	s.paintNarrowLine(newbuf, oldLine, newLine, y, first)
+	if first < len(oldLine) && first < len(newLine) {
+		copy(oldLine[first:], newLine[first:])
 	} else {
 		copy(oldLine, newLine)
 	}
@@ -1386,149 +1192,46 @@ func notLocal(cols, fx, fy, tx, ty int) bool {
 // It is safe to call this function with a nil [Buffer]. In that case, it won't
 // use any optimizations that require the new buffer such as overwrite.
 func relativeCursorMove(s *TerminalRenderer, newbuf *RenderBuffer, fx, fy, tx, ty int, overwrite, useTabs, useBackspace bool) string {
-	var seq strings.Builder
-	if newbuf == nil {
-		overwrite = false // We can't overwrite the current buffer.
+	yseq, resetColumn := verticalCursorMove(s, fy, ty)
+	if resetColumn {
+		fx = 0
+	}
+	if tx == fx {
+		return yseq
 	}
 
-	if ty != fy { //nolint:nestif
-		var yseq string
-		if s.caps.Contains(capVPA) && !s.flags.Contains(tRelativeCursor) {
-			yseq = ansi.VerticalPositionAbsolute(ty + 1)
+	var xseq string
+	if !s.flags.Contains(tRelativeCursor) {
+		switch {
+		case s.caps.Contains(capHPA):
+			xseq = ansi.HorizontalPositionAbsolute(tx + 1)
+		case s.caps.Contains(capCHA):
+			xseq = ansi.CursorHorizontalAbsolute(tx + 1)
 		}
-
-		if ty > fy {
-			n := ty - fy
-			if cud := ansi.CursorDown(n); yseq == "" || len(cud) < len(yseq) {
-				yseq = cud
-			}
-			if !s.flags.Contains(tFullscreen) || n < len(yseq) { // n is the cost of using newline characters
-				yseq = strings.Repeat("\n", n)
-				if s.flags.Contains(tMapNewline) {
-					fx = 0
-				}
-			}
-		} else if ty < fy {
-			n := fy - ty
-			if cuu := ansi.CursorUp(n); yseq == "" || len(cuu) < len(yseq) {
-				yseq = cuu
-			}
-			if n == 1 && fy-1 > 0 {
-				// TODO: Ensure we're not unintentionally scrolling the screen up.
-				yseq = ansi.ReverseIndex
-			}
-		}
-
-		seq.WriteString(yseq)
 	}
 
-	if tx != fx { //nolint:nestif
-		var xseq string
-		if !s.flags.Contains(tRelativeCursor) {
-			if s.caps.Contains(capHPA) {
-				xseq = ansi.HorizontalPositionAbsolute(tx + 1)
-			} else if s.caps.Contains(capCHA) {
-				xseq = ansi.CursorHorizontalAbsolute(tx + 1)
-			}
-		}
-
-		if tx > fx {
-			n := tx - fx
-			if useTabs && s.tabs != nil {
-				var tabs int
-				var col int
-				for col = fx; s.tabs.Next(col) <= tx; col = s.tabs.Next(col) {
-					tabs++
-					if col == s.tabs.Next(col) || col >= s.tabs.Width()-1 {
-						break
-					}
-				}
-
-				if tabs > 0 {
-					cht := ansi.CursorHorizontalForwardTab(tabs)
-					tab := strings.Repeat("\t", tabs)
-					if false && s.caps.Contains(capCHT) && len(cht) < len(tab) {
-						// TODO: The linux console and some terminals such as
-						// Alacritty don't support [ansi.CHT]. Enable this when
-						// we have a way to detect this, or after 5 years when
-						// we're sure everyone has updated their terminals :P
-						seq.WriteString(cht)
-					} else {
-						seq.WriteString(tab)
-					}
-
-					n = tx - col
-					fx = col
-				}
-			}
-
-			if cuf := ansi.CursorForward(n); xseq == "" || len(cuf) < len(xseq) {
-				xseq = cuf
-			}
-
-			// If we have no attribute and style changes, overwrite is cheaper.
-			var ovw string
-			if overwrite && ty >= 0 {
-				for i := 0; i < n; i++ {
-					cell := newbuf.CellAt(fx+i, ty)
-					if cell != nil && cell.Width > 0 {
-						i += cell.Width - 1
-						if !cell.Style.Equal(&s.cur.Style) || !cell.Link.Equal(&s.cur.Link) {
-							overwrite = false
-							break
-						}
-					}
-				}
-			}
-
-			if overwrite && ty >= 0 {
-				for i := 0; i < n; i++ {
-					cell := newbuf.CellAt(fx+i, ty)
-					if cell != nil && cell.Width > 0 {
-						ovw += cell.String()
-						i += cell.Width - 1
-					}
-				}
-			}
-
-			if overwrite && len(ovw) < len(xseq) {
-				xseq = ovw
-			}
-		} else if tx < fx {
-			n := fx - tx
-			if useTabs && s.tabs != nil && s.caps.Contains(capCBT) {
-				// VT100 does not support backward tabs [ansi.CBT].
-
-				col := fx
-
-				var cbt int // cursor backward tabs count
-				for s.tabs.Prev(col) >= tx {
-					col = s.tabs.Prev(col)
-					cbt++
-					if col == s.tabs.Prev(col) || col <= 0 {
-						break
-					}
-				}
-
-				if cbt > 0 {
-					seq.WriteString(ansi.CursorBackwardTab(cbt))
-					n = col - tx
-				}
-			}
-
-			if cub := ansi.CursorBackward(n); xseq == "" || len(cub) < len(xseq) {
-				xseq = cub
-			}
-
-			if useBackspace && n < len(xseq) {
-				xseq = strings.Repeat("\b", n)
-			}
-		}
-
-		seq.WriteString(xseq)
+	// Tabs are a prefix, not a competing sequence. Keep the original
+	// direction even if they land exactly on the target column.
+	forward := tx > fx
+	var tabseq string
+	if useTabs && s.tabs != nil {
+		tabseq, fx = horizontalCursorTabs(s, fx, tx)
 	}
 
-	return seq.String()
+	if forward {
+		n := tx - fx
+		xseq = shorterCursorSequence(xseq, ansi.CursorForward(n))
+		if overwrite && newbuf != nil {
+			xseq = overwriteCursorMove(s, newbuf, fx, ty, n, xseq)
+		}
+	} else {
+		n := fx - tx
+		xseq = shorterCursorSequence(xseq, ansi.CursorBackward(n))
+		if useBackspace && n < len(xseq) {
+			xseq = strings.Repeat("\b", n)
+		}
+	}
+	return yseq + tabseq + xseq
 }
 
 // moveCursor moves and returns the cursor movement sequence to move the cursor

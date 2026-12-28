@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"charm.land/bubbles/v2/cursor"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
@@ -2191,7 +2190,7 @@ func (m *Model) flushBeforeExternalUI(done chan<- struct{}) (tea.Model, tea.Cmd)
 	return m, nil
 }
 
-// Update handles messages
+// Update handles messages.
 func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	attentionCmd := m.updateAttention(msg)
 	scriptSession, scriptEngine := m.SessionID(), m.engine
@@ -2199,19 +2198,19 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		m.dropHiddenAttention()
 		cmd = tea.Batch(cmd, attentionCmd, m.syncScriptStatus(model, msg, scriptSession, scriptEngine))
 	}()
-	if bg, ok := msg.(tea.BackgroundColorMsg); ok {
-		m.lightTerminal = !bg.IsDark()
+
+	// Setup and reload messages are processed even while input is blocked.
+	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		m.lightTerminal = !msg.IsDark()
 		return m, nil
-	}
-	if _, ok := msg.(ReloadResumeMsg); ok {
+	case ReloadResumeMsg:
 		return m.resumeAfterReload()
-	}
-	if inspect, ok := msg.(ReloadInspectMsg); ok {
-		m.inspectReload(inspect)
+	case ReloadInspectMsg:
+		m.inspectReload(msg)
 		return m, nil
-	}
-	if done, ok := msg.(attachmentsLoadedMsg); ok {
-		return m.finishAttachmentLoad(done)
+	case attachmentsLoadedMsg:
+		return m.finishAttachmentLoad(msg)
 	}
 	if m.reloadBlocksInput(msg) {
 		return m, nil
@@ -2229,34 +2228,33 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	if m.streaming && m.engine != nil && m.engine.SteeringAvailability().CanSteer {
 		m.textarea.Placeholder = "Steer conversation…"
 	}
-	if stopped, ok := msg.(agentbarrier.StopNotice); ok {
-		return m.handleChatStopNotice(stopped)
-	}
-	if ready, ok := msg.(steeringReadyMsg); ok {
-		return m.handleSteeringReady(ready)
-	}
-
-	if envelope, ok := msg.(mainRunUIEnvelope); ok {
-		if envelope.sessionID != m.SessionID() || m.mainRunManager == nil || !m.mainRunManager.IsUISinkCurrent(envelope.sessionID, envelope.sinkID) {
-			manager := m.mainRunManager
+	switch incoming := msg.(type) {
+	case agentbarrier.StopNotice:
+		return m.handleChatStopNotice(incoming)
+	case steeringReadyMsg:
+		return m.handleSteeringReady(incoming)
+	case mainRunUIEnvelope:
+		manager := m.mainRunManager
+		if incoming.sessionID != m.SessionID() || !manager.IsUISinkCurrent(incoming.sessionID, incoming.sinkID) {
 			return m, func() tea.Msg {
-				if manager != nil {
-					manager.RetainUI(envelope.sessionID, envelope.sinkID, envelope.message)
-				}
+				manager.RetainUI(incoming.sessionID, incoming.sinkID, incoming.message)
 				return nil
 			}
 		}
-		msg = envelope.message
+		msg = incoming.message
 	}
+
+	// Only messages that make it through the ingress checks report a directory
+	// change here. Capture reflow anchors first, then report the directory, then
+	// batch the attention and script-status commands in the outer defer.
 	defer func() {
 		if reportCmd := m.takeTerminalWorkingDirectoryCmd(); reportCmd != nil {
 			cmd = tea.Batch(cmd, reportCmd)
 		}
 	}()
 	if m.resizeReflowPending {
-		_, isKey := msg.(tea.KeyPressMsg)
-		_, isMouse := msg.(tea.MouseMsg)
-		if isKey || isMouse {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.MouseMsg:
 			oldYOffset := m.viewport.YOffset()
 			defer func() {
 				if m.resizeReflowPending && m.viewport.YOffset() != oldYOffset {
@@ -2265,179 +2263,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 			}()
 		}
 	}
-
-	var cmds []tea.Cmd
-	var flushCmds []tea.Cmd
-
-	if _, ok := msg.(inlineCompletionRenderedMsg); ok {
-		m.inlineCompletionPending = false
-		pendingKey := m.inlineCompletionPendingKey
-		m.inlineCompletionPendingKey = nil
-		if pendingKey != nil {
-			return m.handleKeyMsg(*pendingKey)
-		}
-		return m, nil
-	}
-
-	if resizeMsg, ok := msg.(resizeReflowMsg); ok {
-		if resizeMsg.generation == m.resizeReflowGeneration {
-			m.resizeReflowPending = false
-			m.resizeReflowHadImages = false
-			if m.resizeReflowWasAtBottom {
-				m.scrollToBottom = true
-				m.resizeReflowRestoreAnchor = false
-			} else {
-				m.resizeReflowRestoreAnchor = true
-			}
-		}
-		return m, nil
-	}
-	if progress, ok := msg.(skillRunProgressMsg); ok {
-		return m, m.handleSkillRunProgress(progress)
-	}
-	if done, ok := msg.(skillRunDoneMsg); ok {
-		return m, m.handleSkillRunDone(done)
-	}
-	if _, ok := msg.(queuedMainSkillRetryMsg); ok {
-		return m, m.startNextQueuedMainSkill()
-	}
-	if sideMsg, ok := msg.(sideQuestionEventMsg); ok {
-		return m, m.updateSideQuestion(sideMsg)
-	}
-	if pasteMsg, ok := msg.(tea.PasteMsg); ok && m.sideQuestion.Visible {
-		m.focusSideComposer()
-		var cmd tea.Cmd
-		m.sideQuestion.Composer, cmd = m.sideQuestion.Composer.Update(pasteMsg)
-		return m, cmd
-	}
-	if keyMsg, ok := msg.(tea.KeyPressMsg); ok && m.sideQuestion.Visible {
-		return m.handleSideQuestionKey(keyMsg)
-	}
-	if m.commit != nil {
-		switch msg.(type) {
-		case tea.MouseMsg:
-			return m, nil // Do not click or scroll the conversation through the modal.
-		case cursor.BlinkMsg:
-			if m.commit.Phase == CommitEditing {
-				var cmd tea.Cmd
-				m.commit.Message, cmd = m.commit.Message.Update(msg)
-				return m, cmd
-			}
-			return m, nil
-		case commitInspectMsg, commitStageMsg, commitScopeMsg, commitDraftMsg, commitDoneMsg, tea.KeyPressMsg, tea.PasteMsg:
-			return m.updateCommit(msg)
-		}
-	}
-
-	// The yolo toggle is intentionally global so it works while streaming,
-	// inspecting, or browsing embedded views.
-	if keyMsg, ok := msg.(tea.KeyPressMsg); ok && m.isYoloToggleKey(keyMsg) {
-		return m.toggleYoloMode()
-	}
-	if notice, ok := msg.(agentBarrierNoticeMsg); ok {
-		m.applyAgentBarrierNotice(notice)
-		return m, nil
-	}
-	if started, ok := msg.(mainRunStartedMsg); ok {
-		if started.generation != m.streamGeneration || started.sessionID != m.SessionID() {
-			return m, nil
-		}
-		m.mainRunID = started.runID
-		m.steeringHandoff = ""
-		if !m.chatTurnStopped() {
-			m.interruptNotice = ""
-		}
-		return m, m.attachMainRun(started.sessionID)
-	}
-	if closed, ok := msg.(mainRunSubscriberClosedMsg); ok {
-		if closed.sessionID != m.SessionID() || closed.runID != m.mainRunID || closed.subscription != m.mainRunSubscription {
-			return m, nil
-		}
-		return m, m.attachMainRun(closed.sessionID)
-	}
-	if runStatus, ok := msg.(BackgroundRunsMsg); ok {
-		if runStatus.owner != nil && runStatus.owner != m {
-			return m, nil
-		}
-		m.backgroundRunCount = runStatus.Count
-		m.refreshBranchTreeRunActivity()
-		return m, m.mainRunStatusCmd()
-	}
-	if switched, ok := msg.(sessionSwitchedMsg); ok {
-		return m.handleSessionSwitched(switched)
-	}
-	if observed, ok := msg.(spawnRowObservedMsg); ok {
-		return m, m.applySpawnRowObservation(observed)
-	}
-	if loaded, ok := msg.(persistedSubagentsLoadedMsg); ok {
-		m.applyPersistedSubagents(loaded)
-		return m, m.observeActiveSpawnRows()
-	}
-	if handled, mentionCmd := m.handleMentionMessage(msg); handled {
-		return m, mentionCmd
-	}
-	if handled, cmd := m.handleTerminalTitleProviderMsg(msg); handled {
-		return m, cmd
-	}
-
-	// Chat-owned self-scheduling ticks must keep running even while an embedded
-	// modal is active. If a spinner tick is forwarded to the inspector/session
-	// browser, the child ignores it and the spinner never schedules its next tick,
-	// so it appears frozen after returning to chat.
-	_, isSpinnerTick := msg.(spinner.TickMsg)
-
-	// Parent chat lifecycle messages must not be swallowed by an embedded view.
-	// In particular, the inspector can be opened while a response is streaming;
-	// losing its terminal event or approval handshake leaves the composer gated
-	// behind stale streaming/external-UI state until the user interrupts it.
-	parentChatMsg := isParentChatMessage(msg)
-
-	// Handle worktree browser mode. Its operation completion messages must be
-	// routed back to the child rather than the normal slash-command handler.
-	if m.worktreeBrowserMode && !isSpinnerTick && !parentChatMsg {
-		return m.updateWorktreeBrowserMode(msg)
-	}
-
-	// Handle resume browser mode
-	if m.resumeBrowserMode && !isSpinnerTick && !parentChatMsg {
-		return m.updateResumeBrowserMode(msg)
-	}
-
-	// Handle inspector mode
-	if m.inspectorMode && !isSpinnerTick && !parentChatMsg {
-		return m.updateInspectorMode(msg)
-	}
-
-	if updated, dispatchCmd, handled := m.dispatchTerminalUpdate(msg, &cmds); handled {
-		if updated != nil {
-			return updated, dispatchCmd
-		}
-	} else if updated, dispatchCmd, handled := m.dispatchFeatureUpdate(msg, &cmds); handled {
-		if updated != nil {
-			return updated, dispatchCmd
-		}
-	} else if updated, dispatchCmd, handled := m.dispatchConversationUpdate(msg, &cmds, &flushCmds); handled {
-		if updated != nil {
-			return updated, dispatchCmd
-		}
-	}
-
-	// Update textarea if not streaming
-	if !m.streaming {
-		var cmd tea.Cmd
-		m.textarea, cmd = m.textarea.Update(msg)
-		if cmd != nil {
-			cmds = append(cmds, m.passiveCommand(cmd))
-		}
-	}
-
-	if cmd := m.maybeScheduleStreamRenderTick(); cmd != nil {
-		cmds = append(cmds, cmd)
-	}
-
-	m.appendTerminalTitleCmd(&cmds)
-
-	return m, ui.ComposeFlushFirstCommands(flushCmds, cmds)
+	return m.routeChatUpdate(msg)
 }
 
 func (m *Model) maybeScheduleStreamRenderTick() tea.Cmd {

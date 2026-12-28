@@ -408,65 +408,34 @@ func (m *askStreamModel) flushSmoothBufferToTracker() {
 }
 
 func (m askStreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// Handle inspector mode
 	if m.inspectorMode {
 		return m.updateInspectorMode(msg)
 	}
 
+	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
-		if msg.String() == "ctrl+c" || msg.String() == "esc" {
-			return m, func() tea.Msg { return askUserCancelledMsg{} }
+		if keyCmd, handled := m.handleStreamKey(msg); handled {
+			return m, keyCmd
 		}
-		// Handle CTRL-O to open inspector (works during streaming too)
-		if msg.String() == "ctrl+o" && m.store != nil && m.sess != nil {
-			// Fetch messages from session store
-			messages, err := m.store.GetMessages(context.Background(), m.sess.ID, 0, 0)
-			if err != nil {
-				// Log error but don't interrupt the user - just don't open inspector
-				m.tracker.AddTextSegment(fmt.Sprintf("\n[Inspector error: %v]\n", err), m.width)
-				return m, nil
-			}
-			if len(messages) > 0 {
-				m.inspectorMode = true
-				m.inspectorModel = inspector.NewWithConfig(messages, m.width, m.height, m.styles, m.store, &inspector.Config{Keepalive: inspect.CacheKeepalive(m.store, m.eng, m.sess.ID)})
-				return m, nil
-			}
-		}
-
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		m.cachedContent = ""  // Invalidate cache
-		m.contentDirty = true // Width changed, need to re-render
-		// Invalidate cached markdown renderings since they are width-dependent
-		for i := range m.tracker.Segments {
-			if m.tracker.Segments[i].Type == ui.SegmentText {
-				m.tracker.Segments[i].Rendered = ""
-				// Also clear streaming cache for in-progress segments
-				// so next render recalculates with new width
-				m.tracker.Segments[i].SafeRendered = ""
-				m.tracker.Segments[i].SafePos = 0
-			}
-		}
-		// Resize active streaming renderers
-		m.tracker.ResizeStreamRenderers(m.width)
+		m.resizeStream(msg)
 
 	case askStreamEventMsg:
 		return m.handleStreamEventMessage(msg)
 	case askContentMsg:
-		// Buffer text and release it in smooth word-paced ticks.
-		if m.smoothBuffer != nil {
-			m.smoothBuffer.Write(string(msg))
-			if !m.smoothTickPending {
-				m.smoothTickPending = true
-				return m, ui.SmoothTick()
-			}
+		if m.smoothBuffer == nil {
+			// Fallback: direct append if smooth buffering is unavailable.
+			m.tracker.AddTextSegment(string(msg), m.width)
+			m.contentDirty = true
+			break
+		}
+		m.smoothBuffer.Write(string(msg))
+		if m.smoothTickPending {
 			return m, nil
 		}
-		// Fallback: direct append if smooth buffer is unavailable.
-		m.tracker.AddTextSegment(string(msg), m.width)
-		m.contentDirty = true
+		m.smoothTickPending = true
+		return m, ui.SmoothTick()
 
 	case askAttemptDiscardMsg:
 		if m.smoothBuffer != nil {
@@ -496,167 +465,48 @@ func (m askStreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.totalTokens = msg.InputTokens + msg.OutputTokens
 
 	case askTickMsg:
-		// Stop ticking when done
 		if m.done {
 			return m, nil
 		}
-		// Continue ticking for elapsed time and idle detection updates
 		return m, m.tickEvery()
-
 	case askRetryMsg:
 		m.retryStatus = ui.FormatRetryStatus("Retrying", msg.Attempt, msg.MaxAttempts, msg.WaitSecs, 0, "...")
 		return m, m.tickEvery()
-
 	case askPhaseMsg:
 		m.phase = string(msg)
-		// Display WARNING phases as visible text in the conversation
-		if strings.HasPrefix(string(msg), core.WarningPhasePrefix) {
-			m.tracker.AddTextSegment(string(msg)+"\n", m.width)
+		if strings.HasPrefix(m.phase, core.WarningPhasePrefix) {
+			m.tracker.AddTextSegment(m.phase+"\n", m.width)
 			m.contentDirty = true
 		}
 		return m, nil
 
 	case askImageMsg:
-		// Add image segment for inline display
 		m.tracker.AddImageSegment(string(msg))
-
-		// Flush to scrollback so image appears
-		if cmd := m.maybeFlushToScrollback(); cmd != nil {
-			return m, cmd
-		}
-		return m, nil
-
+		cmd = m.maybeFlushToScrollback()
+		return m, cmd
 	case askDiffMsg:
-		// Add diff segment for inline display
 		m.tracker.AddDiffSegmentWithOperation(msg.Path, msg.Old, msg.New, msg.Line, msg.Operation)
-		// Flush to scrollback so diff appears
-		if cmd := m.maybeFlushToScrollback(); cmd != nil {
-			return m, cmd
-		}
-		return m, nil
+		cmd = m.maybeFlushToScrollback()
+		return m, cmd
 
 	case askFlushBeforeAskUserMsg:
-		// Set flag to suppress spinner in View() while external UI is active
-		m.pausedForExternalUI = true
-		m.flushSmoothBufferToTracker()
-
-		// Partial flush - keep some context visible for after external UI returns
-		result := m.tracker.FlushBeforeExternalUI(m.width, 0, maxViewLines, m.renderMdWithWidth)
-
-		var cmds []tea.Cmd
-		if result.ToPrint != "" {
-			cmds = append(cmds, tea.Printf("%s", result.ToPrint))
-		}
-
-		// Signal that flush is complete (use a command to ensure tea.Println finishes first)
-		cmds = append(cmds, func() tea.Msg {
-			close(msg.Done)
-			return nil
-		})
-		return m, tea.Sequence(cmds...)
-
+		cmd = m.prepareExternalPrompt(msg.Done)
+		return m, cmd
 	case askFlushBeforeApprovalMsg:
-		// Set flag to suppress spinner in View() while approval UI is active
-		m.pausedForExternalUI = true
-		m.flushSmoothBufferToTracker()
-
-		// Partial flush - keep some context visible for after external UI returns
-		result := m.tracker.FlushBeforeExternalUI(m.width, 0, maxViewLines, m.renderMdWithWidth)
-
-		var cmds []tea.Cmd
-		if result.ToPrint != "" {
-			cmds = append(cmds, tea.Printf("%s", result.ToPrint))
-		}
-
-		// Signal that flush is complete (use a command to ensure tea.Println finishes first)
-		cmds = append(cmds, func() tea.Msg {
-			close(msg.Done)
-			return nil
-		})
-		return m, tea.Sequence(cmds...)
-
+		cmd = m.prepareExternalPrompt(msg.Done)
+		return m, cmd
 	case askResumeFromExternalUIMsg:
-		// Resume from external UI (ask_user or approval)
-		m.pausedForExternalUI = false
-
-		// Check if there's an ask_user summary to display
-		// Add to tracker so it appears in correct order, then flush
-		if summary := tools.GetAndClearAskUserResult(); summary != "" {
-			m.tracker.AddExternalUIResult(summary)
-			if cmd := m.maybeFlushToScrollback(); cmd != nil {
-				return m, ui.ComposeFlushFirstCommands([]tea.Cmd{cmd}, []tea.Cmd{m.spinner.Tick})
-			}
-		}
-
-		return m, m.spinner.Tick
+		cmd = m.resumeExternalUI()
+		return m, cmd
 
 	case askToolStartMsg:
-		m.retryStatus = ""
-		m.flushSmoothBufferToTracker()
-		m.smoothTickPending = false
-
-		// Mark current text segment as complete before starting tool
-		// This preserves interleaving order: text -> tool -> text
-		m.tracker.MarkCurrentTextComplete(func(text string) string {
-			return m.renderMd(text)
-		})
-
-		// Add or dedupe pending tool segment for this call.
-		m.tracker.HandleToolStart(msg.CallID, msg.Name, msg.Info, msg.ToolArgs)
-		ui.AttachSubagentProgressToSegment(m.tracker, m.subagentTracker, msg.CallID)
-
-		// Defer pending tool rendering until boundary flush is visibly committed.
-		m.pendingBoundaryFlushes++
-		m.contentDirty = true
-
-		// Start (or restart) wave animation for non-ask_user tools after the
-		// boundary flush acknowledgement arrives.
-		if msg.Name != tools.AskUserToolName {
-			m.pendingWaveStart = true
-		}
-		return m, m.flushCompletedBoundaryNowWithAck(msg.CallID, msg.Name)
-
+		cmd = m.startToolBoundary(msg)
+		return m, cmd
 	case askBoundaryFlushedMsg:
-		if m.pendingBoundaryFlushes > 0 {
-			m.pendingBoundaryFlushes--
-		}
-		if m.pendingBoundaryFlushes > 0 {
-			return m, nil
-		}
-
-		// Boundary is now visible in scrollback; refresh content and reveal tools.
-		m.cachedContent = m.tracker.RenderUnflushed(m.width, renderMd, false)
-		m.contentDirty = false
-
-		if m.pendingWaveStart && m.tracker.HasPending() {
-			m.pendingWaveStart = false
-			return m, m.tracker.StartWave()
-		}
-		m.pendingWaveStart = false
-
+		cmd = m.acknowledgeToolBoundary()
+		return m, cmd
 	case askToolEndMsg:
-		m.tracker.HandleToolEndWithResult(msg.CallID, msg.Success, msg.ToolInfo, msg.ToolOutput, msg.ToolContentParts)
-
-		// Remove from subagent tracker when spawn_agent completes
-		m.subagentTracker.Remove(msg.CallID)
-
-		// Flush completed segments immediately at tool boundary.
-		var flushCmd tea.Cmd
-		if cmd := m.flushCompletedBoundaryNow(); cmd != nil {
-			flushCmd = cmd
-		}
-
-		// Immediately rebuild cache with the remaining content
-		m.cachedContent = m.tracker.RenderUnflushed(m.width, renderMd, false)
-
-		if flushCmd != nil {
-			return m, flushCmd
-		}
-
-		// If no more pending tools, start spinner for idle state
-		if !m.tracker.HasPending() {
-			return m, m.spinner.Tick
-		}
+		cmd = m.completeToolBoundary(msg)
 
 	case askGuardianReviewMsg:
 		event := msg.Event
@@ -673,48 +523,162 @@ func (m askStreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.contentDirty = true
 
 	case askSubagentProgressMsg:
-		// Handle subagent progress events and update segment stats
-		ui.HandleSubagentProgress(m.tracker, m.subagentTracker, msg.CallID, msg.Event)
-		if msg.Event.Type == tools.SubagentEventToolEnd {
-			for _, media := range msg.Event.Media {
-				if reference := strings.ToLower(strings.TrimSpace(media.Reference)); reference != "" {
-					if m.mediaByReference == nil {
-						m.mediaByReference = make(map[string]core.MediaArtifact)
-					}
-					m.mediaByReference[reference] = media
-				}
-			}
-		}
-
+		m.recordSubagentProgress(msg)
 	case ui.WaveTickMsg:
-		if cmd := m.tracker.HandleWaveTick(); cmd != nil {
-			return m, cmd
-		}
-
+		cmd = m.tracker.HandleWaveTick()
 	case ui.WavePauseMsg:
-		if cmd := m.tracker.HandleWavePause(); cmd != nil {
-			return m, cmd
-		}
-
+		cmd = m.tracker.HandleWavePause()
 	case spinner.TickMsg:
-		// Always maintain the tick chain to keep spinner animating
-		// The idle check in View() controls visibility, not animation
-		// Don't update spinner when done
+		// Keep animating while streaming, even if View hides the spinner.
 		if !m.done {
-			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
 		}
 	}
 
-	// Update cached content when dirty (must be done in Update, not View)
-	// View() uses a value receiver so mutations are discarded by Bubble Tea
-	if m.contentDirty && m.pendingBoundaryFlushes == 0 {
+	// Defer the fallback refresh while a command or an outstanding tool
+	// boundary can still change what belongs in the live frame.
+	if cmd == nil && m.contentDirty && m.pendingBoundaryFlushes == 0 {
 		m.cachedContent = m.tracker.RenderUnflushed(m.width, renderMd, false)
 		m.contentDirty = false
 	}
+	return m, cmd
+}
 
-	return m, nil
+// handleStreamKey reports whether to consume the key without refreshing the cache.
+func (m *askStreamModel) handleStreamKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	switch msg.String() {
+	case "ctrl+c", "esc":
+		return func() tea.Msg { return askUserCancelledMsg{} }, true
+	case "ctrl+o":
+		if m.store == nil || m.sess == nil {
+			return nil, false
+		}
+		messages, err := m.store.GetMessages(context.Background(), m.sess.ID, 0, 0)
+		if err != nil {
+			m.tracker.AddTextSegment(fmt.Sprintf("\n[Inspector error: %v]\n", err), m.width)
+			return nil, true
+		}
+		if len(messages) == 0 {
+			return nil, false
+		}
+		m.inspectorMode = true
+		m.inspectorModel = inspector.NewWithConfig(messages, m.width, m.height, m.styles, m.store, &inspector.Config{Keepalive: inspect.CacheKeepalive(m.store, m.eng, m.sess.ID)})
+		return nil, true
+	default:
+		return nil, false
+	}
+}
+
+func (m *askStreamModel) resizeStream(msg tea.WindowSizeMsg) {
+	m.width, m.height = msg.Width, msg.Height
+	m.cachedContent = ""
+	m.contentDirty = true
+	for i := range m.tracker.Segments {
+		seg := &m.tracker.Segments[i]
+		if seg.Type == ui.SegmentText {
+			seg.Rendered, seg.SafeRendered, seg.SafePos = "", "", 0
+		}
+	}
+	m.tracker.ResizeStreamRenderers(m.width)
+}
+
+func (m *askStreamModel) prepareExternalPrompt(done chan<- struct{}) tea.Cmd {
+	m.pausedForExternalUI = true
+	m.flushSmoothBufferToTracker()
+	// Leave some context visible while the external prompt owns the terminal.
+	result := m.tracker.FlushBeforeExternalUI(m.width, 0, maxViewLines, m.renderMdWithWidth)
+	ready := func() tea.Msg {
+		close(done)
+		return nil
+	}
+	if result.ToPrint == "" {
+		return ready
+	}
+	return tea.Sequence(tea.Printf("%s", result.ToPrint), ready)
+}
+
+func (m *askStreamModel) resumeExternalUI() tea.Cmd {
+	m.pausedForExternalUI = false
+	summary := tools.GetAndClearAskUserResult()
+	if summary == "" {
+		return m.spinner.Tick
+	}
+	m.tracker.AddExternalUIResult(summary)
+	if flush := m.maybeFlushToScrollback(); flush != nil {
+		return tea.Sequence(flush, m.spinner.Tick)
+	}
+	return m.spinner.Tick
+}
+
+func (m *askStreamModel) startToolBoundary(msg askToolStartMsg) tea.Cmd {
+	m.retryStatus = ""
+	m.flushSmoothBufferToTracker()
+	m.smoothTickPending = false
+
+	// Complete the preceding text before inserting the pending tool row.
+	m.tracker.MarkCurrentTextComplete(m.renderMd)
+	m.tracker.HandleToolStart(msg.CallID, msg.Name, msg.Info, msg.ToolArgs)
+	ui.AttachSubagentProgressToSegment(m.tracker, m.subagentTracker, msg.CallID)
+
+	m.pendingBoundaryFlushes++
+	m.contentDirty = true
+	if msg.Name != tools.AskUserToolName {
+		m.pendingWaveStart = true
+	}
+	return m.flushCompletedBoundaryNowWithAck(msg.CallID, msg.Name)
+}
+
+func (m *askStreamModel) acknowledgeToolBoundary() tea.Cmd {
+	if m.pendingBoundaryFlushes > 0 {
+		m.pendingBoundaryFlushes--
+	}
+	if m.pendingBoundaryFlushes > 0 {
+		return nil
+	}
+
+	// Reveal pending tools and restart animation only after the last flush.
+	m.cachedContent = m.tracker.RenderUnflushed(m.width, renderMd, false)
+	m.contentDirty = false
+	startWave := m.pendingWaveStart && m.tracker.HasPending()
+	m.pendingWaveStart = false
+	if startWave {
+		return m.tracker.StartWave()
+	}
+	return nil
+}
+
+func (m *askStreamModel) completeToolBoundary(msg askToolEndMsg) tea.Cmd {
+	m.tracker.HandleToolEndWithResult(msg.CallID, msg.Success, msg.ToolInfo, msg.ToolOutput, msg.ToolContentParts)
+	m.subagentTracker.Remove(msg.CallID)
+
+	flushCmd := m.flushCompletedBoundaryNow()
+	// Rebuild immediately with the remaining content, even if printing next.
+	m.cachedContent = m.tracker.RenderUnflushed(m.width, renderMd, false)
+	if flushCmd != nil {
+		return flushCmd
+	}
+	if !m.tracker.HasPending() {
+		return m.spinner.Tick
+	}
+	return nil
+}
+
+func (m *askStreamModel) recordSubagentProgress(msg askSubagentProgressMsg) {
+	ui.HandleSubagentProgress(m.tracker, m.subagentTracker, msg.CallID, msg.Event)
+	if msg.Event.Type != tools.SubagentEventToolEnd {
+		return
+	}
+	for _, media := range msg.Event.Media {
+		reference := strings.ToLower(strings.TrimSpace(media.Reference))
+		if reference == "" {
+			continue
+		}
+		if m.mediaByReference == nil {
+			m.mediaByReference = make(map[string]core.MediaArtifact)
+		}
+		m.mediaByReference[reference] = media
+	}
 }
 
 func (m *askStreamModel) renderMd(text string) string {

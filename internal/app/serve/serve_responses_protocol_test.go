@@ -26,6 +26,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	appnotify "github.com/term-llm/term-llm/internal/app/notify"
 	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
+	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -2540,10 +2541,10 @@ func TestSessionManager_GetOrCreateWithDeduplication(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestParseAnthropicMessages_SimpleText(t *testing.T) {
-	msgs, err := parseAnthropicMessages([]anthropicMessage{
+	msgs, err := wire.ParseAnthropicMessages([]wire.AnthropicMessage{
 		{Role: "user", Content: json.RawMessage(`"Hello"`)},
 	})
-	must.NoErr(t, err, "parseAnthropicMessages")
+	must.NoErr(t, err, "wire.ParseAnthropicMessages")
 	if len(msgs) != 1 {
 		t.Fatalf("len = %d, want 1", len(msgs))
 	}
@@ -2556,10 +2557,10 @@ func TestParseAnthropicMessages_SimpleText(t *testing.T) {
 }
 
 func TestParseAnthropicMessages_ContentBlocks(t *testing.T) {
-	msgs, err := parseAnthropicMessages([]anthropicMessage{
+	msgs, err := wire.ParseAnthropicMessages([]wire.AnthropicMessage{
 		{Role: "user", Content: json.RawMessage(`[{"type":"text","text":"Hi"},{"type":"text","text":" there"}]`)},
 	})
-	must.NoErr(t, err, "parseAnthropicMessages")
+	must.NoErr(t, err, "wire.ParseAnthropicMessages")
 	if len(msgs) != 1 {
 		t.Fatalf("len = %d, want 1", len(msgs))
 	}
@@ -2580,8 +2581,8 @@ func TestParseAnthropicMessages_ImageContentSavesPath(t *testing.T) {
 		"source":{"type":"base64","media_type":"image/png","data":%q}
 	}]`, b64))
 
-	msgs, err := parseAnthropicMessages([]anthropicMessage{{Role: "user", Content: content}})
-	must.NoErr(t, err, "parseAnthropicMessages")
+	msgs, err := wire.ParseAnthropicMessages([]wire.AnthropicMessage{{Role: "user", Content: content}})
+	must.NoErr(t, err, "wire.ParseAnthropicMessages")
 	if len(msgs) != 1 || len(msgs[0].Parts) != 1 || msgs[0].Parts[0].Type != core.PartImage {
 		t.Fatalf("messages = %#v, want one image part", msgs)
 	}
@@ -2604,18 +2605,18 @@ func TestParseAnthropicMessages_InvalidImageBase64ReturnsError(t *testing.T) {
 		"source":{"type":"base64","media_type":"image/png","data":"not base64!!!"}
 	}]`)
 
-	_, err := parseAnthropicMessages([]anthropicMessage{{Role: "user", Content: content}})
+	_, err := wire.ParseAnthropicMessages([]wire.AnthropicMessage{{Role: "user", Content: content}})
 	if err == nil || !strings.Contains(err.Error(), "decode image attachment") {
-		t.Fatalf("parseAnthropicMessages error = %v, want decode image attachment", err)
+		t.Fatalf("wire.ParseAnthropicMessages error = %v, want decode image attachment", err)
 	}
 }
 
 func TestParseAnthropicMessages_ToolUseRoundTrip(t *testing.T) {
-	msgs, err := parseAnthropicMessages([]anthropicMessage{
+	msgs, err := wire.ParseAnthropicMessages([]wire.AnthropicMessage{
 		{Role: "assistant", Content: json.RawMessage(`[{"type":"tool_use","id":"call_1","name":"read_file","input":{"path":"a.txt"}}]`)},
 		{Role: "user", Content: json.RawMessage(`[{"type":"tool_result","tool_use_id":"call_1","content":"file contents"}]`)},
 	})
-	must.NoErr(t, err, "parseAnthropicMessages")
+	must.NoErr(t, err, "wire.ParseAnthropicMessages")
 	if len(msgs) != 2 {
 		t.Fatalf("len = %d, want 2", len(msgs))
 	}
@@ -2635,30 +2636,30 @@ func TestParseAnthropicMessages_ToolUseRoundTrip(t *testing.T) {
 
 func TestParseAnthropicSystem(t *testing.T) {
 	// String form
-	if got := parseAnthropicSystem(json.RawMessage(`"Be helpful"`)); got != "Be helpful" {
+	if got := wire.ParseAnthropicSystem(json.RawMessage(`"Be helpful"`)); got != "Be helpful" {
 		t.Fatalf("string system = %q", got)
 	}
 	// Array form
-	if got := parseAnthropicSystem(json.RawMessage(`[{"type":"text","text":"System prompt"}]`)); got != "System prompt" {
+	if got := wire.ParseAnthropicSystem(json.RawMessage(`[{"type":"text","text":"System prompt"}]`)); got != "System prompt" {
 		t.Fatalf("array system = %q", got)
 	}
 	// Empty
-	if got := parseAnthropicSystem(nil); got != "" {
+	if got := wire.ParseAnthropicSystem(nil); got != "" {
 		t.Fatalf("nil system = %q", got)
 	}
 }
 
 func TestParseAnthropicToolChoice(t *testing.T) {
-	if got := parseAnthropicToolChoice(json.RawMessage(`{"type":"auto"}`)); got.Mode != core.ToolChoiceAuto {
+	if got := wire.ParseAnthropicToolChoice(json.RawMessage(`{"type":"auto"}`)); got.Mode != core.ToolChoiceAuto {
 		t.Fatalf("auto mode = %s", got.Mode)
 	}
-	if got := parseAnthropicToolChoice(json.RawMessage(`{"type":"any"}`)); got.Mode != core.ToolChoiceRequired {
+	if got := wire.ParseAnthropicToolChoice(json.RawMessage(`{"type":"any"}`)); got.Mode != core.ToolChoiceRequired {
 		t.Fatalf("any mode = %s", got.Mode)
 	}
-	if got := parseAnthropicToolChoice(json.RawMessage(`{"type":"tool","name":"shell"}`)); got.Mode != core.ToolChoiceName || got.Name != "shell" {
+	if got := wire.ParseAnthropicToolChoice(json.RawMessage(`{"type":"tool","name":"shell"}`)); got.Mode != core.ToolChoiceName || got.Name != "shell" {
 		t.Fatalf("tool mode = %#v", got)
 	}
-	if got := parseAnthropicToolChoice(nil); got.Mode != core.ToolChoiceAuto {
+	if got := wire.ParseAnthropicToolChoice(nil); got.Mode != core.ToolChoiceAuto {
 		t.Fatalf("nil mode = %s", got.Mode)
 	}
 }

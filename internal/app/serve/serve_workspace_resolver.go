@@ -67,75 +67,76 @@ func (s *serveServer) resolveWorkspace(ctx context.Context, req serveWorkspaceRe
 		return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "invalid_project_selection", "no_project and project_id are mutually exclusive")
 	}
 	if !s.projectsEnabled {
-		if req.ProjectID != "" {
-			return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "projects_disabled", "project_id is not accepted while project mode is disabled")
-		}
-		if req.WorktreeDir != "" && (req.FirstPartyUI || req.ConstrainWorktree) {
-			root, err := s.currentGitRoot()
-			if err != nil {
-				return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "worktrees_unavailable", "not a git repository")
-			}
-			if sameServePath(req.WorktreeDir, root) {
-				return serveWorkspaceBinding{RootDir: root, RuntimeDir: root, RepoRoot: root}, nil
-			}
-			wt, err := managedWorktreeForRoot(root, req.WorktreeDir)
-			if err != nil {
-				return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "invalid_worktree", err.Error())
-			}
-			return serveWorkspaceBinding{RootDir: root, RepoRoot: root, RuntimeDir: wt.Dir, WorktreeDir: wt.Dir}, nil
-		}
-		return serveWorkspaceBinding{}, nil
+		return s.resolveLegacyWorkspace(req)
 	}
 	if req.ProjectID == "" && persisted != nil {
 		req.ProjectID = strings.TrimSpace(persisted.ProjectID)
 	}
-	if req.AllowNoProject && req.ProjectID != "" {
+	if req.ProjectID == "" {
+		return s.resolveNoProjectWorkspace(req, persisted)
+	}
+	if req.AllowNoProject {
 		return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "workspace_conflict", "this conversation is already bound to a project")
 	}
-	if req.FirstPartyUI && req.FreshConversation && req.ProjectID == "" && !req.AllowNoProject && (persisted == nil || strings.TrimSpace(persisted.ProjectID) == "") {
-		return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "project_required", "choose a project before starting a conversation")
+	return s.resolveProjectWorkspace(ctx, req, persisted)
+}
+
+func (s *serveServer) resolveLegacyWorkspace(req serveWorkspaceRequest) (serveWorkspaceBinding, error) {
+	if req.ProjectID != "" {
+		return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "projects_disabled", "project_id is not accepted while project mode is disabled")
 	}
-	if req.ProjectID == "" {
-		// A first-party continuation omits no_project, but must retain the same
-		// immutable workspace snapshot selected by its initial request.
-		// Only explicit fresh No project requests may select the startup directory.
-		if req.FirstPartyUI && (req.AllowNoProject || (!req.FreshConversation && persisted != nil)) {
-			if persisted != nil {
-				persistedWorktree := strings.TrimSpace(persisted.WorktreeDir)
-				if req.WorktreeDir != "" && !sameServePath(req.WorktreeDir, persistedWorktree) {
-					return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "workspace_conflict", "this conversation is already bound to another worktree")
-				}
-				root := persistedWorktree
-				if root == "" {
-					root = strings.TrimSpace(persisted.CWD)
-				}
-				if root == "" {
-					root = strings.TrimSpace(s.startupDir)
-				}
-				if root == "" {
-					return serveWorkspaceBinding{}, workspaceError(http.StatusServiceUnavailable, "workspace_unavailable", "the default workspace is unavailable")
-				}
-				return serveWorkspaceBinding{RootDir: root, RuntimeDir: root, WorktreeDir: strings.TrimSpace(persisted.WorktreeDir)}, nil
-			}
-			if req.FreshConversation {
-				if req.WorktreeDir != "" {
-					return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "project_required", "worktree_dir requires project_id")
-				}
-				root := strings.TrimSpace(s.startupDir)
-				if root == "" {
-					return serveWorkspaceBinding{}, workspaceError(http.StatusServiceUnavailable, "workspace_unavailable", "the default workspace is unavailable")
-				}
-				return serveWorkspaceBinding{RootDir: root, RuntimeDir: root}, nil
-			}
-		}
-		// Third-party omission retains its existing unbound/explicit behavior.
-		// A first-party UI may not use an arbitrary path
-		// as a substitute for selecting a registry project.
-		if req.WorktreeDir != "" && (req.FirstPartyUI || req.ConstrainWorktree) {
-			return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "project_required", "worktree_dir requires project_id")
-		}
+	if req.WorktreeDir == "" || !(req.FirstPartyUI || req.ConstrainWorktree) {
 		return serveWorkspaceBinding{}, nil
 	}
+	root, err := s.currentGitRoot()
+	if err != nil {
+		return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "worktrees_unavailable", "not a git repository")
+	}
+	if sameServePath(req.WorktreeDir, root) {
+		return serveWorkspaceBinding{RootDir: root, RuntimeDir: root, RepoRoot: root}, nil
+	}
+	wt, err := managedWorktreeForRoot(root, req.WorktreeDir)
+	if err != nil {
+		return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "invalid_worktree", err.Error())
+	}
+	return serveWorkspaceBinding{RootDir: root, RepoRoot: root, RuntimeDir: wt.Dir, WorktreeDir: wt.Dir}, nil
+}
+
+func (s *serveServer) resolveNoProjectWorkspace(req serveWorkspaceRequest, persisted *session.Session) (serveWorkspaceBinding, error) {
+	if req.FirstPartyUI && req.FreshConversation && !req.AllowNoProject {
+		return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "project_required", "choose a project before starting a conversation")
+	}
+	// First-party continuations retain their snapshot even when no_project is
+	// omitted. A fresh first-party request may explicitly select No project.
+	useSnapshot := req.FirstPartyUI && persisted != nil
+	startNoProject := req.FirstPartyUI && req.FreshConversation
+	if !useSnapshot && req.WorktreeDir != "" && (req.FirstPartyUI || req.ConstrainWorktree) {
+		return serveWorkspaceBinding{}, workspaceError(http.StatusBadRequest, "project_required", "worktree_dir requires project_id")
+	}
+	if !useSnapshot && !startNoProject {
+		return serveWorkspaceBinding{}, nil // Third-party omission remains unbound.
+	}
+	var root, persistedWorktree string
+	if useSnapshot {
+		persistedWorktree = strings.TrimSpace(persisted.WorktreeDir)
+		if req.WorktreeDir != "" && !sameServePath(req.WorktreeDir, persistedWorktree) {
+			return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "workspace_conflict", "this conversation is already bound to another worktree")
+		}
+		root = persistedWorktree
+		if root == "" {
+			root = strings.TrimSpace(persisted.CWD)
+		}
+	}
+	if root == "" {
+		root = strings.TrimSpace(s.startupDir)
+	}
+	if root == "" {
+		return serveWorkspaceBinding{}, workspaceError(http.StatusServiceUnavailable, "workspace_unavailable", "the default workspace is unavailable")
+	}
+	return serveWorkspaceBinding{RootDir: root, RuntimeDir: root, WorktreeDir: persistedWorktree}, nil
+}
+
+func (s *serveServer) resolveProjectWorkspace(ctx context.Context, req serveWorkspaceRequest, persisted *session.Session) (serveWorkspaceBinding, error) {
 	if persisted != nil && persisted.ProjectID != "" && persisted.ProjectID != req.ProjectID {
 		return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "workspace_conflict", "this conversation is already bound to another project")
 	}
@@ -157,16 +158,14 @@ func (s *serveServer) resolveWorkspace(ctx context.Context, req serveWorkspaceRe
 	if project.Archived() && req.FreshConversation {
 		return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "project_archived", "archived projects cannot start new conversations")
 	}
-	binding := serveWorkspaceBinding{ProjectID: project.ID, RootDir: project.CanonicalDir, RuntimeDir: project.CanonicalDir}
-	if status.Git {
-		binding.RepoRoot = project.CanonicalDir
-	}
-
-	if persisted != nil && persisted.ProjectID == "" {
-		// A claimed first-party fresh request creates an empty Web shell before the
-		// conditional bind. If the bind itself fails transiently, a retry must be
-		// able to finish that same first binding. Keep every populated or historical
-		// null-project session behind the dedicated assignment endpoint.
+	if persisted != nil {
+		// Existing snapshots are authoritative. Validate their relationship rather
+		// than deriving new execution paths from current UI state.
+		if persisted.ProjectID != "" {
+			return persistedProjectWorkspaceBinding(*project, status, *persisted, req.WorktreeDir)
+		}
+		// A retry can finish the first binding of an empty Web shell, but populated
+		// or historical sessions still require the dedicated assignment action.
 		recoverableShell := req.FirstPartyUI && req.FreshConversation &&
 			persisted.Origin == session.OriginWeb && persisted.Status == session.StatusActive &&
 			strings.TrimSpace(persisted.CWD) == "" && strings.TrimSpace(persisted.WorktreeDir) == "" &&
@@ -176,12 +175,10 @@ func (s *serveServer) resolveWorkspace(ctx context.Context, req serveWorkspaceRe
 		}
 	}
 
-	// Existing snapshots are authoritative. Validate their relationship rather
-	// than deriving new execution paths from current UI state.
-	if persisted != nil && persisted.ProjectID != "" {
-		return persistedProjectWorkspaceBinding(*project, status, *persisted, req.WorktreeDir)
+	binding := serveWorkspaceBinding{ProjectID: project.ID, RootDir: project.CanonicalDir, RuntimeDir: project.CanonicalDir}
+	if status.Git {
+		binding.RepoRoot = project.CanonicalDir
 	}
-
 	if req.WorktreeDir != "" {
 		if !status.Git {
 			return serveWorkspaceBinding{}, workspaceError(http.StatusConflict, "worktrees_unavailable", "worktrees unavailable — not a Git repository")

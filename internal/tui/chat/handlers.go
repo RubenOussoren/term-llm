@@ -425,289 +425,111 @@ func (m *Model) handleKeyMsg(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.showFooterMessageWithTone("Chaos monkey is enabled; start streaming, then press ctrl+m/ctrl+g to fail the stream.", "muted")
 	}
-
 	if m.sessionTransition != nil {
 		return m.handleSessionTransitionKey(msg)
 	}
 
-	// Ctrl+C copies an active text selection, matching the status-line hint and
-	// preserving the long-standing selection workflow.
-	if m.selection.Active && key.Matches(msg, m.keyMap.Quit) {
-		cmd := m.copySelectionToClipboard()
-		m.selection = Selection{}
-		return m, cmd
-	}
-
-	// Ctrl+C always does something safe: first it interrupts active work; once
-	// idle, it requires a second Ctrl+C within a short confirmation window to
-	// exit the TUI.
+	// Ctrl+C copies a selection before considering interruption or exit.
 	if key.Matches(msg, m.keyMap.Quit) {
+		if m.selection.Active {
+			cmd := m.copySelectionToClipboard()
+			m.selection = Selection{}
+			return m, cmd
+		}
 		return m.handleCtrlC()
 	}
 	m.ctrlCExitArmedUntil = time.Time{}
 
-	// Shift+Tab toggles yolo mode globally, including while a reply is streaming
-	// or an inline approval prompt is visible.
-	if m.isYoloToggleKey(msg) {
+	// Shift+Tab is global. Otherwise inline prompts take priority over help,
+	// and a dialog owns its input without touching the composer.
+	switch {
+	case m.isYoloToggleKey(msg):
 		return m.toggleYoloMode()
-	}
-
-	// Handle embedded approval UI first if active
-	if m.approvalModel != nil {
+	case m.approvalModel != nil:
 		return m.handleApprovalKey(msg)
-	}
-
-	// Handle embedded ask_user UI first if active
-	if m.askUserModel != nil {
+	case m.askUserModel != nil:
 		return m.handleAskUserKey(msg)
-	}
-
-	// Handle pending handover confirmation via inline preview
-	if m.handoverPreview != nil {
+	case m.handoverPreview != nil:
 		return m.handleHandoverPreviewKey(msg)
-	}
-
-	// Ctrl+? / Ctrl+Shift+/ opens help globally in the normal chat UI and
-	// preserves the current composer draft. Handle this before dialogs,
-	// completions, and the textarea so terminal-specific encodings don't leak
-	// into filters or render at the prompt.
-	if m.isHelpKey(msg) {
+	case m.isHelpKey(msg):
 		return m.showHelpShortcut()
-	}
-
-	// Dialog input must not edit attachments or other pending composer state.
-	if m.dialog.IsOpen() {
+	case m.dialog.IsOpen():
 		return m.handleDialogKey(msg)
 	}
 
-	// Bracketed paste and Ctrl+V image attach support for the composer.
+	// Give composer widgets first refusal before shared chat shortcuts.
 	if m.maybeAttachImageFromPaste(msg) {
 		return m, nil
 	}
-
-	// When image chips are present, allow keyboard selection/removal with arrows + backspace/delete.
 	if handled, cmd := m.handleImageAttachmentKeys(msg); handled {
 		return m, cmd
 	}
-
-	// Pending steering form a cancellable stack. With an empty composer,
-	// up/down selects and delete/backspace cancels the selected not-yet-consumed
-	// entry, including one preserved after its run reached the final boundary.
-	if len(m.pendingSteering) > 0 && strings.TrimSpace(m.textarea.Value()) == "" && len(m.images) == 0 && len(m.files) == 0 {
-		switch msg.String() {
-		case "up":
-			if m.selectedSteering < 0 {
-				m.selectedSteering = len(m.pendingSteering) - 1
-			} else if m.selectedSteering > 0 {
-				m.selectedSteering--
-			}
-			return m, nil
-		case "down":
-			if m.selectedSteering >= 0 && m.selectedSteering < len(m.pendingSteering)-1 {
-				m.selectedSteering++
-			} else {
-				m.selectedSteering = -1
-			}
-			return m, nil
-		case "delete", "backspace":
-			if m.selectedSteering < 0 {
-				break
-			}
-			if m.cancelSelectedPendingSteering() {
-				return m.showFooterMuted("Queued message removed.")
-			}
-			return m.showFooterMuted("That message can no longer be removed.")
-		}
+	if handled, cmd := m.handlePendingSteeringKey(msg); handled {
+		return m, cmd
 	}
-
 	if updated, cmd, handled := m.handleComposerPopupKey(msg); handled {
 		return updated, cmd
 	}
-
-	// Shell-style prompt history: Up/Down first move within the composer, then
-	// recall cross-session persisted user prompts at the visual boundaries. A
-	// running direct command owns the composer, so history stays inert until it
-	// finishes.
 	if m.directShellRun == nil {
 		if handled, cmd := m.handlePromptHistoryKey(msg); handled {
 			return m, cmd
 		}
 	}
 
-	// Ctrl+Y copies the active rendered selection, or the latest assistant
-	// response when there is no selection.
-	if key.Matches(msg, m.keyMap.Copy) {
+	switch {
+	case key.Matches(msg, m.keyMap.Copy):
 		if m.selection.Active {
 			cmd := m.copySelectionToClipboard()
 			m.selection = Selection{}
 			return m, cmd
 		}
 		return m.cmdCopy(nil)
-	}
-
-	// Handle cancel during streaming or a direct shell command (takes priority over clearing selection)
-	if key.Matches(msg, m.keyMap.Cancel) {
-		if m.steeringHandoff == "" && !m.isStreamCancelRequested() && m.streaming && len(m.pendingSteering) > 0 && m.mainRunManager != nil && m.engine != nil && m.engine.SteeringAvailability().CanRush {
-			return m.rushPendingSteering()
-		}
-		if stopped, cmd := m.cancelActiveForInterrupt(); stopped {
-			return m, cmd
-		}
-		if !m.currentChatStop().Settled() {
-			return m, nil
-		}
-		// Clear selection if active (before clearing textarea)
-		if m.selection.Active {
-			m.selection = Selection{}
-			return m, nil
-		}
-		// Leave shell mode or clear normal input.
-		if m.directShellComposerActive() || m.textarea.Value() != "" {
-			m.setTextareaValue("")
-			m.pasteChunks = nil
-			return m, nil
-		}
-		return m, nil
-	}
-
-	// Handle inspector view (Ctrl+O) - works even during streaming
-	if key.Matches(msg, m.keyMap.Inspector) {
-		// Runtime definitions are useful even before the first message.
+	case key.Matches(msg, m.keyMap.Cancel):
+		return m.handleChatCancelKey()
+	case key.Matches(msg, m.keyMap.Inspector):
 		m.openInspector()
 		return m, nil
-	}
-
-	// Toggle expanded tool display (Ctrl+E) - works even during streaming.
-	// If the cursor is on a collapsed paste placeholder in the composer, expand
-	// that placeholder instead and don't bubble through to the global tool toggle.
-	if key.Matches(msg, m.keyMap.ExpandTools) {
-		if m.expandPastePlaceholderAtCursor() {
-			return m, nil
-		}
-		wasAtBottom := m.altScreen && m.viewport.AtBottom()
-		oldYOffset := 0
-		if m.altScreen {
-			oldYOffset = m.viewport.YOffset()
-		}
-		m.toolsExpanded = !m.toolsExpanded
-		// Global detail toggling resets per-call script overrides so every row
-		// follows the new fallback in both inline and alt-screen modes.
-		m.streamView.Clear()
-		m.setReasoningDetailsExpanded(m.toolsExpanded)
-		if m.chatRenderer != nil {
-			m.chatRenderer.SetToolsExpanded(m.toolsExpanded)
-		}
-		if m.tracker != nil {
-			m.tracker.SetExpanded(m.toolsExpanded)
-			m.rerenderCommittedReasoningSegments()
-			m.rerenderCompletedStreamFromTracker()
-		}
-		m.viewCache.lastTrackerVersion = 0
-		m.viewCache.lastSetContentAt = time.Time{}
-		m.resetAltScreenStreamingAppendCache()
-		m.bumpContentVersion()
-		if m.altScreen {
-			if wasAtBottom {
-				m.scrollToBottom = true
-			} else {
-				m.viewport.SetYOffset(oldYOffset)
-			}
-		}
+	case key.Matches(msg, m.keyMap.ExpandTools):
+		m.handleChatExpandKey()
 		return m, nil
 	}
-
-	// Navigate between rendered user prompts in alt-screen history.
-	if m.altScreen {
-		if key.Matches(msg, m.keyMap.PreviousMessage) {
-			if m.jumpUserMessage(-1) {
-				return m, nil
-			}
-		}
-		if key.Matches(msg, m.keyMap.NextMessage) {
-			if m.jumpUserMessage(1) {
-				return m, nil
-			}
-		}
+	if handled, cmd := m.handleChatViewportKey(msg); handled {
+		return m, cmd
 	}
 
-	// Allow viewport scrolling even while streaming (in alt screen mode)
-	if m.altScreen {
-		if key.Matches(msg, m.keyMap.PageUp) {
-			loadCmd := m.loadOlderScrollbackPrefix(context.Background())
-			var cmd tea.Cmd
-			m.viewport, cmd = m.viewport.Update(msg)
-			return m, tea.Batch(loadCmd, cmd)
-		}
-		if key.Matches(msg, m.keyMap.PageDown) {
-			var cmd tea.Cmd
-			m.viewport, cmd = m.viewport.Update(msg)
-			return m, cmd
-		}
-		// Arrow keys/j/k scroll viewport when:
-		// - Textarea is empty (normal vim mode), OR
-		// - Streaming is active (always allow scrolling during stream)
-		if (!m.directShellComposerActive() && m.textarea.Value() == "") || m.streaming {
-			// Scroll faster during streaming when content is out of view
-			scrollAmount := 1
-			if m.streaming && !m.viewport.AtBottom() {
-				scrollAmount = 5
-			}
-			if key.Matches(msg, m.keyMap.HistoryUp) {
-				loadCmd := m.loadOlderScrollbackPrefix(context.Background())
-				m.viewport.ScrollUp(scrollAmount)
-				return m, loadCmd
-			}
-			if key.Matches(msg, m.keyMap.HistoryDown) {
-				m.viewport.ScrollDown(scrollAmount)
-				return m, nil
-			}
-		}
-	}
-
+	// A managed command blocks history and textarea editing, but not scrolling
+	// or cancellation (handled above).
 	if m.directShellRun != nil {
-		// The managed command owns the composer until completion. Scrolling and
-		// cancellation were handled above; all other keys wait for the result.
 		return m, nil
 	}
-
 	if m.directShellComposerActive() && m.textarea.Value() == "" &&
 		key.Matches(msg, m.textarea.KeyMap.DeleteCharacterBackward) {
 		m.directShellEligible = false
 		return m, nil
 	}
 
-	// Newline insertion (ctrl+j, alt+enter, shift+enter) — works in both the
-	// streaming steering composer and the normal composer. Must precede
-	// any Send handler so shift+enter is caught before a plain "enter" match.
+	// Newline bindings must precede Send in either composer mode.
 	if key.Matches(msg, m.keyMap.Newline) || key.Matches(msg, m.keyMap.NewlineAlt) {
 		m.textarea.InsertString("\n")
 		m.updateTextareaHeight()
 		return m, m.updateComposerPopups()
 	}
-
-	// Streaming-local shortcuts that affect the steering composer or queue
-	// deferred state must run before the generic streaming textarea handler.
-	if m.streaming {
-		if key.Matches(msg, m.keyMap.Commands) {
-			m.setTextareaValue("/")
-			m.completions.Show()
-			m.updateCompletions()
-			return m, nil
-		}
-		if key.Matches(msg, m.keyMap.CycleEffort) {
-			return m.cycleEffort()
-		}
+	if !m.streaming {
+		return m.handleIdleComposerKey(msg)
 	}
 
-	// During streaming: allow local slash commands, typing, image attachments,
-	// and steering (send queues message for next turn). Commands like
-	// /thinking should update the UI immediately rather than being shipped as an
-	// interrupt/steering to the model.
-	if m.streaming {
+	// These local shortcuts must not reach the streaming textarea or queue.
+	switch {
+	case key.Matches(msg, m.keyMap.Commands):
+		m.setTextareaValue("/")
+		m.completions.Show()
+		m.updateCompletions()
+		return m, nil
+	case key.Matches(msg, m.keyMap.CycleEffort):
+		return m.cycleEffort()
+	default:
 		return m.handleStreamingComposerKey(msg)
 	}
-
-	return m.handleIdleComposerKey(msg)
 }
 
 func (m *Model) handleDialogPasteMsg(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
