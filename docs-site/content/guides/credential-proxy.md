@@ -318,7 +318,7 @@ have taken effect. The Requests tab records HTTP outcomes, not arguments or resu
 
 Hold a key for any service. Clients get their own revocable token; the proxy
 swaps it for your key on the way to one fixed host, for the requests you allow.
-A relay can serve GitHub, Discourse, or a private HTTPS API without a preset.
+A relay can serve [GitHub CLI](#github-cli), Discourse, or a private HTTPS API without a preset.
 Relays are not advertised in term-llm provider discovery. Use the service's own
 client or make HTTP requests directly to the relay mount.
 
@@ -509,6 +509,63 @@ term-llm proxy run colab -- new -s demo
 term-llm proxy run colab -- exec -s demo -f script.py
 term-llm proxy run colab -- stop -s demo
 ```
+
+### GitHub CLI
+
+Keep a GitHub personal access token (PAT) on the proxy and run the installed
+`gh` on a Unix worker. No `gh auth login`, custom DNS or local CA is needed.
+This uses a [relay](#relay-any-https-api), not the GitHub Copilot provider.
+
+1. Create a fine-grained PAT limited to the repositories and permissions you
+   want to share. For read-only access, **use a read-only PAT**. `gh pr list`
+   and `gh pr merge` both use `POST /graphql`; a relay cannot distinguish a
+   query from a mutation or restrict the repository named in a GraphQL body.
+2. On the proxy, store the PAT as `github-pat` under **Credentials → Secrets**.
+   In **Admin → Import configuration → Merge**, import
+   [github.yaml](https://github.com/term-llm/term-llm/blob/main/examples/proxy/github.yaml).
+   For `--config` instead, change `stored: github-pat` to
+   `file: /run/secrets/github-pat` and use a private file on the proxy.
+3. In **Providers → github → Access**, approve a dedicated client. Save its
+   `sk-tlp-…` **client token**, not the PAT, in a private file (0600) on the worker.
+   The launcher sends `Authorization: Bearer` to the relay. If you created the
+   relay manually, use the **Authorization (Bearer)** client header, not the
+   `token ` prefix that unwrapped `gh` sends.
+
+Install `gh` with `http_unix_socket` support (tested with 2.108.0). Use the
+full route URL, not the proxy origin, and put native flags after `--`:
+
+```sh
+export TERM_LLM_GH_PROXY_URL=https://proxy.example.com/github
+export TERM_LLM_GH_PROXY_TOKEN_FILE=/run/secrets/github-client
+term-llm proxy run gh -- api user --jq .login
+term-llm proxy run gh -- pr list -R OWNER/REPO
+```
+
+To let scripts and agents call `gh` directly, put an executable file named
+`gh` earlier on their `PATH`. Keep the exports above in the worker environment.
+Use the **absolute path to the real binary** (check `command -v gh` before
+installing the wrapper) to avoid calling the wrapper recursively:
+
+```sh
+#!/bin/sh
+exec term-llm proxy run gh --gh-command /usr/bin/gh -- "$@"
+```
+
+Each invocation uses temporary `gh` settings, a placeholder `GH_TOKEN` and a
+private Unix socket. The launcher forwards only `api.github.com` requests to
+the configured relay. Your ordinary `gh` login, aliases and cache aren't used.
+Unset `GH_HOST` or set it to `github.com`. Do not use `gh auth login` or
+`gh auth setup-git` through the wrapper.
+
+The example permits selected REST reads and GraphQL. Add only the REST paths
+and methods you need. **Requests** shows the path, not the GraphQL operation.
+For private repositories, run `git` directly with its own credentials or use
+SSH remotes. Over HTTPS, commands such as `gh repo clone` and `gh pr checkout`
+can pass the placeholder token to Git instead of using your credential helper.
+Uploads to `uploads.github.com` and downloads that require redirects (including
+some Actions logs and artifacts) are not supported. This is not a sandbox for
+Git, extensions or other processes; isolate worker credentials and network
+access separately.
 
 ### Discourse example
 

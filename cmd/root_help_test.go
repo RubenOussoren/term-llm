@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/exitcode"
 	"github.com/term-llm/term-llm/internal/testutil/must"
 )
 
@@ -15,6 +17,32 @@ func TestWriteRootErrorSanitizesTerminalControls(t *testing.T) {
 
 	if got, want := output.String(), "Error: remote failure\n"; got != want {
 		t.Fatalf("writeRootError() = %q, want %q", got, want)
+	}
+}
+
+func TestWriteRootErrorSuppressesOnlyEmptyExitError(t *testing.T) {
+	var output bytes.Buffer
+	writeRootError(&output, exitcode.ExitError{Code: 4})
+	if output.Len() != 0 {
+		t.Fatalf("empty ExitError wrote %q, want quiet suppression", output.String())
+	}
+
+	output.Reset()
+	writeRootError(&output, exitcode.ExitError{Code: 1, Message: "colab exited with status 1"})
+	if got, want := output.String(), "Error: colab exited with status 1\n"; got != want {
+		t.Fatalf("non-empty ExitError wrote %q, want %q", got, want)
+	}
+
+	output.Reset()
+	writeRootError(&output, fmt.Errorf("outer: %w", exitcode.ExitError{Code: 4}))
+	if got, want := output.String(), "Error: outer: \n"; got != want {
+		t.Fatalf("wrapped ExitError wrote %q, want %q", got, want)
+	}
+
+	output.Reset()
+	writeRootError(&output, errors.New("plain failure"))
+	if got, want := output.String(), "Error: plain failure\n"; got != want {
+		t.Fatalf("plain error wrote %q, want %q", got, want)
 	}
 }
 

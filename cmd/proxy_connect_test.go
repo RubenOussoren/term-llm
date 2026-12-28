@@ -2,9 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/exitcode"
 	"github.com/term-llm/term-llm/internal/testutil/must"
 )
 
@@ -111,5 +116,108 @@ func TestProxyRunColabCommandAndHelp(t *testing.T) {
 	root.SetArgs([]string{"run", "colab", "--", "drivemount"})
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("drivemount was not rejected: %v", err)
+	}
+}
+
+func TestProxyRunGHCommandFlagsHelpAndValidation(t *testing.T) {
+	t.Setenv("GH_HOST", "")
+	t.Setenv("TERM_LLM_GH_PROXY_ACTIVE", "")
+	root := newProxyCommand()
+	leaf, args, err := root.Find([]string{"run", "gh"})
+	if err != nil || len(args) != 0 || leaf.Annotations["isolated-startup"] != "true" {
+		t.Fatal("gh proxy run must use isolated startup", err, args)
+	}
+	for _, name := range []string{"url", "token-file", "token", "gh-command"} {
+		if leaf.Flags().Lookup(name) == nil {
+			t.Fatal("missing flag", name)
+		}
+	}
+
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"run", "gh", "--help"})
+	must.NoErr(t, root.Execute())
+	help := out.String()
+	for _, want := range []string{
+		"--url", "--token-file", "--token", "--gh-command",
+		"TERM_LLM_GH_PROXY_URL", "TERM_LLM_GH_PROXY_TOKEN_FILE", "TERM_LLM_GH_PROXY_TOKEN",
+		"proxy run gh -- pr list",
+	} {
+		if !strings.Contains(help, want) {
+			t.Fatalf("gh help missing %q:\n%s", want, help)
+		}
+	}
+
+	// Rejects unsafe auth subcommands and PAT tokens before any network or exec call.
+	for _, tc := range []struct {
+		args    []string
+		wantSub string
+	}{
+		{[]string{"run", "gh", "auth", "login"}, "disabled"},
+		{[]string{"run", "gh", "--", "auth", "setup-git"}, "disabled"},
+		{[]string{"run", "gh", "--", "auth", "token"}, "disabled"},
+		{[]string{"run", "gh", "--url", "https://proxy.example.test/github", "--token", "ghp_secret", "--", "pr", "list"}, "sk-tlp-"},
+		{[]string{"run", "gh", "--url", "http://proxy.example.test/github", "--token", "sk-tlp-abc", "pr", "list"}, "HTTPS"},
+	} {
+		cmd := newProxyCommand()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(tc.args)
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+			t.Fatalf("args %v -> err=%v, want substring %q", tc.args, err, tc.wantSub)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Verify SetInterspersed(false) passes native flags after subcommand, `--` passes
+	// leading flags, and non-zero native exit returns a quiet ExitError.
+	dir := t.TempDir()
+	tok := "sk-tlp-" + strings.Repeat("c", 64)
+	tokFile := filepath.Join(dir, "tok")
+	must.NoErr(t, os.WriteFile(tokFile, []byte(tok+"\n"), 0o600))
+	fakeGH := filepath.Join(dir, "gh")
+	must.NoErr(t, os.WriteFile(fakeGH, []byte("#!/bin/sh\nprintf '%s|' \"$@\"\nexit 4\n"), 0o700))
+
+	for _, tc := range []struct {
+		name     string
+		cliArgs  []string
+		wantArgs string
+	}{
+		{
+			name:     "interspersed false after subcommand",
+			cliArgs:  []string{"run", "gh", "--url", "https://proxy.example.test/github", "--token-file", tokFile, "--gh-command", fakeGH, "pr", "list", "--state", "open", "--url", "native-val", "--help"},
+			wantArgs: "pr|list|--state|open|--url|native-val|--help|",
+		},
+		{
+			name:     "double dash forwards leading native flag",
+			cliArgs:  []string{"run", "gh", "--url", "https://proxy.example.test/github", "--token-file", tokFile, "--gh-command", fakeGH, "--", "--version"},
+			wantArgs: "--version|",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newProxyCommand()
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			var stdout, stderr bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(tc.cliArgs)
+			err := cmd.Execute()
+			var exitErr exitcode.ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != 4 || exitErr.Message != "" {
+				t.Fatalf("got err=%#v, want quiet ExitError{Code:4}", err)
+			}
+			if stdout.String() != tc.wantArgs {
+				t.Fatalf("forwarded args = %q, want %q", stdout.String(), tc.wantArgs)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %q", stderr.String())
+			}
+		})
 	}
 }

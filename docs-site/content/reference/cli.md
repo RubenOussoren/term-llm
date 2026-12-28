@@ -1347,6 +1347,17 @@ Run Google Colab CLI behind the credential proxy
 | `--token` | string | Scoped proxy client token reference (file://..., ${VAR}; fallback: TERM_LLM_COLAB_PROXY_TOKEN) |
 | `--url` | string | Colab proxy route URL, e.g. https://proxy.example.com/colab (fallback: TERM_LLM_COLAB_PROXY_URL) |
 
+### `term-llm proxy run gh`
+
+Run GitHub CLI (gh) behind the credential proxy
+
+| Flag | Type | Description |
+|---|---|---|
+| `--gh-command` | string | Installed GitHub CLI (gh) executable to launch |
+| `--token-file` | string | Private file containing scoped proxy client token (fallback: TERM_LLM_GH_PROXY_TOKEN_FILE) |
+| `--token` | string | Scoped proxy client token reference (file://..., ${VAR}; fallback: TERM_LLM_GH_PROXY_TOKEN) |
+| `--url` | string | GitHub proxy route URL, e.g. https://proxy.example.com/github (fallback: TERM_LLM_GH_PROXY_URL) |
+
 ### `term-llm serve`
 
 Run the agent as a server (web, api, jobs, Telegram, or any combination)

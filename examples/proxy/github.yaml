@@ -1,0 +1,27 @@
+# Store a fine-grained GitHub PAT as github-pat on the proxy before importing.
+# For --config, replace `stored: github-pat` with `file: /run/secrets/github-pat`.
+# POST /graphql allows mutations too. Use a read-only PAT for read-only clients.
+secrets:
+  github-pat:
+    stored: github-pat
+providers:
+  github:
+    label: GitHub CLI
+    family: relay
+routes:
+  - name: github
+    provider: github
+    local_prefix: /github/
+    upstream: https://api.github.com
+    enabled: true
+    caller_auth: {header: Authorization, prefix: "Bearer "}
+    set_headers:
+      Authorization: {secret: github-pat, prefix: "Bearer "}
+    allow:
+      - GET =/
+      - GET =/user
+      - GET /repos/*
+      # GitHub's pagination links can identify the same repository by ID.
+      - GET /repositories/*
+      - GET /search/*
+      - POST =/graphql

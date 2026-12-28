@@ -9,6 +9,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxyconnect"
 	"github.com/term-llm/term-llm/internal/app/proxyrun"
 	"github.com/term-llm/term-llm/internal/exitcode"
+	"github.com/term-llm/term-llm/internal/signal"
 )
 
 func init() { rootCmd.AddCommand(newProxyCommand()) }
@@ -31,6 +32,7 @@ agy's instructions and paste the result into its terminal prompt. Your normal
 Antigravity login and settings are not used. Put native arguments after --:
   term-llm proxy run agy -- acp --login`, proxyrun.RunAgy))
 	run.AddCommand(newProxyRunColabCommand())
+	run.AddCommand(newProxyRunGHCommand())
 	disconnect := &cobra.Command{Use: "disconnect", Short: "Undo a legacy connector's Claude-only gateway settings"}
 	undo := &cobra.Command{
 		Use: "claude", Short: "Restore legacy connector-owned Claude settings without overwriting unrelated settings",
@@ -111,5 +113,42 @@ Avoid passing raw tokens on the command line; prefer environment variables or
 	client.Flags().StringVar(&opts.TokenFile, "token-file", "", "Private file containing scoped proxy client token (fallback: TERM_LLM_COLAB_PROXY_TOKEN_FILE)")
 	client.Flags().StringVar(&opts.Token, "token", "", "Scoped proxy client token reference (file://..., ${VAR}; fallback: TERM_LLM_COLAB_PROXY_TOKEN)")
 	client.Flags().StringVar(&opts.Command, "colab-command", "colab", "Installed google-colab-cli executable used to locate its Python environment")
+	return client
+}
+
+func newProxyRunGHCommand() *cobra.Command {
+	var opts proxyrun.GHOptions
+	client := &cobra.Command{
+		Use:   "gh [-- gh args...]",
+		Short: "Run GitHub CLI (gh) behind the credential proxy",
+		Long: `Run the installed GitHub CLI (gh) against github.com through a scoped term-llm
+credential proxy route with isolated per-call config, cache, state, and data.
+GitHub PATs stay on the proxy; direct login and unsafe auth subcommands are disabled.
+
+Prefer environment variables or --token-file over raw tokens on the command line:
+  export TERM_LLM_GH_PROXY_URL=https://proxy.example.com/github
+  export TERM_LLM_GH_PROXY_TOKEN_FILE=/run/secrets/gh-proxy-token
+  term-llm proxy run gh -- pr list
+  term-llm proxy run gh pr view 123 --json title`,
+		Args:        cobra.ArbitraryArgs,
+		Annotations: map[string]string{"isolated-startup": "true"},
+		RunE: func(c *cobra.Command, args []string) error {
+			ctx, stop := signal.NotifyContextWithParent(c.Context())
+			defer stop()
+			opts.Args = args
+			opts.In, opts.Out, opts.Err = c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()
+			err := proxyrun.RunGH(ctx, opts)
+			var childExit *proxyrun.ChildExitError
+			if errors.As(err, &childExit) {
+				return exitcode.ExitError{Code: childExit.Code}
+			}
+			return err
+		},
+	}
+	client.Flags().SetInterspersed(false)
+	client.Flags().StringVar(&opts.URL, "url", "", "GitHub proxy route URL, e.g. https://proxy.example.com/github (fallback: TERM_LLM_GH_PROXY_URL)")
+	client.Flags().StringVar(&opts.TokenFile, "token-file", "", "Private file containing scoped proxy client token (fallback: TERM_LLM_GH_PROXY_TOKEN_FILE)")
+	client.Flags().StringVar(&opts.Token, "token", "", "Scoped proxy client token reference (file://..., ${VAR}; fallback: TERM_LLM_GH_PROXY_TOKEN)")
+	client.Flags().StringVar(&opts.Command, "gh-command", "gh", "Installed GitHub CLI (gh) executable to launch")
 	return client
 }

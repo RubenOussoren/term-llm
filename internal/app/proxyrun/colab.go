@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/fileprivacy"
 	"github.com/term-llm/term-llm/internal/proxyclient"
 )
@@ -57,7 +56,7 @@ func RunColab(ctx context.Context, opts ColabOptions) error {
 	if err := ValidateColabArgs(opts.Args); err != nil {
 		return err
 	}
-	root, token, err := resolveColabConnection(opts)
+	root, token, _, err := colabRelay.resolve(opts.URL, opts.Token, opts.TokenFile, nil)
 	if err != nil {
 		return err
 	}
@@ -126,75 +125,14 @@ func ValidateColabArgs(args []string) error {
 	return errors.New("Colab command or global option disabled behind proxy; try usage, sessions, new, exec or stop")
 }
 
-func resolveColabConnection(opts ColabOptions) (string, string, error) {
-	rawURL := strings.TrimSpace(opts.URL)
-	if rawURL == "" {
-		rawURL = strings.TrimSpace(os.Getenv(EnvColabProxyURL))
-	}
-	if rawURL == "" {
-		return "", "", fmt.Errorf("Colab proxy run requires --url or %s; direct Google login is disabled", EnvColabProxyURL)
-	}
-	resolvedURL, err := config.ResolveProxySRV(rawURL)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve Colab proxy URL: %w", err)
-	}
-	root, err := proxyclient.ValidateColabProxyURL(resolvedURL)
-	if err != nil {
-		return "", "", err
-	}
-	token, err := resolveColabToken(opts)
-	if err != nil {
-		return "", "", err
-	}
-	if err := proxyclient.ValidateColabProxyToken(token); err != nil {
-		return "", "", err
-	}
-	return root, token, nil
-}
-
-func resolveColabToken(opts ColabOptions) (string, error) {
-	tokenFile := strings.TrimSpace(opts.TokenFile)
-	if tokenFile == "" && strings.TrimSpace(opts.Token) == "" {
-		tokenFile = strings.TrimSpace(os.Getenv(EnvColabProxyTokenFile))
-	}
-	if tokenFile != "" {
-		if strings.TrimSpace(opts.Token) != "" {
-			return "", errors.New("pass either --token-file or --token, not both")
-		}
-		return readPrivateTokenFile(tokenFile)
-	}
-	if strings.TrimSpace(opts.Token) != "" {
-		resolved, err := config.Cred(opts.Token).Resolve()
-		if err != nil || strings.TrimSpace(resolved) == "" {
-			return "", errors.New("Colab proxy token could not be resolved; check --token reference")
-		}
-		return strings.TrimSpace(resolved), nil
-	}
-	if envTok := strings.TrimSpace(os.Getenv(EnvColabProxyToken)); envTok != "" {
-		return envTok, nil
-	}
-	return "", fmt.Errorf("Colab proxy run requires --token-file, %s, %s, or --token; direct Google login is disabled", EnvColabProxyTokenFile, EnvColabProxyToken)
-}
-
-func readPrivateTokenFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", errors.New("cannot open Colab proxy token file")
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || fileprivacy.CheckFile(st) != nil || st.Size() > 16<<10 {
-		return "", errors.New("Colab proxy token file must be a private regular file (0600, <= 16 KiB)")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, (16<<10)+1))
-	if err != nil || len(data) > 16<<10 {
-		return "", errors.New("cannot read Colab proxy token file")
-	}
-	tok := strings.TrimSpace(string(data))
-	if tok == "" {
-		return "", errors.New("Colab proxy token file is empty")
-	}
-	return tok, nil
+var colabRelay = relaySpec{
+	label:        "Colab",
+	loginHint:    "direct Google login is disabled",
+	envURL:       EnvColabProxyURL,
+	envTokenFile: EnvColabProxyTokenFile,
+	envToken:     EnvColabProxyToken,
+	validateURL:  proxyclient.ValidateColabProxyURL,
+	validateTok:  proxyclient.ValidateColabProxyToken,
 }
 
 func buildColabEnv(base []string, root, tokenPath, stateDir, token string) []string {

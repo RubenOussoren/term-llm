@@ -184,6 +184,9 @@ func Execute() {
 }
 
 func writeRootError(w io.Writer, err error) {
+	if exitErr, ok := err.(exitcode.ExitError); ok && exitErr.Message == "" {
+		return
+	}
 	fmt.Fprintf(w, "Error: %s\n", terminaltext.Sanitize(err.Error()))
 }
 

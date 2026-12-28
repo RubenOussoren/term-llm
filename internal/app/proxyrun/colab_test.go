@@ -108,7 +108,7 @@ func TestResolveColabTokenFileAndEnv(t *testing.T) {
 	goodTok := "sk-tlp-" + strings.Repeat("b", 64)
 	tokFile := filepath.Join(dir, "token")
 	must.NoErr(t, os.WriteFile(tokFile, []byte(goodTok+"\n"), 0600))
-	got, err := resolveColabToken(ColabOptions{TokenFile: tokFile})
+	got, _, err := colabRelay.resolveToken("", tokFile, nil)
 	if err != nil || got != goodTok {
 		t.Fatalf("token-file: got=%q err=%v", got, err)
 	}
@@ -116,16 +116,16 @@ func TestResolveColabTokenFileAndEnv(t *testing.T) {
 	badFile := filepath.Join(dir, "open-token")
 	must.NoErr(t, os.WriteFile(badFile, []byte(goodTok), 0644))
 	must.NoErr(t, os.Chmod(badFile, 0644))
-	if _, err := resolveColabToken(ColabOptions{TokenFile: badFile}); runtime.GOOS != "windows" && err == nil {
+	if _, _, err := colabRelay.resolveToken("", badFile, nil); runtime.GOOS != "windows" && err == nil {
 		t.Fatal("accepted non-private token file")
 	}
 	// Env file fallback works.
 	t.Setenv(EnvColabProxyTokenFile, tokFile)
-	if got, err := resolveColabToken(ColabOptions{}); err != nil || got != goodTok {
+	if got, _, err := colabRelay.resolveToken("", "", nil); err != nil || got != goodTok {
 		t.Fatalf("env token file: got=%q err=%v", got, err)
 	}
 	// Reject passing both --token-file and --token.
-	if _, err := resolveColabToken(ColabOptions{TokenFile: tokFile, Token: goodTok}); err == nil {
+	if _, _, err := colabRelay.resolveToken(goodTok, tokFile, nil); err == nil {
 		t.Fatal("accepted both --token-file and --token")
 	}
 }
