@@ -297,8 +297,10 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Corner radius tokens (var(--radius-md) instead of 8px) take the CSS
 		// to 4.02/1.35 kB. Its close-button and toolbar rules moved out of
 		// app.css measure 4.25/1.40 kB.
-		"dist/chunks/Lightbox.js":  {raw: 8_450, gzip: 3_350},
-		"dist/assets/Lightbox.css": {raw: 4_400, gzip: 1_450},
+		"dist/chunks/Lightbox.js":       {raw: 9_900, gzip: 4_150},
+		"dist/assets/Lightbox.css":      {raw: 5_400, gzip: 1_780},
+		"dist/chunks/ImageComments.js":  {raw: 11_500, gzip: 5_200},
+		"dist/assets/ImageComments.css": {raw: 4_300, gzip: 1_420},
 		// Pinch math and image clipboard operations load with the viewer, never chat startup.
 		"dist/chunks/LightboxCopy.js":      {raw: 1_900, gzip: 960},
 		"dist/chunks/lightbox-geometry.js": {raw: 1_100, gzip: 650},
@@ -312,8 +314,8 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		"dist/chunks/video-file-toolbar.js": {raw: 4_600, gzip: 2_200},
 		// Editing and snapshot PNG checks load on pencil intent; other raster
 		// formats are needed only if the user picks a screenshot.
-		"dist/chunks/frame-markup-session.js":  {raw: 29_000, gzip: 11_500},
-		"dist/assets/frame-markup-session.css": {raw: 7_000, gzip: 2_300},
+		"dist/chunks/frame-markup-session.js":  {raw: 37_000, gzip: 14_500},
+		"dist/assets/frame-markup-session.css": {raw: 9_900, gzip: 2_800},
 		"dist/chunks/screenshot-preflight.js":  {raw: 2_200, gzip: 1_200},
 		// Only Add to draft needs the PNG encoder and its bounded resampling loop.
 		"dist/chunks/encode-marked-frame.js": {raw: 1_150, gzip: 680},

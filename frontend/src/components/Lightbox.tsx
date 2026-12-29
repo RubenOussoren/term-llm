@@ -15,6 +15,8 @@ import {
   zoomView,
   type Gesture,
 } from './lightbox-geometry';
+import type { ImageCommentsHandle } from './image-comments/ImageComments';
+import { useCommenting } from './image-comments/use-commenting';
 import { mountLightboxMarkup } from './lightbox-markup';
 import { canMarkMedia, isMarkableGalleryItem, pauseTranscriptMedia } from './transcript-media';
 
@@ -75,8 +77,10 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
     media: null,
     keys: new Set(),
   });
-  const items =
+  const gallery =
     removed.media === media ? allItems.filter((item) => !removed.keys.has(item.key)) : allItems;
+  const { Comments, still, start, stop } = useCommenting(store);
+  const items = still ? [still] : gallery;
   const [index, setIndex] = useState(media?.index || 0);
   const [maximized, setMaximized] = useState(false);
   const [view, setView] = useState(INITIAL_VIEW);
@@ -92,13 +96,17 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
   const dialog = useRef<HTMLDivElement>(null);
   const token = useRef<symbol | null>(null);
   const fallbackOnRelease = useRef(false);
+  const comments = useRef<ImageCommentsHandle>(null);
+  const commentButton = useRef<HTMLButtonElement>(null);
   const editing = () =>
     dialog.current?.querySelector('[data-frame-markup-active],.frame-markup-switch');
   const video = useRef<HTMLVideoElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<Gesture | null>(null);
   const revoked = useRef(new Set<string>());
-  const current = items[Math.max(0, Math.min(items.length - 1, index))];
+  const commentAt = useRef<number | undefined>(undefined);
+  const opened = gallery[Math.max(0, Math.min(gallery.length - 1, index))];
+  const current = still ?? opened;
   useLayoutEffect(() => {
     if (current?.type === 'video') pauseTranscriptMedia();
   }, [media, current?.key, current?.type]);
@@ -119,6 +127,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
       setView(next);
     }
   };
+  useLayoutEffect(() => updateView(INITIAL_VIEW), [still]);
   const releaseVideo = () => {
     video.current?.pause();
     video.current?.removeAttribute('src');
@@ -134,6 +143,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
   };
   useLayoutEffect(() => {
     if (!media) return;
+    commentAt.current = media.commentAt;
     const activePointers = pointers.current;
     activePointers.clear();
     gesture.current = null;
@@ -181,6 +191,25 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
     // oxlint-disable-next-line react/exhaustive-deps
   }, [media]);
   if (!media || !current) return null;
+  const fromDraft = Boolean(media.onRemove);
+  const annotatable = markupAllowed && !error && (fromDraft || isMarkableGalleryItem(opened));
+  const startCommenting = () => {
+    if (editing()) return;
+    const player = opened.type === 'video' ? video.current : null;
+    void start(
+      opened,
+      player,
+      () =>
+        !!dialog.current &&
+        store.lightbox.peek() === media &&
+        !editing() &&
+        (!player || player === video.current),
+    );
+  };
+  const stopCommenting = () => {
+    stop();
+    requestAnimationFrame(() => (commentButton.current ?? dialog.current)?.focus());
+  };
 
   const resetView = () => {
     pointers.current.clear();
@@ -205,6 +234,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
     store.lightbox.value = null;
     setRemoved({ media: null, keys: new Set() });
     setMaximized(false);
+    stop();
     resetView();
   };
   const removeCurrent = () => {
@@ -283,7 +313,8 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
         if (event.key === 'Escape' && token.current && overlayManager.isTop(token.current)) {
           event.preventDefault();
           event.stopPropagation();
-          close();
+          if (comments.current) comments.current.escape();
+          else close();
           return;
         }
         if (event.key === 'ArrowLeft') {
@@ -303,13 +334,16 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
         class="lightbox-backdrop"
         aria-label="Close media preview"
         onClick={() => {
-          if (!editing() && token.current && overlayManager.isTop(token.current)) close();
+          if (editing() || Comments) return;
+          if (token.current && overlayManager.isTop(token.current)) close();
         }}
       />
       <div
         ref={content}
         class={`lightbox-content ${current.type === 'image' && !error ? 'lightbox-image-content' : ''}`}
-        onDblClick={() => changeZoom(liveView.current.zoom > 1 ? 1 : 2)}
+        onDblClick={() => {
+          if (!Comments) changeZoom(liveView.current.zoom > 1 ? 1 : 2);
+        }}
         onWheel={(event) => {
           if (editing() || current.type !== 'image' || error || !event.deltaY) return;
           event.preventDefault();
@@ -364,18 +398,28 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
               Open original
             </a>
           </div>
-        ) : current.type === 'video' ? (
-          <video
-            key={`${current.key}-${retryKey}`}
-            ref={video}
-            src={current.src}
-            aria-label={current.name || 'Video preview'}
-            controls
-            autoPlay
-            playsInline
-            onError={() => setError('video')}
-          />
         ) : (
+          opened.type === 'video' && (
+            <video
+              key={`${opened.key}-${retryKey}`}
+              ref={video}
+              src={opened.src}
+              aria-label={opened.name || 'Video preview'}
+              hidden={Boolean(still)}
+              controls
+              autoPlay={media.commentAt === undefined}
+              playsInline
+              onLoadedMetadata={(event) => {
+                if (commentAt.current === undefined) return;
+                event.currentTarget.currentTime = commentAt.current;
+                commentAt.current = undefined;
+                startCommenting();
+              }}
+              onError={() => setError('video')}
+            />
+          )
+        )}
+        {!error && current.type === 'image' && (
           <img
             ref={image}
             key={`${current.key}-${retryKey}`}
@@ -387,53 +431,34 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
           />
         )}
       </div>
-      <div class="lightbox-toolbar lightbox-view-controls">
-        {items.length > 1 && (
-          <div class="lightbox-gallery-controls">
-            <ViewerButton
-              label="Previous media"
-              icon="chevron-left"
-              disabled={index <= 0}
-              onClick={() => navigate(index - 1)}
-            />
-            <span class="lightbox-position" aria-live="polite">
-              {index + 1} / {items.length}
-            </span>
-            <ViewerButton
-              label="Next media"
-              icon="chevron-right"
-              disabled={index >= items.length - 1}
-              onClick={() => navigate(index + 1)}
-            />
-          </div>
-        )}
-        <div class="lightbox-zoom-controls">
-          <ViewerButton
-            label="Zoom out"
-            icon="minus"
-            disabled={zoom <= 1}
-            onClick={() => changeZoom(liveView.current.zoom / 2)}
-          />
-          <ViewerButton
-            label="Reset zoom"
-            className="lightbox-zoom"
-            text={zoomLabel}
-            title={`Current zoom: ${zoomLabel}. Reset to 100%`}
-            disabled={zoom === 1 && !pan.x && !pan.y}
-            onClick={resetView}
-          />
-          <ViewerButton
-            label="Zoom in"
-            icon="add"
-            disabled={zoom >= MAX_ZOOM}
-            onClick={() => changeZoom(liveView.current.zoom * 2)}
-          />
-        </div>
-      </div>
       <div class="lightbox-toolbar lightbox-actions">
         <span class="lightbox-name" title={current.name}>
           {current.name || 'Media preview'}
         </span>
+        {current.type === 'image' && (
+          <div class="lightbox-zoom-controls">
+            <ViewerButton
+              label="Zoom out"
+              icon="minus"
+              disabled={zoom <= 1}
+              onClick={() => changeZoom(liveView.current.zoom / 2)}
+            />
+            <ViewerButton
+              label="Reset zoom"
+              className="lightbox-zoom"
+              text={zoomLabel}
+              title={`Current zoom: ${zoomLabel}. Reset to 100%`}
+              disabled={zoom === 1 && !pan.x && !pan.y}
+              onClick={resetView}
+            />
+            <ViewerButton
+              label="Zoom in"
+              icon="add"
+              disabled={zoom >= MAX_ZOOM}
+              onClick={() => changeZoom(liveView.current.zoom * 2)}
+            />
+          </div>
+        )}
         {media.onRemove && (
           <ViewerButton
             className="lightbox-remove"
@@ -451,14 +476,6 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
           <Icon class="glyph-icon" name="download" />
         </a>
         {current.type === 'image' && !error && <CopyImage key={current.src} image={image} />}
-        {markupAllowed && !error && isMarkableGalleryItem(current) && (
-          <span
-            key={`${current.key}-${retryKey}`}
-            ref={(slot) =>
-              mountLightboxMarkup(store, slot, content.current, current, () => close(true))
-            }
-          />
-        )}
         <ViewerButton
           label={maximized ? 'Collapse' : 'Expand'}
           icon={maximized ? 'restore' : 'expand'}
@@ -467,8 +484,69 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
             setMaximized(!maximized);
           }}
         />
-        <ViewerButton label="Close" className="close-button" icon="close" onClick={() => close()} />
+        <ViewerButton
+          label="Close"
+          className="close-button"
+          icon="close"
+          onClick={() => (comments.current ? comments.current.leave(close) : close())}
+        />
       </div>
+      {(items.length > 1 || (annotatable && !Comments)) && (
+        <div class="lightbox-toolbar lightbox-view-controls">
+          {items.length > 1 && (
+            <div class="lightbox-gallery-controls">
+              <ViewerButton
+                label="Previous media"
+                icon="chevron-left"
+                disabled={index <= 0}
+                onClick={() => navigate(index - 1)}
+              />
+              <span class="lightbox-position" aria-live="polite">
+                {index + 1} / {items.length}
+              </span>
+              <ViewerButton
+                label="Next media"
+                icon="chevron-right"
+                disabled={index >= items.length - 1}
+                onClick={() => navigate(index + 1)}
+              />
+            </div>
+          )}
+          {annotatable && !Comments && (
+            <>
+              <span
+                key={`${current.key}-${retryKey}`}
+                ref={(slot) =>
+                  mountLightboxMarkup(store, slot, content.current, current, () => close(true))
+                }
+              />
+              <button
+                ref={commentButton}
+                type="button"
+                class="lightbox-btn lightbox-tool"
+                aria-label="Comment"
+                onClick={startCommenting}
+              >
+                <Icon name="point-at" />
+                <span>Comment</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {Comments && (
+        <Comments
+          handle={comments}
+          content={content}
+          image={image}
+          view={view}
+          items={items}
+          current={current}
+          fromDraft={fromDraft}
+          onExit={stopCommenting}
+          onSent={() => close()}
+        />
+      )}
     </div>
   );
 }

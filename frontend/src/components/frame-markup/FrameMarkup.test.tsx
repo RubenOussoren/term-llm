@@ -14,10 +14,12 @@ function context(canvas: HTMLCanvasElement) {
     arc: vi.fn(),
     fill: vi.fn(),
     moveTo: vi.fn(),
+    lineTo: vi.fn(),
     bezierCurveTo: vi.fn(),
     stroke: vi.fn(),
     fillRect: vi.fn(),
     fillText: vi.fn(),
+    rect: vi.fn(),
     measureText: vi.fn((text: string) => ({ width: text.length * 9 })),
     lineWidth: 0,
     fillStyle: '',
@@ -132,7 +134,7 @@ describe('frame markup', () => {
     expect(canvas).toHaveAttribute('data-tool', 'pen');
     fireEvent.pointerDown(canvas, { ...pointer(30, 50), pointerType });
     expect((ctx.lineWidth * displayWidth) / canvas.width).toBeCloseTo(cssWidth);
-    expect(ctx.fillStyle).toBe('#ec6552');
+    expect(ctx.fillStyle).toBe('#ff5548');
   });
 
   it('paints a touch dot immediately and consumes coalesced incremental samples without replaying old ink', () => {
@@ -197,23 +199,24 @@ describe('frame markup', () => {
     fireEvent.keyDown(canvas, { key: 'z', metaKey: true, shiftKey: true });
     expect(ctx.arc.mock.lastCall?.slice(0, 3)).toEqual([100, 120, 1.75]);
     fireEvent.click(button('Undo'));
-    fireEvent.click(button('Ink colour: Coral'));
-    fireEvent.click(button('Ice ink'));
-    expect(button('Ink colour: Ice')).toHaveFocus();
+    fireEvent.click(button('Ink colour: Red'));
+    fireEvent.click(button('Blue ink'));
+    expect(button('Ink colour: Blue')).toHaveFocus();
     tap(canvas);
-    expect(ctx.fillStyle).toBe('#80d8ee');
+    expect(ctx.fillStyle).toBe('#4aa8ff');
     expect(button('Redo')).toBeDisabled();
   });
 
   it.each([
-    ['Coral', '#ec6552'],
-    ['Gold', '#ffd460'],
-    ['Ice', '#80d8ee'],
+    ['Red', '#ff5548'],
+    ['Yellow', '#ffd60a'],
+    ['Green', '#32d74b'],
+    ['Blue', '#4aa8ff'],
     ['White', '#ffffff'],
   ])('keeps %s labels legible over white frames', (name, color) => {
     const { canvas, ctx } = setup();
-    if (name !== 'Coral') {
-      fireEvent.click(button('Ink colour: Coral'));
+    if (name !== 'Red') {
+      fireEvent.click(button('Ink colour: Red'));
       fireEvent.click(button(`${name} ink`));
     }
     fireEvent.click(button('Text'));
@@ -225,7 +228,7 @@ describe('frame markup', () => {
     ctx.fillRect.mockImplementationOnce(() => {
       backing = ctx.fillStyle;
     });
-    fireEvent.click(button('Done'));
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     expect(ctx.fillText).toHaveBeenCalledOnce();
     expect(ctx.fillStyle).toBe(color);
     // A white source frame gives the translucent backing its highest luminance.
@@ -241,7 +244,7 @@ describe('frame markup', () => {
     tap(canvas, 418, 239);
     fireEvent.input(screen.getByRole('textbox'), { target: { value: 'Wide glyphs' } });
     ctx.measureText.mockReturnValue({ width: 3000 });
-    fireEvent.click(button('Done'));
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     const [x, , backing] = ctx.fillRect.mock.lastCall!;
     const [, start, , maxWidth] = ctx.fillText.mock.lastCall!;
     expect(start).toBeGreaterThan(x);
@@ -303,7 +306,7 @@ describe('frame markup', () => {
     const label = screen.getByRole('textbox', { name: 'Frame label' });
     const { left, top } = label.parentElement!.style;
     fireEvent.input(label, { target: { value: 'One short\nsecond line' } });
-    fireEvent.click(button('Done'));
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     const [x, y] = ctx.fillRect.mock.lastCall!;
     expect(x).toBeCloseTo((parseFloat(left) * 800) / 100);
     expect(y).toBeCloseTo((parseFloat(top) * 400) / 100);
@@ -315,9 +318,9 @@ describe('frame markup', () => {
     fireEvent.keyDown(canvas, { key: 'Enter' });
     const label = screen.getByRole('textbox');
     fireEvent.input(label, { target: { value: 'Keep this label' } });
-    const swatch = button('Ink colour: Coral');
+    const swatch = button('Ink colour: Red');
     fireEvent.click(swatch);
-    fireEvent.keyDown(button('Ice ink'), { key: 'Escape' });
+    fireEvent.keyDown(button('Blue ink'), { key: 'Escape' });
     expect(swatch).toHaveAttribute('aria-expanded', 'false');
     expect(swatch).toHaveFocus();
     expect(label).toHaveValue('Keep this label');
@@ -395,12 +398,12 @@ describe('frame markup', () => {
         reject = fail;
       }),
     );
-    fireEvent.click(button('Add to draft'));
+    fireEvent.click(button('Save'));
     expect(state.current?.()).toBe('saving');
-    fireEvent.click(button('Adding…'));
+    fireEvent.click(button('Save'));
     expect(onSave).toHaveBeenCalledOnce();
     expect(ctx.fillText.mock.lastCall?.[0]).toBe('Label on Add');
-    fireEvent.keyDown(button('Adding…'), { key: 'Escape' });
+    fireEvent.keyDown(button('Save'), { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
     const [output] = onSave.mock.calls[0];
     expect(output).not.toBe(frame);
@@ -421,13 +424,49 @@ describe('frame markup', () => {
       retryDuringSave.push(retry.width, retry.height);
     });
     await act(async () => {
-      fireEvent.click(button('Add to draft'));
+      fireEvent.click(button('Save'));
     });
     expect(onSave).toHaveBeenCalledTimes(2);
     expect(retryDuringSave).toEqual([800, 400]);
     const [retry] = onSave.mock.calls[1];
     expect([retry.width, retry.height]).toEqual([0, 0]);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('inserts, selects and deletes a shape with the keyboard', () => {
+    const { canvas } = setup();
+    fireEvent.click(button('Shape: arrow'));
+    fireEvent.click(button('Draw rectangle'));
+    fireEvent.keyDown(canvas, { key: 'Enter' });
+    expect(button('Undo')).toBeEnabled();
+    expect(button('Move corner 1')).toBeEnabled();
+    fireEvent.click(button('Select'));
+    expect(screen.queryByRole('button', { name: 'Move corner 1' })).toBeNull();
+    fireEvent.keyDown(canvas, { key: 'Enter' });
+    fireEvent.keyDown(button('Move corner 1'), { key: 'Delete' });
+    expect(screen.queryByRole('button', { name: 'Move corner 1' })).toBeNull();
+    fireEvent.click(button('Undo'));
+    fireEvent.keyDown(canvas, { key: 'Enter' });
+    expect(button('Move corner 1')).toBeEnabled();
+  });
+
+  it('moves one end of a drawn arrow with its handle or the arrow keys', () => {
+    const { canvas } = setup();
+    fireEvent.click(button('Shape: arrow'));
+    fireEvent.click(button('Draw arrow'));
+    fireEvent.keyDown(canvas, { key: 'Enter' });
+    const [start, end] = [button('Move start'), button('Move end')];
+    const at = ({ style }: HTMLElement) => [parseFloat(style.left), parseFloat(style.top)];
+    const [tail, [x, y]] = [at(start), at(end)];
+    fireEvent.keyDown(end, { key: 'ArrowRight' });
+    expect(at(end)).toEqual([expect.closeTo(x + 1), expect.closeTo(y)]);
+    expect(at(start)).toEqual(tail);
+    fireEvent.pointerDown(start, pointer(100, 100));
+    fireEvent.pointerMove(canvas, pointer(140, 100));
+    expect(at(start)[0]).toBeGreaterThan(tail[0]);
+    expect(at(end)).toEqual([expect.closeTo(x + 1), expect.closeTo(y)]);
+    fireEvent.pointerCancel(canvas, pointer(140, 100));
+    expect(at(start)).toEqual(tail);
   });
 
   it('releases pointer capture on unmount', () => {

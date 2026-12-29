@@ -1,18 +1,16 @@
 import type { JSX, Ref } from 'preact';
 import { useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Icon } from '../Icon';
-import { clamp, createFrameInk, framePoint, LABEL_BACKGROUND, type Point } from './frame-ink';
+import { createFrameInk, framePoint } from './frame-ink';
+import { clamp, LABEL_BACKGROUND, shapeAt, type Point, type Shape } from './frame-marks';
+import { INKS, MarkupToolbar, ToolButton, type Menu, type Tool } from './MarkupToolbar';
+import { useStageZoom } from './stage-zoom';
 import { useTextLane } from './text-lane';
 import './frame-markup.css';
 
 const NO_SCROLL = { preventScroll: true };
 
-const INKS = [
-  { name: 'Coral', color: '#ec6552' },
-  { name: 'Gold', color: '#ffd460' },
-  { name: 'Ice', color: '#80d8ee' },
-  { name: 'White', color: '#ffffff' },
-] as const;
+type FrameInk = ReturnType<typeof createFrameInk>;
+type Selection = { index: number } & NonNullable<ReturnType<FrameInk['outline']>>;
 
 export type EditState = () => 'clean' | 'dirty' | 'saving';
 
@@ -33,22 +31,21 @@ export function FrameMarkup({
   onClose: () => void;
 }): JSX.Element {
   const nameId = useId();
-  const hintId = useId();
-  const colorsId = useId();
   const discardId = useId();
   const root = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
   const redoButton = useRef<HTMLButtonElement>(null);
-  const palette = useRef<HTMLDivElement>(null);
-  const swatch = useRef<HTMLButtonElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const discard = useRef<HTMLDialogElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
-  const ink = useRef<ReturnType<typeof createFrameInk> | null>(null);
+  const ink = useRef<FrameInk | null>(null);
   const saveLock = useRef(false);
-  const [mode, setMode] = useState<'pen' | 'text'>('pen');
+  const [mode, setMode] = useState<Tool>('pen');
+  const [shape, setShape] = useState<Shape>('arrow');
+  const [selection, setSelection] = useState<Selection | null>(null);
   const [inkIndex, setInkIndex] = useState(0);
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -56,8 +53,9 @@ export function FrameMarkup({
   const [history, setHistory] = useState({ undo: false, redo: false });
   const [anchor, setAnchor] = useState<Point | null>(null);
   const target = anchor ?? { x: frame.width / 2, y: frame.height / 2 };
-  const { color, name: colorName } = INKS[inkIndex];
+  const { color } = INKS[inkIndex];
   const label = useTextLane(frame, canvas);
+  const view = useStageZoom(stage);
   const dirty = () =>
     ink.current?.drawing || ink.current?.canUndo || ink.current?.canRedo || label.hasText();
   // Read at the switch decision itself: pointer capture and textarea input can
@@ -104,10 +102,14 @@ export function FrameMarkup({
       focusFrame();
     setHistory({ undo, redo });
   };
+  const select = (index: number) => {
+    const outline = ink.current?.outline(index);
+    setSelection(outline ? { index, ...outline } : null);
+  };
   const commitLabel = () => {
     const mark = label.take(color);
     if (mark && ink.current) {
-      ink.current.addText(mark);
+      ink.current.add(mark);
       updateHistory();
     }
   };
@@ -116,15 +118,17 @@ export function FrameMarkup({
     setAnchor(point);
     label.start(point, width);
   };
-  const setTool = (next: typeof mode) => {
+  const setTool = (next: Tool) => {
     if (!idle || saveLock.current) return;
     ink.current?.cancel();
-    if (next === 'pen' && label.active) commitLabel();
+    if (next !== 'text' && label.active) commitLabel();
     setMode(next);
-    if (next === 'text' && !label.active) focusFrame();
+    setSelection(null);
+    if (next !== 'pen' && !label.active) focusFrame();
   };
   const step = (direction: 'undo' | 'redo') => {
     if (!idle || saveLock.current) return;
+    setSelection(null);
     ink.current?.step(direction);
     updateHistory();
   };
@@ -134,19 +138,26 @@ export function FrameMarkup({
       const active = root.current?.ownerDocument.activeElement;
       previousFocus.current =
         active instanceof HTMLElement && root.current?.contains(active) ? active : canvas.current;
-      setPaletteOpen(false);
+      setMenu(null);
       setConfirm(true);
     } else onClose();
   };
-  const closePalette = () => {
-    setPaletteOpen(false);
-    swatch.current?.focus(NO_SCROLL);
+  const closeMenu = () => {
+    root.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus(NO_SCROLL);
+    setMenu(null);
+  };
+  const removeSelected = () => {
+    if (!selection) return;
+    ink.current?.remove(selection.index);
+    setSelection(null);
+    updateHistory();
+    focusFrame();
   };
   const save = async () => {
     const controller = ink.current;
     if (!idle || !controller || saveLock.current || controller.drawing) return;
     saveLock.current = true;
-    setPaletteOpen(false);
+    setMenu(null);
     setSaving(true);
     setError('');
     let output: HTMLCanvasElement | undefined;
@@ -167,6 +178,53 @@ export function FrameMarkup({
     }
   };
 
+  const selectKey = (key: string, by: Point | null) => {
+    const controller = ink.current;
+    if (!controller) return false;
+    const { count } = controller;
+    if (key === 'Enter' && count) select(((selection?.index ?? count) + count - 1) % count);
+    else if (by && selection) {
+      controller.move(selection.index, by.x, by.y);
+      select(selection.index);
+      updateHistory();
+    } else return by !== null;
+    return true;
+  };
+  const placeKey = (key: string, by: Point | null) => {
+    if (by) {
+      setAnchor((point) => {
+        const { x, y } = point ?? target;
+        return { x: clamp(x + by.x, frame.width), y: clamp(y + by.y, frame.height) };
+      });
+    } else if (key !== 'Enter') return false;
+    else if (mode === 'text') openLabel(target, canvas.current!.getBoundingClientRect().width);
+    else {
+      ink.current?.add(shapeAt(frame, shape, target, color));
+      select((ink.current?.count ?? 0) - 1);
+      updateHistory();
+    }
+    return true;
+  };
+  const arrowKey = ({ key, shiftKey }: KeyboardEvent): Point | null => {
+    const fraction = shiftKey ? 0.05 : 0.01;
+    const x = Number(key === 'ArrowRight') - Number(key === 'ArrowLeft');
+    const y = Number(key === 'ArrowDown') - Number(key === 'ArrowUp');
+    return x || y ? { x: x * fraction * frame.width, y: y * fraction * frame.height } : null;
+  };
+  const canvasKey = (event: KeyboardEvent) => {
+    const by = arrowKey(event);
+    if (mode === 'select') return selectKey(event.key, by);
+    return (mode === 'text' || mode === 'shape') && placeKey(event.key, by);
+  };
+  const handleKey = (event: KeyboardEvent, handle: number) => {
+    const by = arrowKey(event);
+    if (!by || !selection || !idle) return;
+    event.preventDefault();
+    event.stopPropagation();
+    ink.current?.moveHandle(selection.index, handle, by.x, by.y);
+    select(selection.index);
+    updateHistory();
+  };
   const keyboard = (event: KeyboardEvent) => {
     if (event.isComposing || label.composing.current || event.keyCode === 229) {
       if (event.key === 'Escape') event.stopPropagation();
@@ -178,11 +236,13 @@ export function FrameMarkup({
       event.stopPropagation();
       if (saveLock.current) return;
       if (confirm) setConfirm(false);
-      else if (paletteOpen) closePalette();
+      else if (menu) closeMenu();
       else if (label.active) {
         label.reset();
         focusFrame();
-      } else if (!ink.current?.cancel()) requestClose();
+      } else if (ink.current?.cancel()) select(selection?.index ?? -1);
+      else if (selection) setSelection(null);
+      else requestClose();
       return;
     }
     if (!idle || saveLock.current) return;
@@ -205,37 +265,22 @@ export function FrameMarkup({
         return;
       }
     }
-    if (mode !== 'text' || event.target !== canvas.current || !canvas.current) return;
-    if (event.key === 'Enter') {
+    if (selection && (event.key === 'Delete' || event.key === 'Backspace')) {
       event.preventDefault();
       event.stopPropagation();
-      openLabel(target, canvas.current.getBoundingClientRect().width);
-    } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      removeSelected();
+      return;
+    }
+    if (event.target === canvas.current && canvasKey(event)) {
       event.preventDefault();
       event.stopPropagation();
-      const fraction = event.shiftKey ? 0.05 : 0.01;
-      setAnchor((point) => {
-        const start = point ?? target;
-        return {
-          x: clamp(
-            start.x +
-              fraction *
-                frame.width *
-                (Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft')),
-            frame.width,
-          ),
-          y: clamp(
-            start.y +
-              fraction *
-                frame.height *
-                (Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp')),
-            frame.height,
-          ),
-        };
-      });
     }
   };
 
+  const place = ({ x, y }: Point) => ({
+    left: `${(x * 100) / frame.width}%`,
+    top: `${(y * 100) / frame.height}%`,
+  });
   return (
     <section
       ref={root}
@@ -247,59 +292,26 @@ export function FrameMarkup({
         '--markup-frame-width': `${frame.width}px`,
         '--markup-frame-ratio': frame.width / frame.height,
         '--markup-ink': color,
+        '--markup-zoom': view.zoom,
       }}
       onKeyDown={keyboard}
       onPointerDown={(event) => {
         event.stopPropagation();
-        if (!palette.current?.contains(event.target as Node)) setPaletteOpen(false);
+        if (!(event.target as Element).closest('.frame-markup-popup')) setMenu(null);
       }}
       onPointerMove={(event) => event.stopPropagation()}
       onPointerUp={(event) => event.stopPropagation()}
       onDblClick={(event) => event.stopPropagation()}
-      onWheel={(event) => event.stopPropagation()}
+      onWheel={(event) => {
+        event.stopPropagation();
+        if (idle && (event.ctrlKey || event.metaKey)) view.wheel(event);
+      }}
     >
-      <div class="frame-markup-head" inert={confirm || undefined}>
-        <Icon name="edit" />
+      <div class="frame-markup-body" inert={confirm || undefined}>
         <span id={nameId} class="frame-markup-name" title={name}>
           {name}
         </span>
-        <div class="frame-markup-history" role="group" aria-label="Markup history">
-          <button
-            type="button"
-            ref={undoButton}
-            aria-label="Undo"
-            title="Undo"
-            aria-keyshortcuts="Control+Z Meta+Z"
-            disabled={!idle || !history.undo}
-            onClick={() => step('undo')}
-          >
-            <Icon name="steer" class="frame-markup-undo-icon" />
-          </button>
-          <button
-            type="button"
-            ref={redoButton}
-            aria-label="Redo"
-            title="Redo"
-            aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
-            disabled={!idle || !history.redo}
-            onClick={() => step('redo')}
-          >
-            <Icon name="steer" />
-          </button>
-        </div>
-        <button
-          type="button"
-          data-markup-focus={unavailable && !confirm ? '' : undefined}
-          aria-label="Close editor"
-          title="Close editor"
-          aria-disabled={saving || undefined}
-          onClick={requestClose}
-        >
-          <Icon name="close" />
-        </button>
-      </div>
-      <div inert={confirm || undefined}>
-        <div class="frame-markup-stage">
+        <div ref={stage} class="frame-markup-stage">
           <div class="frame-markup-bitmap">
             <canvas
               ref={canvas}
@@ -310,11 +322,16 @@ export function FrameMarkup({
               height={frame.height}
               tabIndex={idle ? 0 : -1}
               aria-label="Frozen frame"
-              aria-describedby={hintId}
               onPointerDown={(event) => {
                 if (!idle || saveLock.current) return;
-                if (mode === 'pen') ink.current?.begin(event, color);
-                else if (event.isPrimary && event.button === 0) {
+                if (mode === 'select') {
+                  const index = ink.current?.grab(event) ?? -1;
+                  select(index);
+                  if (index < 0) view.startPan(event);
+                } else if (mode !== 'text') {
+                  setSelection(null);
+                  ink.current?.begin(event, mode === 'shape' ? shape : mode, color);
+                } else if (event.isPrimary && event.button === 0) {
                   // Do not wait for a compatibility click: touch browsers can suppress it
                   // after a drag. Preserve the textarea's focus instead of focusing canvas.
                   event.preventDefault();
@@ -322,23 +339,65 @@ export function FrameMarkup({
                   if (box.width && box.height) openLabel(framePoint(event, box, frame), box.width);
                 }
               }}
-              onPointerMove={(event) => ink.current?.sample(event)}
-              onPointerUp={(event) => {
-                if (ink.current?.finish(event)) updateHistory();
+              onPointerMove={(event) => {
+                if (view.pan(event)) return;
+                ink.current?.sample(event);
+                if (selection && ink.current?.drawing) select(selection.index);
               }}
-              onPointerCancel={(event) => ink.current?.cancelPointer(event.pointerId)}
-              onLostPointerCapture={(event) => ink.current?.cancelPointer(event.pointerId)}
+              onPointerUp={(event) => {
+                view.endPan();
+                const editor = ink.current;
+                if (!editor?.drawing) return;
+                const changed = editor.finish(event);
+                if (changed) updateHistory();
+                if (mode === 'shape' && !selection)
+                  select(changed ? editor.count - 1 : editor.hit(event));
+              }}
+              onPointerCancel={(event) => {
+                view.endPan();
+                ink.current?.cancelPointer(event.pointerId);
+                if (selection) select(selection.index);
+              }}
+              onLostPointerCapture={(event) => {
+                view.endPan();
+                ink.current?.cancelPointer(event.pointerId);
+                if (selection) select(selection.index);
+              }}
             />
-            {mode === 'text' && !label.active && (
+            {(mode === 'text' || mode === 'shape') && !label.active && (
+              <span class="frame-markup-target" aria-hidden="true" style={place(target)} />
+            )}
+            {selection && !selection.handles.length && (
               <span
-                class="frame-markup-target"
+                class="frame-markup-selection"
                 aria-hidden="true"
                 style={{
-                  left: `${(target.x * 100) / frame.width}%`,
-                  top: `${(target.y * 100) / frame.height}%`,
+                  ...place(selection.box),
+                  width: `${(selection.box.width * 100) / frame.width}%`,
+                  height: `${(selection.box.height * 100) / frame.height}%`,
                 }}
               />
             )}
+            {selection?.handles.map((point, handle) => (
+              <button
+                key={handle}
+                type="button"
+                class="frame-markup-handle"
+                aria-label={
+                  selection.handles.length > 2
+                    ? `Move corner ${handle + 1}`
+                    : handle
+                      ? 'Move end'
+                      : 'Move start'
+                }
+                style={place(point)}
+                disabled={!idle}
+                onPointerDown={(event) => {
+                  if (!saveLock.current) ink.current?.grabHandle(event, selection.index, handle);
+                }}
+                onKeyDown={(event) => handleKey(event, handle)}
+              />
+            ))}
             <div
               ref={label.entry}
               class="frame-markup-label"
@@ -349,7 +408,6 @@ export function FrameMarkup({
               <textarea
                 ref={label.textarea}
                 aria-label="Frame label"
-                aria-describedby={hintId}
                 rows={1}
                 maxLength={90}
                 autoComplete="off"
@@ -366,92 +424,73 @@ export function FrameMarkup({
             </div>
           </div>
         </div>
-        <div class="frame-markup-tools" role="group" aria-label="Markup tools">
-          <div class="frame-markup-mode" role="group" aria-label="Drawing mode">
-            <button
-              type="button"
-              aria-pressed={mode === 'pen'}
-              disabled={!idle}
-              onClick={() => setTool('pen')}
-            >
-              <Icon name="edit" />
-              Pen
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === 'text'}
-              disabled={!idle}
-              onClick={() => setTool('text')}
-            >
-              <Icon name="type" />
-              Text
-            </button>
-          </div>
-          <div class="frame-markup-palette" ref={palette}>
-            <button
-              type="button"
-              ref={swatch}
-              class="frame-markup-swatch"
-              title="Choose ink colour"
-              aria-label={`Ink colour: ${colorName}`}
-              aria-expanded={paletteOpen}
-              aria-controls={colorsId}
-              disabled={!idle}
-              onClick={() => setPaletteOpen(!paletteOpen)}
-            />
-            <div
-              id={colorsId}
-              class="frame-markup-colors"
-              role="group"
-              aria-label="Ink colours"
-              hidden={!paletteOpen}
-            >
-              {INKS.map((choice, index) => (
-                <button
-                  key={choice.name}
-                  type="button"
-                  class="frame-markup-swatch"
-                  style={{ '--markup-ink': choice.color }}
-                  aria-label={`${choice.name} ink`}
-                  title={`${choice.name} ink`}
-                  aria-pressed={inkIndex === index}
-                  onClick={() => {
-                    setInkIndex(index);
-                    closePalette();
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          {label.active && (
-            <button
-              type="button"
-              disabled={!idle}
-              onClick={() => {
-                commitLabel();
-                focusFrame();
-              }}
-            >
-              Done
-            </button>
-          )}
+        <MarkupToolbar
+          tool={mode}
+          shape={shape}
+          inkIndex={inkIndex}
+          menu={menu}
+          disabled={!idle}
+          onTool={setTool}
+          onMenu={setMenu}
+          onShape={(choice) => {
+            setShape(choice);
+            setMenu(null);
+            focusFrame();
+          }}
+          onInk={(index) => {
+            setInkIndex(index);
+            closeMenu();
+          }}
+        >
+          <span class="frame-markup-divider" />
+          <ToolButton
+            ref={undoButton}
+            label="Undo"
+            icon="undo"
+            aria-keyshortcuts="Control+Z Meta+Z"
+            disabled={!idle || !history.undo}
+            onClick={() => step('undo')}
+          />
+          <ToolButton
+            ref={redoButton}
+            label="Redo"
+            icon="redo"
+            aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+            disabled={!idle || !history.redo}
+            onClick={() => step('redo')}
+          />
           <button
             type="button"
-            class="frame-markup-add"
+            class="frame-markup-save"
             disabled={unavailable}
             aria-disabled={saving || undefined}
             onClick={() => void save()}
           >
-            <Icon name="add" />
-            {saving ? 'Adding…' : 'Add to draft'}
+            Save
           </button>
-          <span id={hintId} class="frame-markup-hint">
-            {label.active
-              ? 'Enter to place. Shift+Enter for a new line. Escape to cancel the label.'
-              : mode === 'pen'
-                ? 'Draw on this copy with a finger, pen, or mouse.'
-                : 'Tap a spot, or use the arrow keys and Enter.'}
-          </span>
+          <ToolButton
+            data-markup-focus={unavailable && !confirm ? '' : undefined}
+            label="Close editor"
+            icon="close"
+            title="Close"
+            aria-disabled={saving || undefined}
+            onClick={requestClose}
+          />
+        </MarkupToolbar>
+        <div class="frame-markup-zoom" role="group" aria-label="Zoom">
+          <ToolButton
+            label="Zoom out"
+            icon="minus"
+            disabled={!idle || !view.canZoomOut}
+            onClick={() => view.zoomBy(1 / 1.5)}
+          />
+          <span aria-live="polite">{Math.round(view.zoom * 100)}%</span>
+          <ToolButton
+            label="Zoom in"
+            icon="add"
+            disabled={!idle || !view.canZoomIn}
+            onClick={() => view.zoomBy(1.5)}
+          />
         </div>
       </div>
       {saving && (

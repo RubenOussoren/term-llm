@@ -1,0 +1,258 @@
+.image-comments {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-local-control);
+  pointer-events: none;
+}
+
+.image-comments :is(button, form) {
+  pointer-events: auto;
+}
+
+.image-comments-stage {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+}
+
+.image-comment-pin {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  transform: translateY(-100%);
+  border: 1.5px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  background: var(--viewer-accent);
+  color: #fff;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 45%);
+  cursor: pointer;
+}
+
+.image-comment-pin.active {
+  z-index: 1;
+}
+
+.image-comment-pin:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.image-comment-target {
+  z-index: 2;
+}
+
+.image-comments .image-comment-target:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.image-comment-form:not([hidden]) {
+  position: absolute;
+  z-index: var(--z-local-popover);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.25rem;
+  width: min(20rem, calc(100% - 1rem));
+  box-sizing: border-box;
+  padding: 0.25rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-2xl);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-strong);
+}
+
+.image-comment-form textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 8rem;
+  box-sizing: border-box;
+  padding: 0.5rem 0.25rem 0.5rem 0.75rem;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.image-comment-form p {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0 0.75rem 0.25rem;
+  color: var(--error-text);
+  font-size: 0.8125rem;
+}
+
+.image-comment-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.image-comment-action svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.image-comment-action:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.image-comment-action.recording {
+  color: var(--danger);
+}
+
+.image-comment-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.image-comments .image-comment-save,
+.image-comments .image-comment-save:hover:not(:disabled) {
+  background: var(--viewer-accent);
+  color: #fff;
+}
+
+.image-comments .image-comment-save:disabled {
+  background: var(--surface-3);
+  color: var(--text-muted);
+}
+
+.image-comment-action:focus-visible {
+  outline: 2px solid var(--viewer-accent);
+  outline-offset: 1px;
+}
+
+.image-comment-bar {
+  bottom: calc(var(--safe-bottom) + 0.875rem);
+  width: fit-content;
+  max-width: calc(100% - var(--safe-left) - var(--safe-right) - 1.5rem);
+  box-sizing: border-box;
+  margin-inline: auto;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--viewer-shadow);
+  pointer-events: auto;
+}
+
+.image-comment-status {
+  padding-inline: 0.75rem 0.5rem;
+  color: var(--text);
+  font-size: 0.875rem;
+  line-height: 1.25;
+}
+
+.image-comment-status:empty {
+  display: none;
+}
+
+.image-comment-button {
+  min-height: 32px;
+  padding-inline: 0.875rem;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+  color: #fff;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.image-comment-button.primary {
+  background: var(--viewer-accent);
+  color: #fff;
+}
+
+.image-comment-button.danger {
+  background: #b91c1c;
+}
+
+.image-comment-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.image-comment-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.image-comment-error {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0.25rem 0.75rem;
+  color: #fca5a5;
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+.lightbox:has(> .image-comments) .lightbox-view-controls {
+  bottom: calc(var(--safe-bottom) + 4.5rem);
+}
+
+.lightbox:has(> .image-comments)
+  .lightbox-actions
+  > :not(.lightbox-name, .lightbox-zoom-controls, .close-button) {
+  display: none;
+}
+
+@media (any-hover: hover) and (any-pointer: fine) {
+  .lightbox:has(> .image-comments) .lightbox-content img {
+    cursor:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28'%3E%3Cpath d='M1.5 26.5V14A12.5 12.5 0 1 1 14 26.5Z' fill='%230a66d0' stroke='white' stroke-width='1.5'/%3E%3C/svg%3E")
+        1 27,
+      crosshair;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .image-comment-action,
+  .image-comment-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .image-comment-form textarea {
+    font-size: 1rem;
+    padding-block: 0.75rem;
+  }
+
+  .image-comment-pin::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+@media (width <= 640px) {
+  .image-comment-status:not(:empty) {
+    flex: 1;
+  }
+}

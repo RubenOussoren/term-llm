@@ -1,19 +1,29 @@
-export type Point = { x: number; y: number };
-export type Size = { width: number; height: number };
-export type TextLane = Point & { width: number; font: number; pad: number; leading: number };
-export type TextMark = TextLane & { type: 'text'; color: string; lines: string[] };
-type Stroke = { type: 'pen'; color: string; width: number; points: Point[] };
-type Mark = Stroke | TextMark;
+import {
+  clamp,
+  constrain,
+  frameUnit,
+  handles,
+  markBox,
+  moved,
+  paintDot,
+  paintMark,
+  paintSegment,
+  reshaped,
+  touches,
+  type Box,
+  type Mark,
+  type Point,
+  type Shape,
+  type ShapeMark,
+  type Size,
+  type Stroke,
+} from './frame-marks';
 
-export const LABEL_BACKGROUND = '#020405d9';
-
-export function frameUnit({ width, height }: Size) {
-  return Math.max(0.4, Math.min(width / 960, height / 480));
-}
-
-export function clamp(value: number, max: number) {
-  return Math.max(0, Math.min(value, max));
-}
+export type DragTool = 'pen' | 'eraser' | Shape;
+type Gesture = {
+  sample: (event: PointerEvent, bounds: DOMRect) => void;
+  result: () => Mark[];
+};
 
 export function framePoint(
   event: Pick<MouseEvent, 'clientX' | 'clientY'>,
@@ -34,74 +44,6 @@ function copyBitmap(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement) {
   ctx.restore();
 }
 
-function paintDot(ctx: CanvasRenderingContext2D, mark: Stroke) {
-  const { x, y } = mark.points[0];
-  ctx.lineCap = 'round';
-  ctx.lineWidth = mark.width;
-  ctx.strokeStyle = ctx.fillStyle = mark.color;
-  ctx.beginPath();
-  ctx.arc(x, y, mark.width / 2, 0, 2 * Math.PI);
-  ctx.fill();
-}
-
-// Live and history replay use the same segments, each ending at the latest sample.
-// Limit the incoming tangent so tight turns don't overshoot.
-function paintSegment(ctx: CanvasRenderingContext2D, points: Point[], i: number, next: Point) {
-  const point = points[i];
-  const previous = points[i - 1] ?? point;
-  const dx = next.x - point.x;
-  const dy = next.y - point.y;
-  const vx = point.x - previous.x;
-  const vy = point.y - previous.y;
-  const distance = Math.hypot(dx, dy);
-  const priorDistance = Math.hypot(vx, vy);
-  const tangent = priorDistance
-    ? (Math.min(distance, priorDistance) *
-        Math.max(0, (dx * vx + dy * vy) / (distance * priorDistance))) /
-      (3 * priorDistance)
-    : 0;
-  ctx.beginPath();
-  ctx.moveTo(point.x, point.y);
-  ctx.bezierCurveTo(
-    point.x + vx * tangent,
-    point.y + vy * tangent,
-    next.x - dx / 3,
-    next.y - dy / 3,
-    next.x,
-    next.y,
-  );
-  ctx.stroke();
-}
-
-function paintText(ctx: CanvasRenderingContext2D, mark: TextMark) {
-  const { x, y, font, pad, leading, lines, width, color } = mark;
-  const nominalHeight = 2 * pad + leading * lines.length;
-  // Don't move the writing lane during input. If wrapped text runs past the
-  // edge, move it up only at commit, and only as far as needed. A label taller
-  // than the bitmap also needs to shrink to retain every line.
-  const fit = Math.min(1, ctx.canvas.height / nominalHeight);
-  const h = nominalHeight * fit;
-  const top = clamp(y, ctx.canvas.height - h);
-  ctx.font = `600 ${font * fit}px system-ui, sans-serif`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.direction = 'ltr';
-  // The textarea and canvas can measure the same glyph slightly differently.
-  // Keep the whole line on its contrast backing even for very narrow frames.
-  const inset = Math.min(pad * fit, width / 4);
-  const inner = Math.min(
-    width - 2 * inset,
-    Math.max(...lines.map((line) => ctx.measureText(line).width)),
-  );
-  const w = inner + 2 * inset;
-  ctx.fillStyle = LABEL_BACKGROUND;
-  ctx.fillRect(x, top, w, h);
-  ctx.fillStyle = color;
-  lines.forEach((line, i) =>
-    ctx.fillText(line, x + inset, top + fit * (pad + leading * (i + 0.5)), inner),
-  );
-}
-
 /** Local drawing/history state. The source is only ever read. */
 export function createFrameInk(frame: HTMLCanvasElement, surface: HTMLCanvasElement) {
   const committed = surface.ownerDocument.createElement('canvas');
@@ -110,111 +52,223 @@ export function createFrameInk(frame: HTMLCanvasElement, surface: HTMLCanvasElem
   const brush = surface.getContext('2d');
   const cache = committed.getContext('2d');
   if (!brush || !cache) throw new Error('Could not open the drawing surface.');
-  const marks: Mark[] = [];
-  const undone: Mark[] = [];
-  let active: { pointer: number; mark: Stroke } | undefined;
+  let marks: Mark[] = [];
+  let shown = marks;
+  const past: Mark[][] = [];
+  let future: Mark[][] = [];
+  let active: { pointer: number; gesture: Gesture } | undefined;
 
   const release = () => {
-    const stroke = active;
+    const pointer = active?.pointer;
     active = undefined;
-    if (stroke && surface.hasPointerCapture?.(stroke.pointer)) {
-      surface.releasePointerCapture(stroke.pointer);
-    }
-    return stroke;
+    if (pointer !== undefined && surface.hasPointerCapture?.(pointer))
+      surface.releasePointerCapture(pointer);
   };
   const cancel = () => {
-    if (!release()) return false;
+    if (!active) return false;
+    release();
+    shown = marks;
     copyBitmap(brush, committed);
     return true;
   };
-  const remember = (mark: Mark) => {
-    marks.push(mark);
-    undone.length = 0;
-    copyBitmap(cache, surface);
-  };
-  const replay = () => {
-    release();
+  const paint = (next: Mark[]) => {
+    shown = next;
     copyBitmap(brush, frame);
-    for (const mark of marks) {
-      if (mark.type === 'text') {
-        paintText(brush, mark);
-      } else {
-        paintDot(brush, mark);
-        for (let i = 1; i < mark.points.length; i++)
-          paintSegment(brush, mark.points, i - 1, mark.points[i]);
-      }
-    }
+    for (const mark of next) paintMark(brush, mark);
+  };
+  const record = (next: Mark[]) => {
+    past.push(marks);
+    future = [];
+    marks = shown = next;
     copyBitmap(cache, surface);
   };
+  const change = (next: Mark[]) => {
+    cancel();
+    paint(next);
+    record(next);
+  };
+
+  const samples = (event: PointerEvent, bounds: DOMRect) =>
+    [...(event.getCoalescedEvents?.() ?? []), event].map((e) => framePoint(e, bounds, frame));
+
+  const drawStroke = (color: string, width: number, from: Point): Gesture => {
+    const mark: Stroke = { type: 'pen', color, width, points: [from] };
+    paintDot(brush, mark);
+    return {
+      sample(event, bounds) {
+        for (const point of samples(event, bounds)) {
+          const i = mark.points.length - 1;
+          if (mark.points[i].x === point.x && mark.points[i].y === point.y) continue;
+          paintSegment(brush, mark.points, i, point);
+          mark.points.push(point);
+        }
+      },
+      result: () => [...marks, mark],
+    };
+  };
+  const drawShape = (
+    shape: Shape,
+    color: string,
+    width: number,
+    from: Point,
+    shortest: number,
+  ): Gesture => {
+    let mark: ShapeMark = { type: 'shape', shape, color, width, from, to: from };
+    return {
+      sample(event, bounds) {
+        const to = framePoint(event, bounds, frame);
+        mark = { ...mark, to: event.shiftKey ? constrain(shape, from, to) : to };
+        copyBitmap(brush, committed);
+        paintMark(brush, mark);
+      },
+      result: () =>
+        Math.hypot(mark.to.x - from.x, mark.to.y - from.y) < shortest ? marks : [...marks, mark],
+    };
+  };
+  const erase = (reach: number): Gesture => ({
+    sample(event, bounds) {
+      const points = samples(event, bounds);
+      const kept = shown.filter(
+        (mark) => !points.some((point) => touches(brush, mark, point, reach)),
+      );
+      if (kept.length !== shown.length) paint(kept);
+    },
+    result: () => shown,
+  });
+  const edit = (index: number, change: (mark: Mark) => Mark) =>
+    marks.map((mark, i) => (i === index ? change(mark) : mark));
+  const adjust = (
+    index: number,
+    from: Point,
+    change: (mark: Mark, to: Point, even: boolean) => Mark,
+  ): Gesture => ({
+    sample(event, bounds) {
+      const to = framePoint(event, bounds, frame);
+      const still = to.x === from.x && to.y === from.y;
+      paint(still ? marks : edit(index, (mark) => change(mark, to, event.shiftKey)));
+    },
+    result: () => shown,
+  });
+
   const sample = (event: PointerEvent) => {
     if (active?.pointer !== event.pointerId) return;
-    const box = surface.getBoundingClientRect();
-    if (!box.width || !box.height) return;
-    const points = active.mark.points;
-    for (const e of [...(event.getCoalescedEvents?.() ?? []), event]) {
-      const point = framePoint(e, box, frame);
-      const i = points.length - 1;
-      if (points[i].x === point.x && points[i].y === point.y) continue;
-      paintSegment(brush, points, i, point);
-      points.push(point);
-    }
+    const bounds = surface.getBoundingClientRect();
+    if (bounds.width && bounds.height) active.gesture.sample(event, bounds);
   };
-  replay();
+  const reachOf = (event: PointerEvent, scale: number) =>
+    (event.pointerType === 'touch' ? 14 : 7) * scale;
+  const start = (event: PointerEvent, create: (point: Point, scale: number) => Gesture) => {
+    if (active || !event.isPrimary || event.button !== 0) return;
+    const bounds = surface.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const gesture = create(framePoint(event, bounds, frame), frame.width / bounds.width);
+    surface.setPointerCapture?.(event.pointerId);
+    active = { pointer: event.pointerId, gesture };
+  };
+  const hit = (event: PointerEvent) => {
+    const bounds = surface.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return -1;
+    const point = framePoint(event, bounds, frame);
+    const reach = reachOf(event, frame.width / bounds.width);
+    let index = marks.length - 1;
+    while (index >= 0 && !touches(brush, marks[index], point, reach)) index--;
+    return index;
+  };
+  paint(marks);
+  copyBitmap(cache, surface);
 
   return {
+    hit,
     get canUndo() {
-      return marks.length > 0;
+      return past.length > 0;
     },
     get canRedo() {
-      return undone.length > 0;
+      return future.length > 0;
     },
     get drawing() {
       return active !== undefined;
     },
-    begin(event: PointerEvent, color: string) {
-      if (active || !event.isPrimary || event.button !== 0) return;
-      const box = surface.getBoundingClientRect();
-      if (!box.width || !box.height) return;
-      // Keep a fine CSS-pixel minimum when a frame is displayed below its native size.
-      const width = Math.max(
-        3 * frameUnit(frame),
-        ((event.pointerType === 'touch' ? 1.75 : 1.25) * frame.width) / box.width,
+    get count() {
+      return marks.length;
+    },
+    outline(index: number): { box: Box; handles: Point[] } | undefined {
+      const mark = shown[index];
+      return mark && { box: markBox(brush, mark), handles: handles(mark) };
+    },
+    grab(event: PointerEvent): number {
+      const index = hit(event);
+      if (index >= 0)
+        start(event, (point) =>
+          adjust(index, point, (mark, to) => moved(mark, to.x - point.x, to.y - point.y)),
+        );
+      return index;
+    },
+    grabHandle(event: PointerEvent, index: number, handle: number) {
+      const at = marks[index] && handles(marks[index])[handle];
+      if (!at) return;
+      start(event, (grabbed) =>
+        adjust(index, grabbed, (mark, to, even) =>
+          reshaped(mark, handle, { x: at.x + to.x - grabbed.x, y: at.y + to.y - grabbed.y }, even),
+        ),
       );
-      surface.setPointerCapture?.(event.pointerId);
-      active = {
-        pointer: event.pointerId,
-        mark: { type: 'pen', color, width, points: [framePoint(event, box, frame)] },
-      };
-      paintDot(brush, active.mark);
+    },
+    begin(event: PointerEvent, tool: DragTool, color: string) {
+      start(event, (point, scale) => {
+        if (tool === 'eraser') return erase(reachOf(event, scale));
+        const width = Math.max(
+          3 * frameUnit(frame),
+          (event.pointerType === 'touch' ? 1.75 : 1.25) * scale,
+        );
+        return tool === 'pen'
+          ? drawStroke(color, width, point)
+          : drawShape(tool, color, width * 1.6, point, 4 * scale);
+      });
+      if (tool === 'eraser') sample(event);
     },
     sample,
     finish(event: PointerEvent) {
       if (active?.pointer !== event.pointerId) return false;
       sample(event);
-      const mark = active.mark;
+      const next = active.gesture.result();
+      if (next === marks) {
+        cancel();
+        return false;
+      }
       release();
-      remember(mark);
+      record(next);
       return true;
     },
     cancelPointer(pointer: number) {
       if (active?.pointer === pointer) cancel();
     },
     cancel,
-    addText(mark: TextMark) {
-      cancel();
-      paintText(brush, mark);
-      remember(mark);
+    add(mark: Mark) {
+      change([...marks, mark]);
+    },
+    move(index: number, dx: number, dy: number) {
+      change(edit(index, (mark) => moved(mark, dx, dy)));
+    },
+    moveHandle(index: number, handle: number, dx: number, dy: number) {
+      change(
+        edit(index, (mark) => {
+          const { x, y } = handles(mark)[handle];
+          return reshaped(mark, handle, { x: x + dx, y: y + dy }, false);
+        }),
+      );
+    },
+    remove(index: number) {
+      change(marks.filter((_, i) => i !== index));
     },
     step(direction: 'undo' | 'redo') {
-      const from = direction === 'undo' ? marks : undone;
-      const to = direction === 'undo' ? undone : marks;
-      const mark = from.pop();
-      if (!mark) {
-        cancel();
-        return;
-      }
-      to.push(mark);
-      replay();
+      cancel();
+      const from = direction === 'undo' ? past : future;
+      const to = direction === 'undo' ? future : past;
+      const next = from.pop();
+      if (!next) return;
+      to.push(marks);
+      marks = next;
+      paint(marks);
+      copyBitmap(cache, surface);
     },
     snapshot() {
       const result = surface.ownerDocument.createElement('canvas');

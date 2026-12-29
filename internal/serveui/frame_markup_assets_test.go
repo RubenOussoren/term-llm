@@ -28,21 +28,36 @@ func TestFrameMarkupLoadsOnlyOnIntent(t *testing.T) {
 	if !lazy.IsDynamicEntry || len(lazy.CSS) != 1 {
 		t.Fatalf("expected lazy markup JS with its own CSS; got %+v", lazy)
 	}
+	reaches := func(from chunk, target string) bool {
+		return slices.Contains(from.DynamicImports, target) || slices.ContainsFunc(from.Imports, func(key string) bool {
+			return slices.Contains(graph[key].DynamicImports, target)
+		})
+	}
 	const screenshot = "src/components/frame-markup/screenshot-preflight.ts"
 	manual := graph[screenshot]
-	if !manual.IsDynamicEntry || !slices.Contains(lazy.DynamicImports, screenshot) || slices.Contains(lazy.Imports, screenshot) {
+	if !manual.IsDynamicEntry || !reaches(lazy, screenshot) || slices.Contains(lazy.Imports, screenshot) {
 		t.Fatal("manual screenshot validation must stay behind file selection")
 	}
 	const export = "src/components/frame-markup/encode-marked-frame.ts"
 	encoder := graph[export]
-	if !encoder.IsDynamicEntry || !slices.Contains(lazy.DynamicImports, export) || slices.Contains(lazy.Imports, export) {
+	if !encoder.IsDynamicEntry || !reaches(lazy, export) || slices.Contains(lazy.Imports, export) {
 		t.Fatal("PNG export must stay behind Add to draft")
 	}
+	comments := graph["src/components/image-comments/ImageComments.tsx"]
+	if !comments.IsDynamicEntry || len(comments.CSS) != 1 {
+		t.Fatalf("expected lazy image comments with their own CSS; got %+v", comments)
+	}
+	still := graph["src/components/image-comments/video-still.ts"]
+	if !still.IsDynamicEntry {
+		t.Fatal("video frame capture must stay behind Comment")
+	}
 	markers := map[string][]byte{
-		lazy.File:    []byte("term-llm:render-viewport"),
-		lazy.CSS[0]:  []byte(".frame-markup-canvas"),
-		manual.File:  []byte("image/webp"),
-		encoder.File: []byte("PNG encoding failed."),
+		comments.File:   []byte("Click on the image to add comments"),
+		comments.CSS[0]: []byte(".image-comment-pin"),
+		lazy.File:       []byte("frame-markup-save"),
+		lazy.CSS[0]:     []byte(".frame-markup-canvas"),
+		manual.File:     []byte("image/webp"),
+		encoder.File:    []byte("PNG encoding failed."),
 	}
 	for asset, marker := range markers {
 		data, err := StaticAsset("dist/" + asset)

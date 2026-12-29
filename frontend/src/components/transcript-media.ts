@@ -6,7 +6,7 @@ import type { Message } from '../domain/types';
 import type { AppStore, LightboxItem } from '../stores/app-store';
 import { composerOpen } from './composer-open';
 import { startFrameMarkup } from './frame-markup-launcher';
-import { iconElement } from './Icon';
+import { iconElement, type IconName } from './Icon';
 
 type RowPin = { id: string; inline: boolean } | null;
 const pins = new WeakMap<AppStore, Signal<RowPin>>();
@@ -102,22 +102,47 @@ export function mediaWindowLimit(store: AppStore, messages: Message[], limit: nu
   return Math.max(limit, turns);
 }
 
+function mediaButton(
+  className: string,
+  title: string,
+  icon: IconName,
+  onClick: () => void,
+  label = '',
+): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.append(iconElement(icon));
+  if (label) button.append(Object.assign(document.createElement('span'), { textContent: label }));
+  button.onclick = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onClick();
+  };
+  return button;
+}
+
 export function mediaMarkupButton(
   store: AppStore,
   target: Omit<Parameters<typeof startFrameMarkup>[1], 'trigger'>,
   className = 'icon-btn frame-markup-pencil',
+  label = '',
 ): HTMLButtonElement {
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = className;
-  trigger.title = `Mark up ${target.source instanceof HTMLIFrameElement ? 'preview' : target.source instanceof HTMLVideoElement ? 'video' : 'image'}`;
-  trigger.setAttribute('aria-label', trigger.title);
-  trigger.append(iconElement('edit'));
-  trigger.onclick = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    launchMediaMarkup(store, { ...target, trigger });
-  };
+  const kind =
+    target.source instanceof HTMLIFrameElement
+      ? 'preview'
+      : target.source instanceof HTMLVideoElement
+        ? 'video'
+        : 'image';
+  const trigger = mediaButton(
+    className,
+    `Mark up ${kind}`,
+    label ? 'scribble' : 'edit',
+    () => launchMediaMarkup(store, { ...target, trigger }),
+    label,
+  );
   return trigger;
 }
 
@@ -207,6 +232,7 @@ export function openMediaGallery(
   src: string,
   type: LightboxItem['type'],
   markableName?: string,
+  commentAt?: number,
 ): void {
   const items = [...document.querySelectorAll<HTMLElement>('.message-image-button')].flatMap(
     (node) => {
@@ -221,5 +247,16 @@ export function openMediaGallery(
     items.push(item);
     index = items.length - 1;
   }
-  store.lightbox.value = { ...items[index], items, index };
+  store.lightbox.value = { ...items[index], items, index, commentAt };
+}
+
+export function videoCommentButton(
+  store: AppStore,
+  video: HTMLVideoElement,
+  name: string,
+): HTMLButtonElement {
+  return mediaButton('icon-btn video-comment', 'Comment on video', 'point-at', () => {
+    video.pause();
+    openMediaGallery(store, video.currentSrc || video.src, 'video', name, video.currentTime);
+  });
 }

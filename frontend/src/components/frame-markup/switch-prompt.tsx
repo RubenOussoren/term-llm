@@ -14,7 +14,9 @@ export function switchPrompt(
   host.setAttribute('role', 'group');
   host.setAttribute('aria-label', message);
   // Keep both preview toolbars and the compact inline video controls intact.
-  const toolbar = trigger.closest('.lightbox-actions, .html-preview-header, .inline-video-actions');
+  const toolbar = trigger.closest(
+    '.lightbox-view-controls, .html-preview-header, .inline-video-actions',
+  );
   const viewer = trigger.closest<HTMLElement>('dialog, .lightbox');
   if (viewer?.classList.contains('lightbox')) toolbar?.append(host);
   else (toolbar ?? trigger).after(host);
@@ -25,11 +27,13 @@ export function switchPrompt(
     blocked.push(element);
   };
   if (viewer && toolbar?.parentElement === viewer) {
-    for (const element of viewer.children)
-      if (element !== host && element !== toolbar) block(element);
-    for (const element of toolbar.children)
-      if (element !== host && !element.contains(trigger) && !element.matches('.close-button'))
-        block(element);
+    const usable = [host, trigger, viewer.querySelector('.close-button')];
+    const blockAround = (parent: Element) => {
+      for (const element of parent.children)
+        if (!usable.some((item) => element.contains(item))) block(element);
+    };
+    blockAround(viewer);
+    viewer.querySelectorAll('.lightbox-toolbar').forEach(blockAround);
   }
   const listeners = new AbortController();
   const options = { signal: listeners.signal };

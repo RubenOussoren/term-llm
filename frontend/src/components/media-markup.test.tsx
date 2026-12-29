@@ -246,8 +246,9 @@ describe('media markup entry points', () => {
       expect(within(actions).getByRole('link', { name: 'Download video' })).toBe(download);
       expect(download).toHaveFocus();
       if (linkedUploads)
-        expect(within(actions).getByRole('button', { name: 'Mark up video' })).toBeVisible();
-      else expect(within(actions).queryByRole('button', { name: 'Mark up video' })).toBeNull();
+        for (const name of ['Mark up video', 'Comment on video'])
+          expect(within(actions).getByRole('button', { name })).toBeVisible();
+      else expect(within(actions).queryAllByRole('button')).toHaveLength(0);
     }
   });
 
@@ -504,6 +505,7 @@ describe('media markup entry points', () => {
     store.lightbox.value = {
       src: '/ui/images/one.png',
       type: 'image',
+      onRemove: vi.fn(),
       items: [
         { key: 'one', src: '/ui/images/one.png', name: 'One', type: 'image' },
         { key: 'two', src: '/ui/images/two.png', name: 'Two', type: 'image' },
@@ -519,7 +521,7 @@ describe('media markup entry points', () => {
     const close = controls.getByRole('button', { name: 'Close' });
     const backdrop = controls.getByRole('button', { name: 'Close media preview' });
     const next = controls.getByRole('button', { name: 'Next media' });
-    const request = controls.getByRole('button', { name: 'Expand' });
+    const request = controls.getByRole('button', { name: 'Mark up image' });
     const discard = vi.fn();
     let choice: ReturnType<typeof switchPrompt>;
     const keep = vi.fn(() => choice.remove());
@@ -538,8 +540,8 @@ describe('media markup entry points', () => {
     expect(keep).not.toHaveBeenCalled();
     expect(discard).not.toHaveBeenCalled();
     fireEvent.keyDown(stay, { key: 'Tab' });
-    expect(request).toHaveFocus();
-    fireEvent.keyDown(request, { key: 'Tab', shiftKey: true });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
     expect(stay).toHaveFocus();
     close.focus();
     fireEvent.keyDown(close, { key: 'Escape' });

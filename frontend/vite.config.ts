@@ -114,6 +114,7 @@ export default defineConfig({
                 )
                   return 'conversation-domain';
                 if (
+                  id.includes('vite/preload-helper') ||
                   id.includes('/node_modules/preact/') ||
                   id.includes('/node_modules/@preact/signals/') ||
                   id.includes('/node_modules/marked/') ||

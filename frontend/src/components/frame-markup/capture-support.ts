@@ -80,6 +80,8 @@ export function markedName(name: string, suffix = ''): string {
   return `${shortStem || 'frame'}${suffix}-marked.png`;
 }
 
+export const unmarkedName = (name: string) => name.replace(/-marked(?=\.png$)/, '');
+
 /** Stop awaiting (and drop our listener) even when a browser operation can't be canceled. */
 export function awaitCapture<T>(
   task: Promise<T>,

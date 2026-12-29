@@ -3,7 +3,12 @@ import { formatFileLocation } from '../domain/file-links';
 import { iconHTML } from './Icon';
 import { StoreContext } from '../app/context';
 import type { AppStore } from '../stores/app-store';
-import { canMarkMedia, mediaMarkupButton, syncPreviewMarkup } from './transcript-media';
+import {
+  canMarkMedia,
+  mediaMarkupButton,
+  syncPreviewMarkup,
+  videoCommentButton,
+} from './transcript-media';
 import { copyText } from '../platform/clipboard';
 import {
   useCallback,
@@ -232,13 +237,15 @@ class AssistantStreamRenderer {
   private syncMarkupButtons(root: HTMLElement): void {
     for (const anchor of root.querySelectorAll<HTMLElement>('[data-frame-markup-reference]')) {
       const actions = anchor.querySelector(':scope > .inline-video-actions') || anchor;
-      const button = actions.querySelector(':scope > .frame-markup-pencil');
+      const buttons = actions.querySelectorAll(
+        ':scope > :is(.frame-markup-pencil, .video-comment)',
+      );
       if (!this.markupStore) {
-        button?.remove();
+        buttons.forEach((button) => button.remove());
         continue;
       }
       // A linked image keeps its link/gallery semantics; mark it in the viewer.
-      if (button || anchor.closest('a')) continue;
+      if (buttons.length || anchor.closest('a')) continue;
       const source = anchor.querySelector<HTMLImageElement | HTMLVideoElement>(
         ':scope > img, :scope > video',
       );
@@ -246,6 +253,8 @@ class AssistantStreamRenderer {
       if (!source || !media) continue;
       const name =
         media.name || source.getAttribute('alt') || source.getAttribute('aria-label') || 'Media';
+      if (source instanceof HTMLVideoElement)
+        actions.prepend(videoCommentButton(this.markupStore, source, name));
       actions.prepend(mediaMarkupButton(this.markupStore, { source, name, anchor }));
     }
   }

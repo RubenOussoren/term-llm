@@ -2,7 +2,6 @@
 import {
   awaitCapture,
   drawFrame,
-  markedName,
   maxPngBytes,
   releaseCanvas,
   scaledSize,
@@ -42,7 +41,7 @@ export async function exportFrame(
       signal.throwIfAborted();
       if (canvas.width !== width || canvas.height !== height)
         throw new Error('The marked frame changed while it was being exported.');
-      if (blob.size <= budget) return new File([blob], markedName(name), { type: 'image/png' });
+      if (blob.size <= budget) return new File([blob], name, { type: 'image/png' });
       if (attempt === 3) break;
       const size = scaledSize(
         output.width,

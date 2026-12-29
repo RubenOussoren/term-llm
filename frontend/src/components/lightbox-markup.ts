@@ -41,7 +41,8 @@ export function mountLightboxMarkup(
           });
         },
       },
-      'lightbox-btn',
+      'lightbox-btn lightbox-tool',
+      'Markup',
     ),
   );
 }

@@ -112,6 +112,7 @@ export interface LightboxState {
   ownsObjectURL?: boolean;
   items?: LightboxItem[];
   index?: number;
+  commentAt?: number;
   onRemove?: (item: LightboxItem) => void;
   fallbackFocus?: () => HTMLElement | null;
 }

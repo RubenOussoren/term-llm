@@ -24,6 +24,10 @@
   z-index: var(--z-local-control);
 }
 
+.message-body:has(.frame-markup-host) {
+  overflow-x: clip;
+}
+
 .frame-markup-inline[data-frame-markup-hidden] {
   width: 100%;
   vertical-align: top;
@@ -84,18 +88,81 @@
 
 .lightbox > .frame-markup-host {
   position: absolute;
+  inset: 0;
   z-index: var(--z-local-control);
-  width: min(100%, 64rem);
-  max-height: 100%;
-  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.lightbox:has(> .frame-markup-host) .lightbox-toolbar {
+.lightbox > .frame-markup-host > .frame-markup-notice {
+  max-width: calc(100% - 1.5rem);
+}
+
+.lightbox:has(> .frame-markup-host) > .lightbox-toolbar {
   display: none;
 }
 
 .lightbox > .frame-markup-host > .frame-markup {
+  --markup-stage-height: calc(var(--app-height) - 9rem);
+
+  position: absolute;
+  inset: 0;
+  width: auto;
+}
+
+.lightbox .frame-markup-body {
+  display: block;
+  height: 100%;
+}
+
+.lightbox .frame-markup-stage {
+  height: 100%;
+  max-height: none;
+  box-sizing: border-box;
+  padding: 4.5rem 5vw;
+}
+
+.lightbox .frame-markup-tools {
+  position: absolute;
+  inset: auto 0 calc(var(--safe-bottom) + 0.875rem);
+  width: fit-content;
+  max-width: calc(100% - 1rem);
   margin-inline: auto;
+  box-shadow: var(--viewer-shadow);
+}
+
+.lightbox .frame-markup-zoom {
+  position: absolute;
+  top: calc(var(--safe-top) + 0.75rem);
+  right: calc(var(--safe-right) + 0.75rem);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+}
+
+.lightbox .frame-markup-name {
+  position: absolute;
+  top: calc(var(--safe-top) + 0.75rem);
+  left: calc(var(--safe-left) + 0.75rem);
+  z-index: var(--z-local-control);
+  max-width: calc(100% - 11rem);
+  box-sizing: border-box;
+  padding: 0 0.875rem;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--text);
+  line-height: 36px;
+}
+
+.lightbox .frame-markup-error {
+  position: absolute;
+  inset: auto 0 calc(var(--safe-bottom) + 4.5rem);
+  width: fit-content;
+  max-width: calc(100% - 1.5rem);
+  box-sizing: border-box;
+  margin-inline: auto;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
 }
 
 .html-preview > [data-frame-markup-hidden] + .frame-markup-host {
@@ -112,7 +179,18 @@
   order: -1;
 }
 
-.lightbox-actions > .frame-markup-switch {
+.lightbox-view-controls > .frame-markup-switch {
   position: absolute;
-  inset: calc(100% + 0.5rem) 0 auto;
+  bottom: calc(100% + 0.625rem);
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 1.5rem);
+  box-sizing: border-box;
+  transform: translateX(-50%);
+}
+
+@media (any-pointer: coarse) {
+  .lightbox .frame-markup-name {
+    line-height: 44px;
+  }
 }
