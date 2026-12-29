@@ -13,8 +13,8 @@
   <symbol id="compact" viewBox="0 0 24 24"><path d="M12 3.2V9"/><path d="m8.9 5.9 3.1 3.1 3.1-3.1"/><path d="M4.5 12h15"/><path d="M12 20.8V15"/><path d="m8.9 18.1 3.1-3.1 3.1 3.1"/></symbol>
   <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   <symbol id="diff" viewBox="0 0 24 24"><path d="M3 8h3"/><path d="M9.5 8H21"/><path d="M4.5 14.5v5"/><path d="M2 17h5"/><path d="M10.5 17H21"/></symbol>
-  <symbol id="dock-bottom" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 14h18"/></symbol>
-  <symbol id="dock-right" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M14 3v18"/></symbol>
+  <symbol id="dock-bottom" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M4 14h16"/></symbol>
+  <symbol id="dock-right" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M14 4v16"/></symbol>
   <symbol id="edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
   <symbol id="expand" viewBox="0 0 24 24"><path d="M8 3H3v5"/><path d="m3 3 6 6"/><path d="M16 3h5v5"/><path d="m21 3-6 6"/><path d="M8 21H3v-5"/><path d="m3 21 6-6"/><path d="M16 21h5v-5"/><path d="m21 21-6-6"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/></symbol>
@@ -33,10 +33,10 @@
   <symbol id="more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="18.5" cy="12" r="1" fill="currentColor"/></symbol>
   <symbol id="markdown" viewBox="0 0 24 24"><rect style="fill: var(--icon-state-fill, none); fill-opacity: var(--icon-state-fill-opacity, 0)" x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/></symbol>
   <symbol id="microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
-  <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></symbol>
+  <symbol id="panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 5.5v13"/></symbol>
   <symbol id="restore" viewBox="0 0 24 24"><path d="M9 4v5H4"/><path d="m9 9-6-6"/><path d="M15 4v5h5"/><path d="m15 9 6-6"/><path d="M9 20v-5H4"/><path d="m9 15-6 6"/><path d="M15 20v-5h5"/><path d="m15 15 6 6"/></symbol>
   <symbol id="send" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>
-  <symbol id="settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1v.1h-4V21a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1-.4h-.1v-4H3A1.7 1.7 0 0 0 4.6 8.5a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1v-.1h4V3a1.7 1.7 0 0 0 1.1 1.6 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.38.29.62.72.6 1.2v3.6c.02.48-.22.91-.6 1.2Z"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10.54 5.15L10.76 2.58A9.5 9.5 0 0 1 13.24 2.58L13.46 5.15A7 7 0 0 1 15.81 6.13L17.78 4.46A9.5 9.5 0 0 1 19.54 6.22L17.87 8.19A7 7 0 0 1 18.85 10.54L21.42 10.76A9.5 9.5 0 0 1 21.42 13.24L18.85 13.46A7 7 0 0 1 17.87 15.81L19.54 17.78A9.5 9.5 0 0 1 17.78 19.54L15.81 17.87A7 7 0 0 1 13.46 18.85L13.24 21.42A9.5 9.5 0 0 1 10.76 21.42L10.54 18.85A7 7 0 0 1 8.19 17.87L6.22 19.54A9.5 9.5 0 0 1 4.46 17.78L6.13 15.81A7 7 0 0 1 5.15 13.46L2.58 13.24A9.5 9.5 0 0 1 2.58 10.76L5.15 10.54A7 7 0 0 1 6.13 8.19L4.46 6.22A9.5 9.5 0 0 1 6.22 4.46L8.19 6.13A7 7 0 0 1 10.54 5.15Z"/></symbol>
   <symbol id="share" viewBox="0 0 24 24"><path d="M7 11H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-1"/><path d="M12 16V2"/><path d="m7 7 5-5 5 5"/></symbol>
   <symbol id="sort" viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h6"/></symbol>
   <symbol id="steer" viewBox="0 0 24 24"><path d="M5 6v7a2 2 0 0 0 2 2h12"/><path d="m14 10 5 5-5 5"/></symbol>
