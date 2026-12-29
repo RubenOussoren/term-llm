@@ -4,6 +4,7 @@ import { showAudioMediaError } from '../domain/audio-media';
 import { isDocumentMedia, trustedPublishedMediaURL } from '../domain/published-media';
 import type { Message } from '../domain/types';
 import type { AppStore, LightboxItem } from '../stores/app-store';
+import { composerOpen } from './composer-open';
 import { startFrameMarkup } from './frame-markup-launcher';
 import { iconElement } from './Icon';
 
@@ -44,12 +45,11 @@ export function publishedMediaURL(store: AppStore, value: string, type: string):
 }
 
 export function canMarkMedia(store: AppStore): boolean {
-  const session = store.activeSession.value;
   const policy = store.composer.attachmentPolicy.value;
   return (
     !store.authRequired.value &&
     store.composer.attachmentsAllowed.value &&
-    (!(session?.delegated || session?.parentSessionId) || store.runActive.value) &&
+    composerOpen(store) &&
     (policy.mimeTypes.includes('*/*') ||
       policy.mimeTypes.includes('image/png') ||
       policy.extensions.includes('.png'))

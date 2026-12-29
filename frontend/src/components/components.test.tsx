@@ -5886,10 +5886,9 @@ describe('Preact-owned chat surfaces', () => {
     fireEvent.paste(screen.getByRole('textbox', { name: 'Message' }), {
       clipboardData: { items: [{ kind: 'file', getAsFile: () => file }] },
     });
-    fireEvent.drop(container.querySelector('footer')!, { dataTransfer: { files: [file] } });
     const uploads = 'uploads' in grants;
     expect(pickers).toHaveLength(uploads ? 2 : 0);
-    expect(store.addAttachments).toHaveBeenCalledTimes(uploads ? 4 : 0);
+    expect(store.addAttachments).toHaveBeenCalledTimes(uploads ? 3 : 0);
   });
 
   it.each([false, true])(

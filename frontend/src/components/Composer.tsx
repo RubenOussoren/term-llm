@@ -17,7 +17,7 @@ import {
   type Completion,
   type MentionSearchResponse,
 } from '../domain/completions';
-import { validateAttachmentFile } from '../domain/attachments';
+import { composerOpen } from './composer-open';
 import { overlayManager } from '../platform/overlay-manager';
 import { DeferredVoiceOperation } from '../platform/deferred-voice';
 import type { VoiceSnapshot } from '../platform/voice';
@@ -360,13 +360,7 @@ function LocalUnconfirmedSends({ standalone = false }: { standalone?: boolean })
 export function Composer() {
   const store = useStore();
   useThinkingShortcut(store.thinking);
-  const session = store.activeSession.value;
-  const delegated = Boolean(session?.delegated || session?.parentSessionId);
-  return delegated && !store.runActive.value ? (
-    <LocalUnconfirmedSends standalone />
-  ) : (
-    <ConversationComposer />
-  );
+  return composerOpen(store) ? <ConversationComposer /> : <LocalUnconfirmedSends standalone />;
 }
 
 function ConversationComposer() {
@@ -397,8 +391,6 @@ function ConversationComposer() {
   );
   const [cursor, setCursor] = useState(store.prompt.value.length);
   const [dismissed, setDismissed] = useState('');
-  const [dragging, setDragging] = useState(false);
-  const [dragError, setDragError] = useState('');
   const addMenu = useMenuKeyboard(menu, () => setMenu(false), attach);
   useLayoutEffect(() => {
     const unsubscribe = voice.subscribe((snapshot) => {
@@ -1097,58 +1089,8 @@ function ConversationComposer() {
                         ? 'Steer'
                         : 'Send message';
   const sendLabel = swarm ? 'Send message' : ordinarySendLabel;
-  const inspectDraggedFiles = (files: FileList | null): string => {
-    let count = store.attachments.peek().length;
-    for (const candidate of Array.from(files || [])) {
-      const validation = validateAttachmentFile(candidate, count, store.attachmentPolicy.peek());
-      if (validation) {
-        setDragError(validation.message);
-        return validation.message;
-      }
-      count += 1;
-    }
-    setDragError('');
-    return '';
-  };
   return (
-    <footer
-      class="composer"
-      onDragEnter={(event) => {
-        event.preventDefault();
-        if (!canAttach) return;
-        setDragging(true);
-        inspectDraggedFiles(event.dataTransfer?.files || null);
-      }}
-      onDragOver={(event) => {
-        event.preventDefault();
-        if (!canAttach) return;
-        inspectDraggedFiles(event.dataTransfer?.files || null);
-        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setDragging(false);
-          setDragError('');
-        }
-      }}
-      onDrop={(event) => {
-        event.preventDefault();
-        if (!canAttach) return;
-        setDragging(false);
-        inspectDraggedFiles(event.dataTransfer?.files || null);
-        if (event.dataTransfer?.files.length) store.addAttachments(event.dataTransfer.files);
-        setDragError('');
-      }}
-    >
-      {dragging && (
-        <div
-          class={`drop-overlay ${dragError ? 'rejected' : 'accepted'}`}
-          role="status"
-          aria-live="polite"
-        >
-          {dragError || 'Drop supported files to attach'}
-        </div>
-      )}
+    <footer class="composer">
       <div class="composer-inner">
         <LocalUnconfirmedSends />
         {waitingInteraction && (

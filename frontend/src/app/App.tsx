@@ -8,6 +8,7 @@ import { lazyComponent } from '../components/lazyComponent';
 import { Sidebar } from '../components/Sidebar';
 import { Header } from '../components/Header';
 import { Transcript } from '../components/Transcript';
+import { ChatPane } from '../components/ChatPane';
 import { Composer } from '../components/Composer';
 import { DelegationContext } from '../components/DelegationContext';
 import { CompanionPanels } from '../components/CompanionPanels';
@@ -378,13 +379,13 @@ export function App({ store }: { store: AppStore }) {
               inert={shellFullscreen || undefined}
             >
               <Sidebar />
-              <main class="main" id="appMain">
+              <ChatPane>
                 <WorkspaceNotice store={store} />
                 <Header />
                 <DelegationContext />
                 <Transcript />
                 <Composer />
-              </main>
+              </ChatPane>
               <CompanionPanels />
             </div>
             {!store.authRequired.value && (

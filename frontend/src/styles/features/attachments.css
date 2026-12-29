@@ -3,31 +3,24 @@
 .drop-overlay {
   position: absolute;
   inset: 0;
-  background: rgb(255 255 255 / 4%);
-  border: 2px dashed var(--border-strong);
-  border-radius: var(--radius-md);
   z-index: var(--z-drop-target);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.1rem;
-  color: var(--text);
+  border: 2px solid var(--accent-green);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--bg) 45%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.drop-overlay-label {
+  padding: 0.4rem 0.9rem;
+  border-radius: var(--radius-full);
+  background: var(--accent-green);
+  color: #0d0d0d;
   font-weight: 600;
   pointer-events: none;
-}
-
-.drop-overlay.accepted {
-  border-color: var(--accent-green);
-}
-
-.drop-overlay.rejected {
-  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.drop-overlay.hidden {
-  display: none;
 }
 
 .message-attachments img {
