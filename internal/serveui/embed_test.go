@@ -411,7 +411,10 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Bedrock key-pair entry, regional runtime selection and the shared
 		// model mapping editor take JS from 453.08/154.50 to 456.79/155.91 kB.
 		// Keep under 1% headroom, with no extra assets or runtime dependencies.
-		"dist/proxy.js":  {raw: 457_500, gzip: 156_200},
+		// Vite 8.4.6 (Rolldown 1.6.0) emits smaller but less compressible JS from
+		// the same source: 457.01/156.04 to 455.97/157.56 kB. Keep the raw cap;
+		// raise gzip by that growth only.
+		"dist/proxy.js":  {raw: 457_500, gzip: 157_700},
 		"dist/proxy.css": {raw: 122_000, gzip: 25_000},
 	}
 	for name, budget := range budgets {
