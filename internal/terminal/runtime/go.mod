@@ -21,7 +21,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/mattn/go-runewidth v0.0.34 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/xo/terminfo v1.3.1 // indirect
+	github.com/xo/terminfo v1.3.2 // indirect
 )
 
 replace github.com/charmbracelet/ultraviolet => ../renderer
