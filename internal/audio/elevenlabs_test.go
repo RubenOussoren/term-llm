@@ -30,7 +30,7 @@ func TestElevenLabsModelsIncludeDocumentedTTSModels(t *testing.T) {
 
 func TestElevenLabsProviderGenerateWithVoiceID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb" {
+		if r.URL.Path != "/v1/text-to-speech/6WwXjDDEMyNmFG95zycZ" {
 			t.Fatalf("path = %s", r.URL.Path)
 		}
 		if got := r.Header.Get("xi-api-key"); got != "test-key" {
@@ -67,7 +67,7 @@ func TestElevenLabsProviderGenerateWithVoiceID(t *testing.T) {
 	result, err := provider.Generate(context.Background(), Request{
 		Input:                     "hello",
 		Model:                     "eleven_flash_v2_5",
-		Voice:                     "JBFqnCBsd6RMkjVDRZzb",
+		Voice:                     "6WwXjDDEMyNmFG95zycZ",
 		Language:                  "en",
 		ResponseFormat:            "mp3_44100_128",
 		Stability:                 0.5,

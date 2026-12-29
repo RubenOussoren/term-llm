@@ -45,7 +45,7 @@ var (
 		"wav_8000", "wav_16000", "wav_22050", "wav_24000", "wav_32000", "wav_44100", "wav_48000",
 	}
 	ElevenLabsVoices = []string{
-		"JBFqnCBsd6RMkjVDRZzb",
+		"6WwXjDDEMyNmFG95zycZ",
 		"21m00Tcm4TlvDq8ikWAM",
 		"Rachel",
 		"Aria",

@@ -191,6 +191,6 @@ audio:
   elevenlabs:
     api_key: $ELEVENLABS_API_KEY
     model: eleven_multilingual_v2
-    voice: JBFqnCBsd6RMkjVDRZzb
+    voice: 6WwXjDDEMyNmFG95zycZ
     format: mp3_44100_128
 ```

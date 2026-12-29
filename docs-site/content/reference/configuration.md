@@ -180,7 +180,7 @@ The index below follows the canonical config schema. A dash means no default or 
 | `audio.elevenlabs.base_url` | string | — | — |
 | `audio.elevenlabs.api_key` | string | — | — |
 | `audio.elevenlabs.model` | string | `eleven_multilingual_v2` | — |
-| `audio.elevenlabs.voice` | string | `JBFqnCBsd6RMkjVDRZzb` | — |
+| `audio.elevenlabs.voice` | string | `6WwXjDDEMyNmFG95zycZ` | — |
 | `audio.elevenlabs.format` | string | `mp3_44100_128` | — |
 | `music.provider` | string | `venice` | — |
 | `music.output_dir` | string | `~/Music/term-llm` | — |

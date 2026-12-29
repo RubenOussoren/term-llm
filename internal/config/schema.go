@@ -83,7 +83,7 @@ const (
 	DefaultAudioGeminiVoice      = "Kore"
 	DefaultAudioGeminiFormat     = "wav"
 	DefaultAudioElevenLabsModel  = "eleven_multilingual_v2"
-	DefaultAudioElevenLabsVoice  = "JBFqnCBsd6RMkjVDRZzb"
+	DefaultAudioElevenLabsVoice  = "6WwXjDDEMyNmFG95zycZ"
 	DefaultAudioElevenLabsFormat = "mp3_44100_128"
 
 	DefaultMusicProvider         = "venice"
