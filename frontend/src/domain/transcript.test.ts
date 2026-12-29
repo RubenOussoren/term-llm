@@ -1251,7 +1251,7 @@ describe('transcript domain', () => {
       content: String(index),
       created: index,
     }));
-    const runs = windowTranscript(messages, 3, true);
+    const runs = windowTranscript(messages, 3);
     expect(runs[0]).toMatchObject({ type: 'gap' });
     expect(runs[1].messages?.at(-1)?.id).toBe('239');
     expect(runs[1].messages?.filter((message) => message.role === 'user').length).toBe(3);

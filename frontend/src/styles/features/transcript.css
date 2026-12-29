@@ -61,6 +61,21 @@
   gap: 0.85rem;
 }
 
+.btn.scroll-to-bottom {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-local-control);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: -36px auto 0;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: var(--shadow-strong);
+  font-size: 1.1rem;
+}
+
 .new-chat-pickers {
   display: flex;
   flex-wrap: wrap;

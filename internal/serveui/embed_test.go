@@ -367,7 +367,7 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Sticky .transcript-jump-banner positioning adds ~100 raw bytes: 122.10/25.13 kB.
 		// The sidebar's Hub breadcrumb link takes it from 122.08/25.18 to
 		// 122.44/25.25 kB. Leave room for a few more small rules.
-		"dist/app.css": {raw: 123_000, gzip: 25_400},
+		"dist/app.css": {raw: 124_000, gzip: 25_500},
 		// Measured after the completed standalone port: 67.7/21.5 KiB JS and
 		// 16.7/4.1 KiB CSS. These limits retain modest growth headroom without
 		// allowing chat-only rendering dependencies into the Hub graph. The

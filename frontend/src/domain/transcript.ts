@@ -1233,11 +1233,7 @@ export interface TranscriptRun {
   count?: number;
   height?: number;
 }
-export function windowTranscript(
-  messages: Message[],
-  maxTurns = 80,
-  _nearTail = true,
-): TranscriptRun[] {
+export function windowTranscript(messages: Message[], maxTurns = 80): TranscriptRun[] {
   if (messages.length <= maxTurns) return [{ type: 'messages', key: 'all', messages }];
   let start = messages.length;
   let turns = 0;

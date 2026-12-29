@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import { forkEdge, forkPlacement } from '../domain/fork';
 import { ForkDivider, PathNoteCard, PathNotesPending } from './PathNotesLoader';
+import { ScrollToBottomButton } from './ScrollToBottomButton';
 import { SwarmMessageCard } from './SwarmMessageCard';
 import { AuthorByline } from './AuthorByline';
 import { thinkingTranscript } from '../domain/thinking-transcript';
@@ -1334,6 +1335,10 @@ function findDurableRow(element: HTMLElement, id: number) {
   );
 }
 
+function distanceFromTail(element: HTMLElement) {
+  return element.scrollHeight - element.scrollTop - element.clientHeight;
+}
+
 export function Transcript() {
   const store = useStore();
   const scroll = useRef<HTMLElement>(null);
@@ -1350,6 +1355,9 @@ export function Transcript() {
   }
   const touchY = useRef<number | null>(null);
   const [nearTail, setNearTail] = useState(true);
+  function updateNearTail(element: HTMLElement) {
+    setNearTail(stickToTail.current || distanceFromTail(element) < 96);
+  }
   const [turnLimit, setTurnLimit] = useState(80);
   const clock = useMemo(() => signal(Date.now()), []);
   useEffect(() => {
@@ -1376,6 +1384,7 @@ export function Transcript() {
     suppressAutoEarlier.current = false;
   }
   prevJumpWindow.current = jumpWindow;
+  const atLatest = !jumpWindow && nearTail;
   const sourceMessages = jumpWindow
     ? (jumpWindow.messages as Message[])
     : store.visibleMessages.value;
@@ -1387,9 +1396,9 @@ export function Transcript() {
   // Attention is only acknowledged while the completed outcome is in view.
   useEffect(() => {
     if (!sessionId) return;
-    store.attentionAck.setAtTail(sessionId, !jumpWindow && nearTail);
+    store.attentionAck.setAtTail(sessionId, atLatest);
     return () => store.attentionAck.setAtTail(sessionId, false);
-  }, [store, sessionId, nearTail, jumpWindow]);
+  }, [store, sessionId, atLatest]);
   useLayoutEffect(() => {
     const root = scroll.current;
     if (root) return bindTranscriptMedia(root);
@@ -1436,7 +1445,7 @@ export function Transcript() {
     stickToTail.current = false;
     programmaticScrollTops.current = [];
     return () => {
-      stickToTail.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+      stickToTail.current = distanceFromTail(el) <= 1;
     };
   }, [editingInline]);
   const mediaLimit = mediaWindowLimit(store, messages, turnLimit);
@@ -1444,8 +1453,8 @@ export function Transcript() {
     () =>
       jumpWindow
         ? [{ type: 'messages' as const, key: `jump-${jumpWindow.targetId}`, messages }]
-        : windowTranscript(messages, mediaLimit, nearTail),
-    [jumpWindow, messages, mediaLimit, nearTail],
+        : windowTranscript(messages, mediaLimit),
+    [jumpWindow, messages, mediaLimit],
   );
   const localGap = jumpWindow ? undefined : runs.find((run) => run.type === 'gap');
   const olderAnchors = jumpWindow ? undefined : store.activeSession.value?.olderTranscriptAnchors;
@@ -1557,15 +1566,14 @@ export function Transcript() {
     suppressAutoEarlier.current = false;
     lastCanonicalScrollTop.current = null;
     stickToTail.current = true;
-    setNearTail(true);
     const settleScroll = () => {
       if (stickToTail.current) pinTail(element);
       else settlePrepend.current?.();
+      updateNearTail(element);
     };
     const forceScrollToTail = () => {
       settlePrepend.current = null;
       stickToTail.current = true;
-      setNearTail(true);
       settleScroll();
     };
     const scrollToDurable = (event: Event) => {
@@ -1586,6 +1594,7 @@ export function Transcript() {
 
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(settleScroll) : null;
     observer?.observe(contents);
+    observer?.observe(element);
     return () => {
       observer?.disconnect();
       element.removeEventListener(TRANSCRIPT_SCROLL_TO_TAIL_EVENT, forceScrollToTail);
@@ -1738,7 +1747,7 @@ export function Transcript() {
       }}
       onScroll={(event) => {
         const element = event.currentTarget;
-        const distanceFromTail = element.scrollHeight - element.scrollTop - element.clientHeight;
+        const distance = distanceFromTail(element);
         const programmatic = programmaticScrollTops.current.some(
           (requested) => Math.abs(element.scrollTop - requested) <= 1,
         );
@@ -1748,10 +1757,10 @@ export function Transcript() {
           // Chromium may emit delayed scroll events for older pins after streamed
           // content briefly shrinks and then grows again.
           stickToTail.current = true;
-        } else if (distanceFromTail > 1) {
+        } else if (distance > 1) {
           programmaticScrollTops.current = [];
           stickToTail.current = false;
-        } else if (distanceFromTail <= 0 && !jumpWindow) stickToTail.current = true;
+        } else if (distance <= 0 && !jumpWindow) stickToTail.current = true;
 
         if (!jumpWindow) {
           const isAnchorEcho =
@@ -1772,7 +1781,7 @@ export function Transcript() {
           lastCanonicalScrollTop.current = element.scrollTop;
         }
 
-        setNearTail(distanceFromTail < 96);
+        updateNearTail(element);
         maybeLoadEarlier();
       }}
     >
@@ -1922,6 +1931,7 @@ export function Transcript() {
           </div>
         )}
       </div>
+      {messages.length > 0 && !atLatest && <ScrollToBottomButton />}
     </section>
   );
 }
