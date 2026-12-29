@@ -143,6 +143,42 @@ test('prepares a selected file in the browser and sends its typed part to Go', a
   expect(durable).toContain('Inspect the prepared attachment');
 });
 
+test('a failed upload scrolls into view without interrupting typing', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let failUpload!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    failUpload = resolve;
+  });
+  await page.context().route('**/ui/uploads', async (route) => {
+    if (route.request().headers()['x-term-llm-upload-filename'] !== 'report-7.txt')
+      return route.continue();
+    await pending;
+    await route.fulfill({ status: 400, json: { error: { message: 'Upload failed. Try again.' } } });
+  });
+  await page.goto('./?new=1');
+  await page.locator('#fileInput').setInputFiles(
+    Array.from({ length: 7 }, (_, i) => ({
+      name: `report-${i + 1}.txt`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(`Hello ${i}`),
+    })),
+  );
+  const prompt = page.getByRole('textbox', { name: 'Message' });
+  const uploads = page.getByRole('list', { name: 'Uploads' });
+  const last = uploads.getByTitle('report-7.txt');
+  try {
+    await expect(last.getByRole('status')).toBeVisible();
+    await prompt.fill('Compare these reports.');
+    await uploads.evaluate((strip) => (strip.scrollLeft = 0));
+    await expect(last).not.toBeInViewport();
+  } finally {
+    failUpload();
+  }
+  await expect(last.getByRole('alert')).toBeVisible();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(prompt).toBeFocused();
+});
+
 test('sending an image with an edited caption leaves no phantom draft', async ({ page }) => {
   await page.goto('./?new=1');
   const input = page.getByRole('textbox', { name: 'Message' });

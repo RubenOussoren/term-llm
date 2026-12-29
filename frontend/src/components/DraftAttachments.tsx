@@ -105,9 +105,14 @@ function DraftAttachment({
   const original = status === 'preparing' && isNativeImageType(type) ? file : undefined;
   const preview = useAttachmentPreview(original, thumbnail(attachment));
   const failed = status === 'error';
+  const tile = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    if (failed) revealTile(tile.current);
+  }, [failed]);
   const src = failed ? '' : preview;
   return (
     <li
+      ref={tile}
       class={`attachment-chip${src ? ' is-image' : ''}${failed ? ' is-error' : ''}`}
       title={frameCaption || name}
     >
@@ -123,10 +128,13 @@ function DraftAttachment({
   );
 }
 
+function revealTile(tile: HTMLLIElement | null) {
+  tile?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
 function revealKeyboardFocus({ target }: FocusEvent) {
   const button = target as HTMLElement;
-  if (button.matches(':focus-visible'))
-    button.closest('li')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  if (button.matches(':focus-visible')) revealTile(button.closest('li'));
 }
 
 export function DraftAttachments({ prompt }: { prompt: RefObject<HTMLTextAreaElement | null> }) {
