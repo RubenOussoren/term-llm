@@ -366,10 +366,9 @@ test('linked-device iPhone composer keeps Send right aligned without attachment 
   }
 });
 
-test('composer attachments and status chips keep clearance above the input', async ({ page }) => {
+test('composer status chips keep clearance above the input', async ({ page }) => {
   await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><footer class="composer"><div class="composer-inner">
     <button class="interaction-attention-banner">Decision waiting — Open</button>
-    <div class="attachments"><div class="attachment-chip"><span class="att-name">notes.txt</span></div></div>
     <button class="approval-mode-chip">Approvals · Prompt for this chat</button>
     <button class="goal-chip">Goal · active · Review the interface</button>
     <div class="composer-box"><textarea class="prompt" rows="1" aria-label="Message"></textarea></div>

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_ATTACHMENT_POLICY,
   attachmentAccept,
+  attachmentTypeLabel,
   formatAttachmentSize,
   validateAttachmentFile,
 } from './attachments';
@@ -74,8 +75,10 @@ describe('attachment chip icon', () => {
     ['', 'sheet.xlsx', 'file-table'],
     ['application/octet-stream', 'mystery.bin', 'file'],
     ['', 'Makefile', 'file'],
-    // Images render as thumbnails rather than chips; the fallback stays honest.
-    ['image/png', 'shot.png', 'file'],
+    ['image/heic', 'photo', 'image'],
+    ['', 'photo.HEIC', 'image'],
+    ['audio/mpeg', 'song', 'file-audio'],
+    ['', 'clip.mov', 'file-video'],
   ])('maps %s / %s to %s', (mime, name, expected) => {
     expect(attachmentIconName(mime, name)).toBe(expected);
   });
@@ -90,6 +93,15 @@ describe('attachment chip icon', () => {
     expect(attachmentIconName('application/zip', 'fake.go')).toBe('file-archive');
     expect(attachmentIconName('TEXT/Plain', 'notes.csv')).toBe('file-text');
   });
+});
+
+it.each([
+  ['Manor 2026-12-29 16.07.59.140.json', 'JSON'],
+  ['.env', 'ENV'],
+  ['Makefile', 'File'],
+  ['release v1.2 notes', 'File'],
+])('labels %s as %s', (name, expected) => {
+  expect(attachmentTypeLabel(name)).toBe(expected);
 });
 
 describe('attachment chip size label', () => {

@@ -25,6 +25,10 @@ export function attachmentExtension(name: string): string {
   return index >= 0 ? name.slice(index).toLowerCase() : '';
 }
 
+export function attachmentTypeLabel(name: string): string {
+  return /\.([a-z0-9]{1,8})$/i.exec(name)?.[1].toUpperCase() || 'File';
+}
+
 export function validateAttachmentFile(
   file: Pick<File, 'name' | 'type' | 'size'>,
   existingCount: number,

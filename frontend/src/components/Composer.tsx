@@ -1132,7 +1132,6 @@ function ConversationComposer() {
               {store.liveStore.capability.value.reason}
             </span>
           )}
-        {store.attachments.value.length > 0 && <DraftAttachments prompt={textarea} />}
         {store.config.approvals !== false && approvalChanged && session && (
           <button
             type="button"
@@ -1177,6 +1176,7 @@ function ConversationComposer() {
         )}
         {pathNotesPending && <div class="branch-tree-note">Waiting for path notes…</div>}
         <div class="composer-box">
+          {store.attachments.value.length > 0 && <DraftAttachments prompt={textarea} />}
           {(canAttach || canShareLocation || canMCP || canGoal || canUseWorktrees) && (
             <>
               <button

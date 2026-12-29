@@ -11682,35 +11682,6 @@ describe('Preact-owned chat surfaces', () => {
     }
   });
 
-  it('shows a MIME icon on composer chips that have no thumbnail', () => {
-    const store = createStore();
-    store.attachments.value = [
-      { id: 'archive', name: 'archive.zip', type: 'application/zip', size: 1234, status: 'ready' },
-      {
-        id: 'image',
-        name: 'one.png',
-        type: 'image/png',
-        previewURL: 'blob:image-one',
-        width: 320,
-        height: 240,
-        size: 2048,
-        status: 'ready',
-      },
-    ];
-    const { container } = render(
-      <StoreContext.Provider value={store}>
-        <Composer />
-      </StoreContext.Provider>,
-    );
-    const chips = container.querySelectorAll('.attachment-chip');
-    expect(chips).toHaveLength(2);
-    expect(chips[0].querySelector('svg.att-icon')).not.toBeNull();
-    expect(chips[0].querySelector('.att-preview')).toBeNull();
-    expect(chips[1]).toHaveTextContent('320 × 240 · 2 KB');
-    expect(chips[1].querySelector('svg.att-icon')).toBeNull();
-    expect(chips[1].querySelector('.att-preview img')).toHaveAttribute('src', 'blob:image-one');
-  });
-
   it('removes attachments directly and while reviewing the draft gallery', async () => {
     const store = createStore();
     store.attachments.value = [

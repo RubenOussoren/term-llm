@@ -2,7 +2,6 @@ import '../styles/features/unconfirmed-sends.css';
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { useStore } from '../app/context';
 import { attachmentIconName } from '../domain/attachment-icons';
-import type { Attachment } from '../domain/types';
 import type { PendingIntent } from '../platform/storage';
 import { Icon } from './Icon';
 
@@ -14,12 +13,6 @@ const PREVIEW_ATTACHMENTS = 2;
 // Same check as ChipPicker and the composer's return key.
 function touchOnly(): boolean {
   return Boolean(globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches);
-}
-
-function attachmentIcon(attachment: Attachment) {
-  return (attachment.type || '').startsWith('image/')
-    ? 'image'
-    : attachmentIconName(attachment.type, attachment.name);
 }
 
 function UnconfirmedPreview({ intent }: { intent: PendingIntent }) {
@@ -36,7 +29,7 @@ function UnconfirmedPreview({ intent }: { intent: PendingIntent }) {
               class="unconfirmed-send-attachment"
               title={attachment.name}
             >
-              <Icon name={attachmentIcon(attachment)} />
+              <Icon name={attachmentIconName(attachment.type, attachment.name)} />
               <span>{attachment.name}</span>
             </li>
           ))}

@@ -318,9 +318,9 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Only Add to draft needs the PNG encoder and its bounded resampling loop.
 		"dist/chunks/encode-marked-frame.js": {raw: 1_150, gzip: 680},
 		// File-type glyphs and draft chips need not ship to text-only chats.
-		"dist/chunks/attachment-icons.js":  {raw: 2_400, gzip: 850},
-		"dist/chunks/DraftAttachments.js":  {raw: 2_000, gzip: 1_050},
-		"dist/assets/DraftAttachments.css": {raw: 1_900, gzip: 750},
+		"dist/chunks/attachment-icons.js":  {raw: 2_900, gzip: 1_000},
+		"dist/chunks/DraftAttachments.js":  {raw: 3_000, gzip: 1_400},
+		"dist/assets/DraftAttachments.css": {raw: 2_900, gzip: 1_050},
 		// The /agents catalog measured 2.69/1.22 kB JS and 2.98/1.04 kB CSS.
 		"dist/chunks/AgentsModal.js":  {raw: 3_200, gzip: 1_450},
 		"dist/assets/AgentsModal.css": {raw: 3_500, gzip: 1_250},

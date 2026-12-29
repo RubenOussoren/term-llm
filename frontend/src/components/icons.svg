@@ -19,6 +19,8 @@
   <symbol id="expand" viewBox="0 0 24 24"><path d="M8 3H3v5"/><path d="m3 3 6 6"/><path d="M16 3h5v5"/><path d="m21 3-6 6"/><path d="M8 21H3v-5"/><path d="m3 21 6-6"/><path d="M16 21h5v-5"/><path d="m21 21-6-6"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/></symbol>
   <symbol id="file-archive" viewBox="0 0 24 24"><path d="M4 7l8-4 8 4v10l-8 4-8-4Z"/><path d="M4 7l8 4 8-4"/><path d="M12 11v10"/></symbol>
+  <symbol id="file-audio" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/><circle cx="9.5" cy="17.5" r="1.5"/><path d="M11 17.5V12l3.5 1.5"/></symbol>
+  <symbol id="file-video" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/><path d="m9.5 12.5 5 3-5 3Z"/></symbol>
   <symbol id="file-code" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/><path d="m10 13-2 3 2 3"/><path d="m14 13 2 3-2 3"/></symbol>
   <symbol id="file-link" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/><path d="M10.5 13h-1a3 3 0 0 0 0 6h1"/><path d="M12.5 13h1a3 3 0 0 1 0 6h-1"/></symbol>
   <symbol id="file-table" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M13 3v4a1 1 0 0 0 1 1h4"/><path d="M8.5 12.5h7M8.5 16.5h7M12 12.5v7"/></symbol>
