@@ -1277,7 +1277,12 @@ describe('Preact-owned chat surfaces', () => {
     const trigger = screen.getByRole('button', { name: /^Runtime settings:/ });
     expect(trigger).toHaveAccessibleName('Runtime settings: gpt-5, medium effort');
     expect(trigger).toHaveTextContent('gpt-5');
-    expect(trigger.querySelectorAll('.effort-meter-bar')).toHaveLength(4);
+    const bars = trigger.querySelectorAll('svg.effort-meter rect');
+    expect(bars).toHaveLength(4);
+    bars.forEach((bar, index) => {
+      expect(bar).toHaveAttribute('width', '2');
+      expect(bar).toHaveAttribute('x', String(index * 4));
+    });
     expect(trigger).toHaveAttribute('data-effort-level', 'medium');
     await userEvent.click(trigger);
     const dialog = screen.getByRole('dialog', { name: 'Runtime settings' });

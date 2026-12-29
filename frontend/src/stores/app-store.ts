@@ -101,15 +101,14 @@ export interface LightboxItem {
   src: string;
   type: 'image' | 'video';
   name?: string;
+  width?: number;
+  height?: number;
+  size?: number;
   ownsObjectURL?: boolean;
 }
 
-export interface LightboxState {
+export interface LightboxState extends Omit<LightboxItem, 'key'> {
   key?: string;
-  src: string;
-  type: 'image' | 'video';
-  name?: string;
-  ownsObjectURL?: boolean;
   items?: LightboxItem[];
   index?: number;
   commentAt?: number;

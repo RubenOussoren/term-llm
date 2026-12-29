@@ -293,39 +293,14 @@
 }
 
 .effort-meter {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 2px;
   flex: none;
-  height: 13px;
   margin-left: 0.34rem;
   overflow: visible;
 }
 
 .effort-meter-bar {
-  display: block;
-  width: 2px;
-  min-width: 2px;
-  border-radius: var(--radius-xs);
-  background: currentcolor;
   opacity: 0.4;
   transition: opacity 0.15s ease;
-}
-
-.effort-meter-bar-1 {
-  height: 4px;
-}
-
-.effort-meter-bar-2 {
-  height: 7px;
-}
-
-.effort-meter-bar-3 {
-  height: 10px;
-}
-
-.effort-meter-bar-4 {
-  height: 13px;
 }
 
 .narrow-header-action[data-effort-level='minimal'] .effort-meter-bar-1,

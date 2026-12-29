@@ -291,14 +291,10 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// measured 344.65/53.17 kB.
 		"dist/chunks/emoji-search.js": {raw: 345_000, gzip: 53_400},
 		"dist/chunks/Panels.js":       {raw: 32_000, gzip: 11_000},
-		// Panel splitting adds a shared-import edge to Lightbox: measured 8.03/3.21 kB.
-		// Pausing transcript media while a video is open brings it to 8.16/3.27 kB.
-		// Sprite icons for its arrow, zoom and download marks: 8.35/3.29 kB.
-		// Corner radius tokens (var(--radius-md) instead of 8px) take the CSS
-		// to 4.02/1.35 kB. Its close-button and toolbar rules moved out of
-		// app.css measure 4.25/1.40 kB.
-		"dist/chunks/Lightbox.js":       {raw: 9_900, gzip: 4_150},
-		"dist/assets/Lightbox.css":      {raw: 5_400, gzip: 1_780},
+		// Draft image metadata and narrow viewer controls: 10.50/4.37 kB JS,
+		// 6.72/1.97 kB CSS. Both remain lazy until a preview is opened.
+		"dist/chunks/Lightbox.js":       {raw: 10_800, gzip: 4_500},
+		"dist/assets/Lightbox.css":      {raw: 6_900, gzip: 2_050},
 		"dist/chunks/ImageComments.js":  {raw: 11_500, gzip: 5_200},
 		"dist/assets/ImageComments.css": {raw: 4_300, gzip: 1_420},
 		// Pinch math and image clipboard operations load with the viewer, never chat startup.
@@ -320,9 +316,10 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Only Add to draft needs the PNG encoder and its bounded resampling loop.
 		"dist/chunks/encode-marked-frame.js": {raw: 1_150, gzip: 680},
 		// File-type glyphs and draft chips need not ship to text-only chats.
-		"dist/chunks/attachment-icons.js":  {raw: 2_900, gzip: 1_000},
-		"dist/chunks/DraftAttachments.js":  {raw: 3_000, gzip: 1_400},
-		"dist/assets/DraftAttachments.css": {raw: 2_900, gzip: 1_050},
+		"dist/chunks/attachment-icons.js": {raw: 2_900, gzip: 1_000},
+		// Scroll controls, recovery and frame badges: 5.68/2.43 kB JS, 5.82/1.74 kB CSS.
+		"dist/chunks/DraftAttachments.js":  {raw: 5_850, gzip: 2_500},
+		"dist/assets/DraftAttachments.css": {raw: 6_000, gzip: 1_800},
 		// The /agents catalog measured 2.69/1.22 kB JS and 2.98/1.04 kB CSS.
 		"dist/chunks/AgentsModal.js":  {raw: 3_200, gzip: 1_450},
 		"dist/assets/AgentsModal.css": {raw: 3_500, gzip: 1_250},

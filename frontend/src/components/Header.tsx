@@ -30,12 +30,19 @@ export const RuntimeSettings = lazyPopover('runtime settings', () =>
 
 function EffortMeter() {
   return (
-    <span class="effort-meter" aria-hidden="true">
-      <span class="effort-meter-bar effort-meter-bar-1" />
-      <span class="effort-meter-bar effort-meter-bar-2" />
-      <span class="effort-meter-bar effort-meter-bar-3" />
-      <span class="effort-meter-bar effort-meter-bar-4" />
-    </span>
+    <svg
+      class="effort-meter"
+      width="14"
+      height="13"
+      viewBox="0 0 14 13"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <rect class="effort-meter-bar effort-meter-bar-1" x="0" y="9" width="2" height="4" rx="1" />
+      <rect class="effort-meter-bar effort-meter-bar-2" x="4" y="6" width="2" height="7" rx="1" />
+      <rect class="effort-meter-bar effort-meter-bar-3" x="8" y="3" width="2" height="10" rx="1" />
+      <rect class="effort-meter-bar effort-meter-bar-4" x="12" y="0" width="2" height="13" rx="1" />
+    </svg>
   );
 }
 

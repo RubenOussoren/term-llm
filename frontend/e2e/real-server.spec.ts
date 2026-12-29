@@ -143,16 +143,49 @@ test('prepares a selected file in the browser and sends its typed part to Go', a
   expect(durable).toContain('Inspect the prepared attachment');
 });
 
+test('desktop upload navigation follows overflow as the composer resizes', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Desktop mouse navigation');
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.goto('./?new=1');
+  await page.locator('#fileInput').setInputFiles(
+    Array.from({ length: 5 }, (_, i) => ({
+      name: `sample-${i + 1}.png`,
+      mimeType: 'image/png',
+      buffer: onePixelPNG,
+    })),
+  );
+  const first = page.getByRole('button', { name: 'Preview sample-1.png' });
+  const fourth = page.getByRole('button', { name: 'Preview sample-4.png' });
+  const last = page.getByRole('button', { name: 'Preview sample-5.png' });
+  const previous = page.getByRole('button', { name: 'Previous uploads' });
+  const next = page.getByRole('button', { name: 'Next uploads' });
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await expect(fourth).toBeInViewport({ ratio: 1 });
+  await expect(last).not.toBeInViewport({ ratio: 1 });
+  await next.click();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await previous.click();
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(previous).toBeHidden();
+  await expect(next).toBeHidden();
+});
+
 test('a failed upload scrolls into view without interrupting typing', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   let failUpload!: () => void;
   const pending = new Promise<void>((resolve) => {
     failUpload = resolve;
   });
+  const failing = new Set(['report-1.txt', 'report-7.txt']);
   await page.context().route('**/ui/uploads', async (route) => {
-    if (route.request().headers()['x-term-llm-upload-filename'] !== 'report-7.txt')
-      return route.continue();
-    await pending;
+    const name = route.request().headers()['x-term-llm-upload-filename'];
+    if (!failing.delete(name)) return route.continue();
+    if (name === 'report-7.txt') await pending;
     await route.fulfill({ status: 400, json: { error: { message: 'Upload failed. Try again.' } } });
   });
   await page.goto('./?new=1');
@@ -165,8 +198,10 @@ test('a failed upload scrolls into view without interrupting typing', async ({ p
   );
   const prompt = page.getByRole('textbox', { name: 'Message' });
   const uploads = page.getByRole('list', { name: 'Uploads' });
+  const first = uploads.getByTitle('report-1.txt');
   const last = uploads.getByTitle('report-7.txt');
   try {
+    await expect(first.getByRole('alert')).toBeVisible();
     await expect(last.getByRole('status')).toBeVisible();
     await prompt.fill('Compare these reports.');
     await uploads.evaluate((strip) => (strip.scrollLeft = 0));
@@ -177,6 +212,18 @@ test('a failed upload scrolls into view without interrupting typing', async ({ p
   await expect(last.getByRole('alert')).toBeVisible();
   await expect(last).toBeInViewport({ ratio: 1 });
   await expect(prompt).toBeFocused();
+
+  const failures = page.getByRole('button', { name: /uploads? failed/i });
+  await expect(failures).toHaveText(/2 uploads failed/i);
+  await failures.click();
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await first.getByRole('button', { name: /Retry/ }).click();
+  await expect(failures).toHaveText(/1 upload failed/i);
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await last.getByRole('button', { name: /Remove/ }).click();
+  await expect(failures).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  await expect(prompt).toHaveValue('Compare these reports.');
 });
 
 test('sending an image with an edited caption leaves no phantom draft', async ({ page }) => {

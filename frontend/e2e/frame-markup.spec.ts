@@ -1165,7 +1165,8 @@ for (const uploadRefs of [false, true]) {
 
     const draft = page.getByRole('button', { name: /^Preview .*_00m01s500-marked\.png$/ });
     await expect(draft).toBeVisible();
-    await expect(page.locator('#attachmentsStrip').getByTitle(caption)).toBeVisible();
+    const tile = page.locator('#attachmentsStrip').getByTitle(caption);
+    await expect(tile.getByText('00:01.500', { exact: true })).toBeVisible();
     expect(await framePixels(draft.locator('img'))).toEqual(selectedScene);
     await expect(video).toBeVisible();
     expect(

@@ -1,6 +1,7 @@
 import '../styles/features/lightbox.css';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useStore } from '../app/context';
+import { formatAttachmentSize } from '../domain/attachments';
 import { CopyImage } from './LightboxCopy';
 import { overlayManager } from '../platform/overlay-manager';
 import { Icon, type IconName } from './Icon';
@@ -51,6 +52,12 @@ function ViewerButton({
   );
 }
 
+function dimensions(width = 0, height = 0) {
+  return width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height)
+    ? `${width}×${height}`
+    : '';
+}
+
 export interface LightboxProps {
   returnFocus?: HTMLElement | null;
   onMount?: () => void;
@@ -69,6 +76,9 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
             src: media.src,
             type: media.type,
             name: media.name,
+            width: media.width,
+            height: media.height,
+            size: media.size,
             ownsObjectURL: media.ownsObjectURL,
           },
         ]
@@ -93,6 +103,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
   const content = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
+  const [measured, setMeasured] = useState<{ src: string; dimensions: string } | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const token = useRef<symbol | null>(null);
   const fallbackOnRelease = useRef(false);
@@ -150,6 +161,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
     setIndex(Math.max(0, Math.min(items.length - 1, media.index || 0)));
     updateView(INITIAL_VIEW);
     setError('');
+    setMeasured(null);
     fallbackOnRelease.current = false;
     const surface = dialog.current;
     onMount?.();
@@ -192,6 +204,14 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
   }, [media]);
   if (!media || !current) return null;
   const fromDraft = Boolean(media.onRemove);
+  const showDraftMeta = fromDraft && current.type === 'image';
+  const pixels =
+    dimensions(current.width, current.height) ||
+    (!error && measured?.src === current.src ? measured.dimensions : '');
+  const metaDetails = showDraftMeta
+    ? [pixels, formatAttachmentSize(current.size)].filter(Boolean).join(' · ')
+    : '';
+  const displayName = current.name || 'Media preview';
   const annotatable = markupAllowed && !error && (fromDraft || isMarkableGalleryItem(opened));
   const startCommenting = () => {
     if (editing()) return;
@@ -233,6 +253,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
     }
     store.lightbox.value = null;
     setRemoved({ media: null, keys: new Set() });
+    setMeasured(null);
     setMaximized(false);
     stop();
     resetView();
@@ -427,14 +448,32 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
             draggable={false}
             alt={current.name || 'Full size preview'}
             style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+            onLoad={(event) => {
+              if (!showDraftMeta || pixels) return;
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              setMeasured({
+                src: current.src,
+                dimensions: dimensions(naturalWidth, naturalHeight),
+              });
+            }}
             onError={() => setError('image')}
           />
         )}
       </div>
       <div class="lightbox-toolbar lightbox-actions">
-        <span class="lightbox-name" title={current.name}>
-          {current.name || 'Media preview'}
-        </span>
+        {showDraftMeta ? (
+          <div
+            class="lightbox-name lightbox-meta"
+            title={[current.name, metaDetails].filter(Boolean).join(' · ')}
+          >
+            <span class="lightbox-meta-name">{displayName}</span>
+            {metaDetails && <span class="lightbox-meta-details">{metaDetails}</span>}
+          </div>
+        ) : (
+          <span class="lightbox-name" title={current.name}>
+            {displayName}
+          </span>
+        )}
         {current.type === 'image' && (
           <div class="lightbox-zoom-controls">
             <ViewerButton

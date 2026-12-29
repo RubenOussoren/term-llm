@@ -22,8 +22,8 @@ function renderUploads(attachments: Attachment[]) {
   return { store, ...view };
 }
 
-it('shows images without text and files with their type and size in the message box', () => {
-  const { container } = renderUploads([
+it('shows images without text and files with their type and size in the message box', async () => {
+  const { container, store } = renderUploads([
     { id: 'archive', name: 'archive.zip', type: 'application/zip', size: 1234, status: 'ready' },
     {
       id: 'image',
@@ -49,6 +49,8 @@ it('shows images without text and files with their type and size in the message 
     within(image).getByRole('button', { name: 'Preview one.png' }).querySelector('img'),
   ).toHaveAttribute('src', 'blob:image-one');
   expect(within(clip).getByRole('status')).toHaveTextContent('Preparing 42%');
+  await userEvent.click(within(image).getByRole('button', { name: 'Preview one.png' }));
+  expect(store.lightbox.value?.items?.[0]).toMatchObject({ width: 320, height: 240, size: 2048 });
 });
 
 it('shows a failed upload with its error and retries it', async () => {
@@ -85,4 +87,24 @@ it('keeps keyboard focus in the uploads while removing them', async () => {
   expect(screen.getByRole('button', { name: 'Remove a.txt' })).toHaveFocus();
   await userEvent.keyboard('{Enter}');
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
+});
+
+it.each([
+  ['Video frame at 00:03.240 of 00:08.000 — north-head.mp4', '00:03.240'],
+  ['Video frame at 1:01:01.500 — Concert', '1:01:01.500'],
+  ['Annotated screenshot', ''],
+])('shows only the timecode on the tile for %s', (frameCaption, timestamp) => {
+  renderUploads([
+    {
+      id: 'frame',
+      name: 'frame.png',
+      type: 'image/png',
+      previewURL: 'blob:frame',
+      frameCaption,
+      status: 'ready',
+    },
+  ]);
+  const tile = screen.getByRole('listitem');
+  expect(tile).toHaveAttribute('title', frameCaption);
+  expect(tile.textContent).toBe(timestamp);
 });

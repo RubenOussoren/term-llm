@@ -1,9 +1,63 @@
-.composer-box:has(> .attachments) {
-  --att-size: 112px;
+.composer-box:has(> .attachments-area) {
+  --att-size: 80px;
+  --att-file-width: 112px;
+  --att-menu-offset: var(--att-size);
+}
+
+.composer-box:has(> .attachments-area > .attachments-failures) {
+  --att-menu-offset: calc(var(--att-size) + 2rem);
+}
+
+.attachments-area {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.attachments-viewport {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+}
+
+.attachments-viewport::before,
+.attachments-viewport::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: var(--z-local-raised);
+  width: 32px;
+  background: linear-gradient(
+    var(--att-fade-dir),
+    color-mix(in oklab, var(--surface) 92%, transparent),
+    color-mix(in oklab, var(--surface) 0%, transparent)
+  );
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.attachments-viewport::before {
+  --att-fade-dir: to right;
+
+  left: 0;
+}
+
+.attachments-viewport::after {
+  --att-fade-dir: to left;
+
+  right: 0;
+}
+
+.attachments-viewport.can-scroll-prev::before,
+.attachments-viewport.can-scroll-next::after {
+  opacity: 1;
 }
 
 .attachments {
-  grid-column: 1 / -1;
   display: flex;
   gap: 6px;
   min-width: 0;
@@ -11,8 +65,91 @@
   padding: 0;
   overflow: auto hidden;
   overscroll-behavior-x: contain;
+  scrollbar-width: none;
   border-radius: var(--radius-md);
   list-style: none;
+}
+
+.attachments::-webkit-scrollbar {
+  display: none;
+}
+
+.att-scroll-btn {
+  position: absolute;
+  top: 50%;
+  z-index: var(--z-local-control);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  color: var(--text);
+  box-shadow: var(--shadow-soft);
+  transform: translateY(-50%);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.att-scroll-btn.is-prev {
+  left: 4px;
+}
+
+.att-scroll-btn.is-next {
+  right: 4px;
+}
+
+.att-scroll-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.att-scroll-btn:is(:hover, :focus-visible) {
+  background: var(--surface-2);
+  border-color: var(--text-muted);
+}
+
+.att-scroll-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.attachments-failures {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 2px 9px 2px 7px;
+  border: 1px solid var(--state-error-border);
+  border-radius: var(--radius-full);
+  background: var(--state-error-bg);
+  color: var(--danger);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.attachments-failures:hover {
+  background: color-mix(in oklab, var(--danger) 12%, transparent);
+  border-color: var(--danger);
+}
+
+.attachments-failures:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.att-failures-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 .attachment-chip {
@@ -20,18 +157,20 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  width: var(--att-size);
+  width: var(--att-file-width);
   height: var(--att-size);
-  padding: 7px;
+  padding: 4px 7px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-2);
   font-size: 0.78rem;
   line-height: 1.3;
+  scroll-margin-inline: 36px;
 }
 
 .attachment-chip.is-image {
+  width: var(--att-size);
   padding: 0;
 }
 
@@ -62,6 +201,26 @@
   outline-offset: -2px;
 }
 
+.att-frame-time {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  max-width: calc(100% - 10px);
+  padding: 1px 5px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 62%);
+  color: #fff;
+  font-size: 0.65rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
 .att-type {
   display: flex;
   align-items: center;
@@ -77,8 +236,8 @@
 
 .att-icon {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
 .att-name {
@@ -172,26 +331,65 @@
   outline: 2px solid var(--accent);
 }
 
-.composer-box:has(> .attachments) > :is(.slash-command-menu, .composer-add-menu) {
-  max-height: min(60dvh, calc(var(--app-height) - var(--safe-top) - 7rem - var(--att-size)));
+.composer-box:has(> .attachments-area) > :is(.slash-command-menu, .composer-add-menu) {
+  max-height: min(60dvh, calc(var(--app-height) - var(--safe-top) - 7rem - var(--att-menu-offset)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attachments-viewport::before,
+  .attachments-viewport::after,
+  .att-scroll-btn {
+    transition: none;
+  }
 }
 
 @media (width <= 700px) {
-  .composer-box:has(> .attachments) {
-    --att-size: 104px;
+  .composer-box:has(> .attachments-area) {
+    --att-file-width: 104px;
   }
 
+  .attachments-viewport,
   .attachments,
   .attachment-chip {
     border-radius: var(--radius-xl);
   }
+
+  .att-frame-time {
+    bottom: 6px;
+    left: 6px;
+    max-width: calc(100% - 12px);
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
+  .composer-box:has(> .attachments-area > .attachments-failures) {
+    --att-menu-offset: calc(var(--att-size) + 2.5rem);
+  }
+
   .att-remove {
     width: 44px;
     height: 44px;
     place-items: start end;
     padding: 5px;
+  }
+
+  .attachments-failures {
+    min-height: 32px;
+    padding: 4px 11px 4px 9px;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .att-scroll-btn {
+    display: none;
+  }
+
+  .attachments-viewport::before,
+  .attachments-viewport::after {
+    width: 24px;
+  }
+
+  .attachment-chip {
+    scroll-margin-inline: 20px;
   }
 }
