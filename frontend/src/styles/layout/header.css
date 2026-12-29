@@ -463,7 +463,7 @@ dialog.chip-popover::backdrop {
 .chip-popover-runtime {
   z-index: var(--z-runtime-popover);
   white-space: normal;
-  min-width: 280px;
+  width: 360px;
   max-height: min(30rem, calc(var(--app-height) - 1rem));
   padding: 0.75rem;
 }
@@ -759,6 +759,10 @@ dialog.chip-popover::backdrop {
     box-shadow:
       0 18px 48px rgb(0 0 0 / 42%),
       0 2px 8px rgb(0 0 0 / 24%);
+  }
+
+  .chip-popover-runtime {
+    width: auto;
   }
 
   .runtime-popover-header {

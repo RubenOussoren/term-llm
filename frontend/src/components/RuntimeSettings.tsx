@@ -101,9 +101,6 @@ export function RuntimeSettings({
       <div class="runtime-popover-header">
         <div class="runtime-popover-heading">
           <div class="runtime-popover-title">Runtime</div>
-          <div class="runtime-popover-hint">
-            Provider, model, effort, speed, and MCP servers for the next reply
-          </div>
         </div>
         <button
           ref={initialFocus}

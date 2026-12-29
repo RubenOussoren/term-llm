@@ -1283,9 +1283,6 @@ describe('Preact-owned chat surfaces', () => {
     const dialog = screen.getByRole('dialog', { name: 'Runtime settings' });
     expect(dialog.tagName).toBe('DIALOG');
     expect(dialog).toHaveAttribute('open');
-    expect(dialog).toHaveTextContent(
-      'Provider, model, effort, speed, and MCP servers for the next reply',
-    );
     const closeRuntime = screen.getByRole('button', { name: 'Close runtime settings' });
     expect(closeRuntime).toHaveFocus();
     // A pointer open hides the scripted-focus ring until a key is pressed.
