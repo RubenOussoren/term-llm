@@ -283,6 +283,8 @@ On supported Unix servers, enter `/shell` in an existing Web UI conversation to 
 
 The browser never sends a filesystem path. The server resolves the persisted session binding without creating or pinning an LLM runtime, and advertises support as `shell.enabled` from `GET /ui/v1/capabilities`. Unsupported platforms and API-only servers leave the command hidden. Shell input is explicit direct operator execution—it does not use the model shell-tool approval flow.
 
+The terminal runs Ghostty's VT core as WebAssembly and draws Kitty graphics, including images placed with Unicode placeholders, so `term-llm chat`, `term-llm image` and `kitten icat` show pictures in it. The PTY reports its size in pixels. Images must be sent through the terminal stream: files, shared memory, animation, Sixel and iTerm2 images are not supported. Reattaching replays the last 1 MiB of output. When there was more, full-screen programs such as `term-llm chat` are asked to repaint, which brings their images back; older images in plain shell output are not redrawn. The shell sets `TERM_PROGRAM=term-llm` and drops variables such as `TMUX` and `KITTY_WINDOW_ID` inherited from the terminal that started the server.
+
 Shell control uses authenticated HTTP mutations plus a resumable SSE response rather than WebSockets, so the same protocol works through direct serve, Hub proxying, and reverse-connected Hub nodes. Shell endpoints additionally require the first-party browser origin and are not opened to configured cross-origin API callers.
 
 ## Project-aware Responses and worktrees

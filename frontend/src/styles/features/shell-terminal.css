@@ -383,7 +383,8 @@
 }
 
 .shell-terminal {
-  flex: 1 1 auto;
+  /* Zero basis: scrollback must not squeeze the header. */
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -400,13 +401,41 @@
   text-align: center;
 }
 
-.shell-terminal .xterm {
+.shell-terminal-screen.wterm {
+  --term-bg: #111418;
+  --term-fg: #dce2e8;
+  --term-cursor: #eef2f5;
+  --term-color-0: #171b20;
+  --term-color-1: #e06c75;
+  --term-color-2: #98c379;
+  --term-color-3: #e5c07b;
+  --term-color-4: #61afef;
+  --term-color-5: #c678dd;
+  --term-color-6: #56b6c2;
+  --term-color-7: #d7dae0;
+  --term-color-8: #5c6370;
+  --term-color-9: #ef2929;
+  --term-color-10: #8ae234;
+  --term-color-11: #fce94f;
+  --term-color-12: #729fcf;
+  --term-color-13: #ad7fa8;
+  --term-color-14: #34e2e2;
+  --term-color-15: #fff;
+  --term-font-family: var(--font-mono);
+  --term-font-size: 14px;
+  --term-line-height: 1.35;
+
+  font-variant-ligatures: none;
+  box-sizing: border-box;
   height: 100%;
   padding: 12px 10px 10px;
+  border-radius: 0;
+  box-shadow: none;
+  scrollbar-color: #4f5862 #111418;
 }
 
-.shell-terminal .xterm-viewport {
-  scrollbar-color: #4f5862 #111418;
+.shell-terminal-screen.wterm ::selection {
+  background: rgb(66 84 102 / 60%);
 }
 
 @media (width <= 760px) {
@@ -474,7 +503,7 @@
     font-size: 11px;
   }
 
-  .shell-terminal .xterm {
+  .shell-terminal-screen.wterm {
     padding: 8px 5px max(5px, env(safe-area-inset-bottom));
   }
 }

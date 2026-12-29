@@ -50,13 +50,19 @@ var rowColDiacritics = []rune{
 }
 
 func renderKitty(img stdimage.Image, req Request, cellW, cellH int, cacheKey string) (Result, error) {
+	if normalizeMode(req.Mode) == ModeViewport {
+		return renderKittyPlaceholders(img, req, cellW, cellH, cacheKey)
+	}
 	cols, rows := fitCells(img, req, cellW, cellH)
 	img = scaledForCells(img, cols, rows, cellW, cellH)
+	return renderKittyDirect(img, cols, rows, cacheKey)
+}
 
-	if normalizeMode(req.Mode) != ModeViewport {
-		return renderKittyDirect(img, cols, rows, cacheKey)
-	}
-
+// renderKittyPlaceholders uploads PNG bytes inline and draws them through
+// Unicode placeholder cells.
+func renderKittyPlaceholders(img stdimage.Image, req Request, cellW, cellH int, cacheKey string) (Result, error) {
+	cols, rows := fitCells(img, req, cellW, cellH)
+	img = scaledForCells(img, cols, rows, cellW, cellH)
 	imageID := nextImageID()
 
 	b64Data, err := encodePNGBase64(img)
@@ -144,6 +150,14 @@ func KittyDeletePlacementSequence(imageID, placementID uint32) string {
 		return ""
 	}
 	return fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,p=%d,q=2\x1b\\", imageID, placementID)
+}
+
+// kittyInlineUpload transmits a PNG through the terminal stream without placing it.
+func kittyInlineUpload(imageID uint32, data []byte) string {
+	var upload bytes.Buffer
+	upload.WriteString(KittyDeleteImageSequence(imageID))
+	writeKittyPNG(&upload, fmt.Sprintf("a=t,t=d,f=100,i=%d,q=2,", imageID), "", base64.StdEncoding.EncodeToString(data))
+	return upload.String()
 }
 
 func renderKittyDirect(img stdimage.Image, cols, rows int, cacheKey string) (Result, error) {

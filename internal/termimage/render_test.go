@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,33 @@ import (
 
 	"github.com/term-llm/term-llm/internal/testutil/must"
 )
+
+func TestWebShellUploadsImagesInline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "image.png")
+	f, err := os.Create(path)
+	must.NoErr(t, err)
+	must.NoErr(t, png.Encode(f, image.NewRGBA(image.Rect(0, 0, 20, 20))))
+	must.NoErr(t, f.Close())
+	// A window ID inherited from the server's terminal must not matter.
+	env := Environment{TermProgram: "term-llm", Term: "xterm-256color", KittyWindowID: "1"}
+	for _, mode := range []Mode{ModeScrollback, ModeOneShot} {
+		result, err := RenderWithEnvironment(Request{Path: path, Mode: mode, CellWidthPx: 10, CellHeightPx: 20}, env)
+		must.NoErr(t, err)
+		if strings.Contains(result.Upload, "t=f") || !strings.Contains(result.Upload, "t=d") || !strings.Contains(result.Place, "U=1") {
+			t.Errorf("%s: want inline data drawn by placeholders, got upload %q place %q", mode, result.Upload, result.Place)
+		}
+	}
+	// The chat compositor places the same inline upload itself.
+	direct, err := RenderWithEnvironment(Request{Path: path, Mode: ModeOneShot, Protocol: ProtocolKitty, DirectPlacement: true, CellWidthPx: 10, CellHeightPx: 20}, env)
+	must.NoErr(t, err)
+	if strings.Contains(direct.Upload, "t=f") || !strings.Contains(direct.Upload, "a=t,t=d") || strings.Contains(direct.Place, "U=1") {
+		t.Errorf("chat: want an inline upload placed directly, got upload %q place %q", direct.Upload, direct.Place)
+	}
+	env.Tmux = "session"
+	if got := Select(Request{Mode: ModeScrollback}, env).Protocol; got == ProtocolKitty {
+		t.Error("tmux inside the web shell must not receive Kitty graphics")
+	}
+}
 
 func TestSelectProtocolByModeAndEnvironment(t *testing.T) {
 	tests := []struct {

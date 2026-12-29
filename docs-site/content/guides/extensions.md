@@ -460,14 +460,14 @@ To disable extensions server-wide, restart with `--disable-extensions`, or set `
 `term-llm serve web` gives the web UI page a Content-Security-Policy limiting where page scripts (including extensions and any injected script) can send data or load resources from:
 
 ```text
-default-src 'self'; script-src 'self' blob: 'sha256-…'; style-src 'self' 'unsafe-inline' <style origins>;
+default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-…'; style-src 'self' 'unsafe-inline' <style origins>;
 img-src 'self' data: blob: <img origins>; font-src 'self' data: <font origins>;
 connect-src 'self' <connect origins>; media-src 'self' data: blob:; worker-src 'self';
 frame-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self';
 form-action 'self'; frame-ancestors 'self'; report-uri <base>/v1/csp-report
 ```
 
-Inline bootstrap scripts are allowed by hash, not with `'unsafe-inline'`. `blob:` in `script-src` exists only for the live-voice audio worklet, built from a `blob:` URL; it lets page script run code it constructed itself, of little use to an attacker who can already run script. Styles keep `'unsafe-inline'` because the startup screen, math and code highlighting use inline styles. Same-origin WebSockets and server-sent events are covered by `'self'`.
+Inline bootstrap scripts are allowed by hash, not with `'unsafe-inline'`. `blob:` in `script-src` exists only for the live-voice audio worklet, built from a `blob:` URL; it lets page script run code it constructed itself, of little use to an attacker who can already run script. `'wasm-unsafe-eval'` lets the `/shell` terminal compile its WebAssembly core; it does not permit `eval` of JavaScript. Styles keep `'unsafe-inline'` because the startup screen, math and code highlighting use inline styles. Same-origin WebSockets and server-sent events are covered by `'self'`.
 
 External images and media in model replies (`![](https://…)`) and remote `image_url` inputs from API clients shown in the transcript are **not** allowed by default: loading a remote image is the usual way a prompt-injected reply leaks conversation data, so the policy reports it (and blocks it when enforced). The stock UI loads no other remote images; it bundles icons and serves uploads, generated images and media itself. To allow a trusted image host, declare it in an extension's `img` permission.
 

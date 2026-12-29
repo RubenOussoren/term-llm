@@ -28,8 +28,11 @@ function readShellLayout(storage: Storage, key: string): ShellLayoutPreference {
 }
 
 export interface ShellSink {
-  write(data: Uint8Array): void;
+  /** `replay` marks retained output that an earlier terminal already answered. */
+  write(data: Uint8Array, replay?: boolean): void;
   reset(): void;
+  /** Size of the character grid in CSS pixels. */
+  pixelSize?(): { width: number; height: number } | null;
 }
 
 /**

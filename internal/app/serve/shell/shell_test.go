@@ -137,7 +137,7 @@ func TestServeShellProcessDrainsHighVolumeOutputBeforeExit(t *testing.T) {
 	callbackStarted, releaseOutput := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	seenBytes := 0
-	process, err := startProcess(dir, 80, 24, func(data []byte) {
+	process, err := startProcess(dir, Size{Cols: 80, Rows: 24}, func(data []byte) {
 		// Keep the final callback outstanding while the producer exits. Drain
 		// completion must join output delivery, not merely wait for reader EOF.
 		// Earlier callbacks stay unblocked so even tiny PTY reads cannot fill
@@ -199,7 +199,7 @@ func TestServeShellCleanupOnIdleSessionDeletionAndShutdown(t *testing.T) {
 	exists.Store(true)
 	manager := NewManager(10*time.Millisecond, func(string) bool { return exists.Load() })
 	cwd := t.TempDir()
-	first, _, err := manager.Create("idle", cwd, 80, 24)
+	first, _, err := manager.Create("idle", cwd, Size{Cols: 80, Rows: 24})
 	must.NoErr(t, err)
 	first.mu.Lock()
 	first.lastUsed = time.Now().Add(-time.Hour)
@@ -207,18 +207,18 @@ func TestServeShellCleanupOnIdleSessionDeletionAndShutdown(t *testing.T) {
 	manager.evictExpired()
 	waitForShellExit(t, first)
 
-	second, _, err := manager.Create("deleted", cwd, 80, 24)
+	second, _, err := manager.Create("deleted", cwd, Size{Cols: 80, Rows: 24})
 	must.NoErr(t, err)
 	exists.Store(false)
 	manager.evictExpired()
 	waitForShellExit(t, second)
 
 	exists.Store(true)
-	third, _, err := manager.Create("shutdown", cwd, 80, 24)
+	third, _, err := manager.Create("shutdown", cwd, Size{Cols: 80, Rows: 24})
 	must.NoErr(t, err)
 	manager.Close()
 	waitForShellExit(t, third)
-	if _, _, err := manager.Create("late", cwd, 80, 24); !errors.Is(err, ErrClosed) {
+	if _, _, err := manager.Create("late", cwd, Size{Cols: 80, Rows: 24}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("create after shutdown error = %v", err)
 	}
 }
@@ -239,7 +239,7 @@ func TestServeShellProcessGroupCleanup(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	manager := NewManager(time.Minute, nil)
 	defer manager.Close()
-	shell, _, err := manager.Create("group", t.TempDir(), 80, 24)
+	shell, _, err := manager.Create("group", t.TempDir(), Size{Cols: 80, Rows: 24})
 	must.NoErr(t, err)
 	// Whitespace after $! avoids interactive Bash history expansion of !;.
 	must.NoErr(t, shell.writeFrom(writeBrowser, []byte("sleep 30 & child=$! ; printf '__child__%s\\n' \"$child\"\n")))

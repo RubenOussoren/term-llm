@@ -102,7 +102,7 @@ func (m *Manager) sessionOperation(sessionID string) *sync.Mutex {
 	return op
 }
 
-func (m *Manager) Create(sessionID, cwd string, cols, rows int) (*Shell, bool, error) {
+func (m *Manager) Create(sessionID, cwd string, size Size) (*Shell, bool, error) {
 	op := m.sessionOperation(sessionID)
 	op.Lock()
 	defer op.Unlock()
@@ -115,7 +115,7 @@ func (m *Manager) Create(sessionID, cwd string, cols, rows int) (*Shell, bool, e
 	current := m.shells[sessionID]
 	m.mu.Unlock()
 	if current != nil && current.Alive() {
-		if err := current.Resize(cols, rows); err != nil {
+		if err := current.Resize(size); err != nil {
 			return nil, false, fmt.Errorf("resize attached shell: %w", err)
 		}
 		return current, false, nil
@@ -138,7 +138,7 @@ func (m *Manager) Create(sessionID, cwd string, cols, rows int) (*Shell, bool, e
 		return nil, false, err
 	}
 	shell := NewShell(id, sessionID, cwd)
-	process, err := startProcess(cwd, cols, rows, shell.AppendOutput)
+	process, err := startProcess(cwd, size, shell.AppendOutput)
 	if err != nil {
 		shell.generationCancel()
 		return nil, false, err

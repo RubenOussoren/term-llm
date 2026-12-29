@@ -124,7 +124,7 @@ describe('session mutation request contracts', () => {
         { store_instance_id: 'store', through_seq: 42 },
         {},
       ],
-      [() => routes.shellCreate(id, 100, 30), 'shell', { cols: 100, rows: 30 }, {}],
+      [() => routes.shellCreate(id, { cols: 100, rows: 30 }), 'shell', { cols: 100, rows: 30 }, {}],
       [
         () => routes.shellInput(id, 'sh', 'text'),
         'shell/input',
@@ -132,7 +132,7 @@ describe('session mutation request contracts', () => {
         {},
       ],
       [
-        () => routes.shellResize(id, 'sh', 80, 24),
+        () => routes.shellResize(id, 'sh', { cols: 80, rows: 24 }),
         'shell/resize',
         { shell_id: 'sh', cols: 80, rows: 24 },
         {},
@@ -256,7 +256,7 @@ describe('shell endpoints', () => {
     const routes = endpoints({ json, request } as unknown as APIClient);
     const controller = new AbortController();
 
-    await routes.shellCreate('session/one', 100, 30);
+    await routes.shellCreate('session/one', { cols: 100, rows: 30 });
     expect(json).toHaveBeenLastCalledWith(
       '/v1/sessions/session%2Fone/shell',
       {

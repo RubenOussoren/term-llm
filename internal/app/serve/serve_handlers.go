@@ -160,6 +160,8 @@ func uiAssetContentType(name string) string {
 		return "text/css; charset=utf-8"
 	case ".woff2":
 		return "font/woff2"
+	case ".wasm":
+		return "application/wasm"
 	default:
 		return mime.TypeByExtension(extension)
 	}

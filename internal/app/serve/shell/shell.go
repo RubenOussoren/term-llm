@@ -19,6 +19,7 @@ const (
 	maxCols          = 500
 	minRows          = 1
 	maxRows          = 300
+	maxPixels        = 1<<16 - 1
 	drainWait        = 3 * time.Second
 	activityBytes    = 256 << 10
 	activitySegments = 1024
@@ -40,9 +41,25 @@ type Exit struct {
 	Err  error
 }
 
+// Size is a terminal grid and, when the browser can measure it, the grid's size
+// in pixels. Kitty graphics clients read the pixel size from the PTY to turn
+// image dimensions into cells; zero means unknown.
+type Size struct {
+	Cols     int `json:"cols"`
+	Rows     int `json:"rows"`
+	WidthPx  int `json:"width_px,omitempty"`
+	HeightPx int `json:"height_px,omitempty"`
+}
+
+// Valid reports whether the size is within the supported terminal bounds.
+func (s Size) Valid() bool {
+	return s.Cols >= minCols && s.Cols <= maxCols && s.Rows >= minRows && s.Rows <= maxRows &&
+		s.WidthPx >= 0 && s.WidthPx <= maxPixels && s.HeightPx >= 0 && s.HeightPx <= maxPixels
+}
+
 type Process interface {
 	Write([]byte) (int, error)
-	Resize(cols, rows int) error
+	Resize(Size) error
 	Close()
 	Done() <-chan Exit
 }
@@ -127,6 +144,8 @@ type Shell struct {
 	outputStart int
 	baseOffset  int64
 	nextOffset  int64
+	delivered   int64
+	cut         replayCut
 	exited      bool
 	exitCode    int
 	lastUsed    time.Time
@@ -184,7 +203,9 @@ type Shell struct {
 }
 
 type OutputSnapshot struct {
-	Reset      bool
+	Reset bool
+	// Prelude restores the terminal state at BaseOffset after a reset.
+	Prelude    []byte
 	BaseOffset int64
 	NextOffset int64
 	DataOffset int64
@@ -220,12 +241,15 @@ func (s *Shell) AppendOutput(data []byte) {
 	s.nextOffset += int64(len(data))
 	s.lastUsed = time.Now()
 	if len(data) >= ReplayBytes {
+		s.cut.feed(s.output[s.outputStart:])
+		s.cut.feed(data[:len(data)-ReplayBytes])
 		s.output = append(s.output[:0], data[len(data)-ReplayBytes:]...)
 		s.outputStart = 0
 		s.baseOffset = s.nextOffset - int64(len(s.output))
 	} else {
 		s.output = append(s.output, data...)
 		if overflow := len(s.output) - s.outputStart - ReplayBytes; overflow > 0 {
+			s.cut.feed(s.output[s.outputStart : s.outputStart+overflow])
 			s.outputStart += overflow
 			s.baseOffset += int64(overflow)
 		}
@@ -326,8 +350,10 @@ func (s *Shell) Snapshot(offset int64) OutputSnapshot {
 	s.lastUsed = time.Now()
 	visibleNextOffset := s.visibleNextOffsetLocked()
 	reset := offset < s.baseOffset || offset > visibleNextOffset
+	var prelude []byte
 	if reset {
 		offset = s.baseOffset
+		prelude = s.cut.prelude()
 	}
 	available := visibleNextOffset - offset
 	if available > chunkBytes {
@@ -340,18 +366,32 @@ func (s *Shell) Snapshot(offset int64) OutputSnapshot {
 		data = append([]byte(nil), s.output[start:end]...)
 	}
 	return OutputSnapshot{
-		Reset: reset, BaseOffset: s.baseOffset, NextOffset: visibleNextOffset,
+		Reset: reset, Prelude: prelude, BaseOffset: s.baseOffset, NextOffset: visibleNextOffset,
 		DataOffset: offset, Data: data, Exited: s.exited, ExitCode: s.exitCode, Changed: s.changed,
 	}
 }
 
-func (s *Shell) Resize(cols, rows int) error {
+// markDelivered records that output before offset has been sent to a browser,
+// whose terminal answers the queries in it.
+func (s *Shell) markDelivered(offset int64) {
+	s.mu.Lock()
+	s.delivered = max(s.delivered, offset)
+	s.mu.Unlock()
+}
+
+func (s *Shell) deliveredOffset() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.delivered
+}
+
+func (s *Shell) Resize(size Size) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if !s.Alive() {
 		return io.ErrClosedPipe
 	}
-	if err := s.process.Resize(cols, rows); err != nil {
+	if err := s.process.Resize(size); err != nil {
 		return err
 	}
 	s.touch()
@@ -382,11 +422,6 @@ func (s *Shell) close() {
 	if s.process != nil {
 		s.process.Close()
 	}
-}
-
-// ValidSize reports whether cols and rows are within the supported terminal bounds.
-func ValidSize(cols, rows int) bool {
-	return cols >= minCols && cols <= maxCols && rows >= minRows && rows <= maxRows
 }
 
 // ID returns the shell generation identifier.

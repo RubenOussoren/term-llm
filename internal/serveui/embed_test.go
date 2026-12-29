@@ -25,7 +25,7 @@ func TestGeneratedBundleAssets(t *testing.T) {
 		"dist/chunks/highlight.js", "dist/chunks/katex.js", "dist/chunks/katex.css", "dist/chunks/mcp-operations.js",
 		"dist/chunks/MarkdownFilePreview.js", "dist/chunks/markdown-preview-store.js",
 		"dist/chunks/ShellOverlay.js", "dist/chunks/markdown-document.js", "dist/chunks/file-text.js",
-		"dist/assets/MarkdownFilePreview.css", "dist/assets/ShellOverlay.css",
+		"dist/assets/MarkdownFilePreview.css", "dist/assets/ShellOverlay.css", "dist/assets/ghostty-vt.wasm",
 	} {
 		body, err := testBuildAsset(name)
 		if err != nil {
@@ -107,7 +107,7 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// attention reconciliation, native commit review/editor controls, the
 		// resumable server-authoritative shell collaboration transport/store,
 		// inline tool media presentation, and the small eager Markdown review
-		// toggle/loader are first-party shell code. The xterm terminal, preview body,
+		// toggle/loader are first-party shell code. The wterm terminal, preview body,
 		// parser, source transport, and feature CSS remain in bounded lazy chunks.
 		// Keep bounded headroom while still failing meaningful accidental regressions.
 		// The bounded approval dialog, keyboard controls, and isolated streaming,
@@ -302,6 +302,12 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Pinch math and image clipboard operations load with the viewer, never chat startup.
 		"dist/chunks/LightboxCopy.js":      {raw: 1_900, gzip: 960},
 		"dist/chunks/lightbox-geometry.js": {raw: 1_100, gzip: 650},
+		// The shell terminal: wterm's DOM renderer and Ghostty's VT core compiled to
+		// WebAssembly, measuring 195.1/59.0 kB and 609.7/209.3 kB. Both load only
+		// when a shell opens. wterm's own core must stay out (see vite.config.ts).
+		"dist/chunks/ShellOverlay.js":  {raw: 197_000, gzip: 59_600},
+		"dist/assets/ShellOverlay.css": {raw: 17_000, gzip: 4_300},
+		"dist/assets/ghostty-vt.wasm":  {raw: 612_000, gzip: 211_000},
 		// Original video file actions are optional; keep the transport out of startup.
 		"dist/chunks/video-file-toolbar.js": {raw: 4_600, gzip: 2_200},
 		// Editing and snapshot PNG checks load on pencil intent; other raster
@@ -433,7 +439,7 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 func TestBundlePolicy(t *testing.T) {
 	js, err := testBuildAsset("dist/app.js")
 	must.NoErr(t, err)
-	for _, forbidden := range []string{"window.TermLLMApp", "preact/compat", "legacy-bridge", "./assets/highlight.css", "./assets/katex.css", "@xterm/xterm", "xterm-rows"} {
+	for _, forbidden := range []string{"window.TermLLMApp", "preact/compat", "legacy-bridge", "./assets/highlight.css", "./assets/katex.css", "term-grid", "ghostty-vt"} {
 		if bytes.Contains(js, []byte(forbidden)) {
 			t.Errorf("production bundle contains forbidden compatibility path %q", forbidden)
 		}
@@ -669,7 +675,7 @@ func TestHubBundlePolicy(t *testing.T) {
 	js, err := testBuildAsset("dist/hub.js")
 	must.NoErr(t, err)
 	for _, forbidden := range []string{
-		"marked", "DOMPurify", "KaTeX", "highlight.js", "@xterm", "WebRTC",
+		"marked", "DOMPurify", "KaTeX", "highlight.js", "ghostty-vt", "WebRTC",
 		"TERM_LLM_TEST", "mcp-store", "app-store", "chunks/",
 	} {
 		if bytes.Contains(js, []byte(forbidden)) {
@@ -969,7 +975,7 @@ func TestProxyAssetsStayStandalone(t *testing.T) {
 	}
 	js, err := StaticAsset("dist/proxy.js")
 	must.NoErr(t, err)
-	for _, marker := range []string{"preact", "DOMPurify", "KaTeX", "@xterm", "chunks/", "sourceMappingURL"} {
+	for _, marker := range []string{"preact", "DOMPurify", "KaTeX", "ghostty-vt", "chunks/", "sourceMappingURL"} {
 		if bytes.Contains(js, []byte(marker)) {
 			t.Errorf("proxy contains dependency marker %q", marker)
 		}

@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-func renderDirectKitty(req Request, cellW, cellH int, key string) (Result, error) {
+func renderDirectKitty(req Request, cellW, cellH int, key string, inlineUpload bool) (Result, error) {
 	f, err := os.Open(req.Path)
 	if err != nil {
 		return Result{}, fmt.Errorf("load image: %w", err)
@@ -56,6 +56,15 @@ func renderDirectKitty(req Request, cellW, cellH int, key string) (Result, error
 		}
 	}
 	result := renderKittyDirectFile(path, cols, rows, key)
+	if inlineUpload {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return Result{}, fmt.Errorf("read Kitty temp PNG: %w", err)
+		}
+		result.Upload = kittyInlineUpload(result.ImageID, data)
+		result.Full = result.Upload + result.Place
+		result.Display = result.Full
+	}
 	result.CellHeightPx = cellH
 	return result, nil
 }

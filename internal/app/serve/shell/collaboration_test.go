@@ -35,7 +35,7 @@ func (p *recordingServeShellProcess) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (p *recordingServeShellProcess) Resize(int, int) error { return nil }
+func (p *recordingServeShellProcess) Resize(Size) error { return nil }
 
 func (p *recordingServeShellProcess) Close() {}
 
@@ -50,7 +50,7 @@ type blockingCloseServeShellProcess struct {
 
 func (p *blockingCloseServeShellProcess) Write(data []byte) (int, error) { return len(data), nil }
 
-func (p *blockingCloseServeShellProcess) Resize(int, int) error { return nil }
+func (p *blockingCloseServeShellProcess) Resize(Size) error { return nil }
 
 func (p *blockingCloseServeShellProcess) Done() <-chan Exit { return p.done }
 
@@ -86,7 +86,7 @@ func TestServeShellEvictionSerializesCloseBeforeReplacement(t *testing.T) {
 	}
 	created := make(chan error, 1)
 	go func() {
-		_, _, err := manager.Create("session", t.TempDir(), 80, 24)
+		_, _, err := manager.Create("session", t.TempDir(), Size{Cols: 80, Rows: 24})
 		created <- err
 	}()
 	select {
@@ -159,7 +159,7 @@ func TestServeShellManagerConcurrentCreateUsesOneGeneration(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			shell, wasCreated, err := manager.Create("session", t.TempDir(), 80, 24)
+			shell, wasCreated, err := manager.Create("session", t.TempDir(), Size{Cols: 80, Rows: 24})
 			if err != nil {
 				errs <- err
 				return
@@ -288,7 +288,7 @@ func (p *contextBlockingServeShellProcess) WriteContext(ctx context.Context, _ [
 	return 0, ctx.Err()
 }
 
-func (p *contextBlockingServeShellProcess) Resize(int, int) error { return nil }
+func (p *contextBlockingServeShellProcess) Resize(Size) error { return nil }
 
 func (p *contextBlockingServeShellProcess) Close() {}
 
@@ -347,7 +347,7 @@ func (p *partialWriteServeShellProcess) Write(data []byte) (int, error) {
 	return len(data) / 2, errors.New("partial write")
 }
 
-func (p *partialWriteServeShellProcess) Resize(int, int) error { return nil }
+func (p *partialWriteServeShellProcess) Resize(Size) error { return nil }
 
 func (p *partialWriteServeShellProcess) Close() {}
 
@@ -392,7 +392,7 @@ func (p *bufferedServeShellProcess) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (p *bufferedServeShellProcess) Resize(int, int) error { return nil }
+func (p *bufferedServeShellProcess) Resize(Size) error { return nil }
 
 func (p *bufferedServeShellProcess) Close() {}
 
@@ -439,7 +439,7 @@ func (p *queuedInputFailureProcess) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (p *queuedInputFailureProcess) Resize(int, int) error { return nil }
+func (p *queuedInputFailureProcess) Resize(Size) error { return nil }
 
 func (p *queuedInputFailureProcess) Close() {}
 
@@ -1097,7 +1097,7 @@ func TestCollaborativeShellRealPTYExecFailsAsShellExit(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	manager := NewManager(time.Minute, func(string) bool { return true })
 	defer manager.Close()
-	shell, _, err := manager.Create("exec", t.TempDir(), 80, 24)
+	shell, _, err := manager.Create("exec", t.TempDir(), Size{Cols: 80, Rows: 24})
 	if err != nil {
 		t.Skipf("start PTY: %v", err)
 	}
@@ -1132,7 +1132,7 @@ func TestCollaborativeShellRealPTYErrexitFailsClosed(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	manager := NewManager(time.Minute, func(string) bool { return true })
 	defer manager.Close()
-	shell, _, err := manager.Create("errexit", t.TempDir(), 80, 24)
+	shell, _, err := manager.Create("errexit", t.TempDir(), Size{Cols: 80, Rows: 24})
 	if err != nil {
 		t.Skipf("start PTY: %v", err)
 	}
@@ -1147,7 +1147,7 @@ func TestCollaborativeShellRealPTYErrexitFailsClosed(t *testing.T) {
 	// Recreate a clean shell, enable sharing, and then let an agent command make
 	// the protocol-incompatible state change. Missing E must fail closed.
 	must.NoErr(t, manager.CloseShell("errexit", shell.id))
-	shell, _, err = manager.Create("errexit", t.TempDir(), 80, 24)
+	shell, _, err = manager.Create("errexit", t.TempDir(), Size{Cols: 80, Rows: 24})
 	must.NoErr(t, err)
 	probeCtx, cancel = context.WithTimeout(context.Background(), 750*time.Millisecond)
 	if err := shell.Probe(probeCtx); err != nil {
@@ -1312,7 +1312,7 @@ func TestCollaborativeShellRealPTYStatePersistence(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	manager := NewManager(time.Minute, func(string) bool { return true })
 	defer manager.Close()
-	shell, _, err := manager.Create("session", t.TempDir(), 80, 24)
+	shell, _, err := manager.Create("session", t.TempDir(), Size{Cols: 80, Rows: 24})
 	if err != nil {
 		t.Skipf("start PTY: %v", err)
 	}

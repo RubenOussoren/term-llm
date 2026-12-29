@@ -1,8 +1,6 @@
 import type { TargetedKeyboardEvent, TargetedPointerEvent } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
+import { openShellTerminal, type ShellTerminal } from '../platform/shell-terminal';
 import '../styles/features/shell-terminal.css';
 import type { AppStore } from '../stores/app-store';
 import type { ShellLayout, ShellSink } from '../stores/shell-store';
@@ -64,8 +62,7 @@ const shellBindingActive = (store: AppStore, sessionId: string) =>
 
 export function ShellOverlay({ store }: { store: AppStore }) {
   const host = useRef<HTMLDivElement>(null);
-  const terminal = useRef<Terminal | null>(null);
-  const fitAddon = useRef<FitAddon | null>(null);
+  const terminal = useRef<ShellTerminal | null>(null);
   const sink = useRef<ShellSink | null>(null);
   const dragCleanup = useRef<(() => void) | null>(null);
   const [closing, setClosing] = useState(false);
@@ -96,74 +93,45 @@ export function ShellOverlay({ store }: { store: AppStore }) {
     if (!matchesActiveSession || !boundSessionId) return;
     const target = host.current;
     if (!target) return;
-    const instance = new Terminal({
-      allowProposedApi: false,
-      convertEol: false,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      fontFamily: getComputedStyle(target).getPropertyValue('--font-mono').trim() || 'monospace',
-      fontSize: 14,
-      lineHeight: 1.15,
-      scrollback: 10_000,
-      theme: {
-        background: '#111418',
-        foreground: '#dce2e8',
-        cursor: '#eef2f5',
-        cursorAccent: '#111418',
-        selectionBackground: '#42546699',
-        black: '#171b20',
-        red: '#e06c75',
-        green: '#98c379',
-        yellow: '#e5c07b',
-        blue: '#61afef',
-        magenta: '#c678dd',
-        cyan: '#56b6c2',
-        white: '#d7dae0',
-        brightBlack: '#5c6370',
-        brightWhite: '#ffffff',
+    const opening = new AbortController();
+    const active = () => !opening.signal.aborted && shellBindingActive(store, boundSessionId);
+    openShellTerminal(
+      target,
+      {
+        onData: (data) => {
+          if (active()) store.shellStore.input(data);
+        },
+        onResize: (cols, rows) => {
+          if (active()) store.shellStore.resize(cols, rows);
+        },
       },
-    });
-    const fit = new FitAddon();
-    instance.loadAddon(fit);
-    instance.parser?.registerOscHandler(7770, () => true);
-    instance.open(target);
-    terminal.current = instance;
-    fitAddon.current = fit;
-    sink.current = {
-      write: (data) => instance.write(data),
-      reset: () => instance.reset(),
-    };
-    const resize = () => {
-      if (!shellBindingActive(store, boundSessionId)) return;
-      try {
-        fit.fit();
-        if (instance.cols > 1 && instance.rows > 0)
-          store.shellStore.resize(instance.cols, instance.rows);
-      } catch {
-        // The overlay may be between layout and teardown.
-      }
-    };
-    const frame = requestAnimationFrame(() => {
-      if (!shellBindingActive(store, boundSessionId)) return;
-      resize();
-      instance.focus();
-      void store.shellStore.connect(instance.cols, instance.rows, sink.current!);
-    });
-    const input = instance.onData((data) => {
-      if (shellBindingActive(store, boundSessionId)) store.shellStore.input(data);
-    });
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
-    observer?.observe(target);
-    addEventListener('resize', resize);
+      opening.signal,
+    ).then(
+      (instance) => {
+        if (!active()) {
+          instance.dispose();
+          return;
+        }
+        terminal.current = instance;
+        sink.current = {
+          write: (data, replay) => instance.write(data, replay),
+          reset: () => instance.reset(),
+          pixelSize: () => instance.pixelSize(),
+        };
+        void store.shellStore.connect(instance.cols, instance.rows, sink.current);
+      },
+      (error: unknown) => {
+        if (!active()) return;
+        store.shellStore.status.value = 'error';
+        store.shellStore.error.value =
+          error instanceof Error ? error.message : 'Could not load the terminal.';
+      },
+    );
     return () => {
-      cancelAnimationFrame(frame);
-      removeEventListener('resize', resize);
-      observer?.disconnect();
-      input.dispose();
+      opening.abort();
       store.shellStore.detach();
-      instance.dispose();
+      terminal.current?.dispose();
       terminal.current = null;
-      fitAddon.current = null;
       sink.current = null;
     };
   }, [activeSessionId, boundSessionId, matchesActiveSession, store]);
@@ -182,27 +150,7 @@ export function ShellOverlay({ store }: { store: AppStore }) {
     setClosing(true);
     await store.shellStore.close();
   };
-  const refitTerminal = () => {
-    requestAnimationFrame(() => {
-      const instance = terminal.current;
-      try {
-        fitAddon.current?.fit();
-        if (
-          instance &&
-          shellBindingActive(store, boundSessionId) &&
-          instance.cols > 1 &&
-          instance.rows > 0
-        )
-          store.shellStore.resize(instance.cols, instance.rows);
-      } catch {
-        // Layout can change while the lazy terminal is being detached.
-      }
-    });
-  };
-  const selectLayout = (mode: ShellLayout) => {
-    store.shellStore.setLayout(mode);
-    refitTerminal();
-  };
+  const selectLayout = (mode: ShellLayout) => store.shellStore.setLayout(mode);
   const resizeDock = (
     mode: 'bottom' | 'right',
     clientX: number,
@@ -246,7 +194,6 @@ export function ShellOverlay({ store }: { store: AppStore }) {
           ? store.shellStore.dockBottomSize.peek()
           : store.shellStore.dockRightSize.peek();
       store.shellStore.setDockSize(resizeMode, finalSize);
-      refitTerminal();
     };
     dragCleanup.current = cleanup;
     addEventListener('pointermove', move);
@@ -276,7 +223,6 @@ export function ShellOverlay({ store }: { store: AppStore }) {
     if (next !== null) {
       event.preventDefault();
       store.shellStore.setDockSize(mode, clampDockSize(mode, next));
-      refitTerminal();
     }
   };
   const status = store.shellStore.status.value;

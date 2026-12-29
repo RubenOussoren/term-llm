@@ -196,7 +196,7 @@ func TestServeShellHTTPCreateInputOutputResizeAttachDeleteAndStaleID(t *testing.
 	}
 
 	resizeResp := shellJSONRequest(t, ts.Client(), http.MethodPost, base+"/resize", "secret", map[string]any{
-		"shell_id": created.ShellID, "cols": 91, "rows": 37,
+		"shell_id": created.ShellID, "cols": 91, "rows": 37, "width_px": 728, "height_px": 629,
 	})
 	if resizeResp.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(resizeResp.Body)
@@ -307,7 +307,7 @@ func TestServeShellServerStopTerminatesProcess(t *testing.T) {
 	srv, _, cwd := newShellTestServer(t, false)
 	manager, err := srv.shellEndpoints.Manager(srv.shellSessionExists)
 	must.NoErr(t, err)
-	shell, _, err := manager.Create("shell-session", cwd, 80, 24)
+	shell, _, err := manager.Create("shell-session", cwd, serveshell.Size{Cols: 80, Rows: 24})
 	must.NoErr(t, err)
 	must.NoErr(t, srv.Stop(context.Background()))
 	waitForShellExit(t, shell)

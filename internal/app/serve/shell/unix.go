@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -28,15 +30,32 @@ type unixProcess struct {
 
 func Supported() bool { return true }
 
-func startProcess(cwd string, cols, rows int, output func([]byte)) (Process, error) {
+// shellEnviron drops variables naming the terminal or multiplexer term-llm serve
+// was started from. The browser terminal is a different one, and image clients
+// would otherwise wrap or skip Kitty graphics for the wrong host.
+func shellEnviron(environ []string) []string {
+	return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
+			"KITTY_WINDOW_ID", "KITTY_PID", "LC_TERMINAL", "LC_TERMINAL_VERSION", "TERM_PROGRAM_VERSION":
+			return true
+		}
+		return false
+	})
+}
+
+func startProcess(cwd string, size Size, output func([]byte)) (Process, error) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
 	cmd := exec.Command(shell)
 	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=term-llm")
-	file, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	cmd.Env = append(shellEnviron(os.Environ()), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=term-llm")
+	file, err := pty.StartWithSize(cmd, &pty.Winsize{
+		Cols: uint16(size.Cols), Rows: uint16(size.Rows), X: uint16(size.WidthPx), Y: uint16(size.HeightPx),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -175,21 +194,48 @@ func (p *unixProcess) WriteContext(ctx context.Context, data []byte) (int, error
 	}
 }
 
-func (p *unixProcess) Resize(cols, rows int) error {
+func (p *unixProcess) Resize(size Size) error {
 	// Keep the descriptor valid during ioctl without racing Close or changing
 	// the file's blocking mode through Fd.
 	conn, err := p.file.SyscallConn()
 	if err != nil {
 		return err
 	}
-	size := unix.Winsize{Col: uint16(cols), Row: uint16(rows)}
+	winsize := unix.Winsize{
+		Col: uint16(size.Cols), Row: uint16(size.Rows), Xpixel: uint16(size.WidthPx), Ypixel: uint16(size.HeightPx),
+	}
 	var ioctlErr error
 	if err := conn.Control(func(fd uintptr) {
-		ioctlErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &size)
+		ioctlErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &winsize)
 	}); err != nil {
 		return err
 	}
 	return ioctlErr
+}
+
+// Repaint sends the foreground program a window-size signal. Setting an
+// unchanged size on the PTY would not.
+func (p *unixProcess) Repaint() error {
+	conn, err := p.file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var value int
+	var ioctlErr error
+	if err := conn.Control(func(fd uintptr) {
+		value, ioctlErr = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP)
+	}); err != nil {
+		return err
+	}
+	if ioctlErr != nil {
+		return ioctlErr
+	}
+	// The kernel fills in a 32-bit pid_t, which is negative without a group.
+	group := int32(value)
+	if group <= 1 {
+		return nil
+	}
+	return signalGroup(int(group), syscall.SIGWINCH)
 }
 
 func (p *unixProcess) Done() <-chan Exit { return p.done }

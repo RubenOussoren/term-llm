@@ -79,9 +79,9 @@ func RenderWithEnvironment(req Request, env Environment) (Result, error) {
 	case req.Mode == ModeViewport && (directKitty || isDeferredANSI(req, strategy.Protocol)):
 		result, err = reserveViewport(req, strategy.Protocol, cellW, cellH)
 	case directKitty && req.Mode == ModeOneShot:
-		result, err = renderDirectKitty(req, cellW, cellH, baseKey)
+		result, err = renderDirectKitty(req, cellW, cellH, baseKey, isWebShell(env))
 	default:
-		result, err = renderPixels(req, strategy.Protocol, cellW, cellH, baseKey)
+		result, err = renderPixels(req, strategy.Protocol, cellW, cellH, baseKey, isWebShell(env))
 	}
 	if err != nil {
 		return Result{Protocol: strategy.Protocol, TextFallback: req.Path, Warnings: strategy.Warnings, CacheKey: baseKey}, err
@@ -119,13 +119,16 @@ func fitImageHeader(f *os.File, req Request, cellW, cellH int) (int, int, error)
 	return cols, rows, nil
 }
 
-func renderPixels(req Request, protocol Protocol, cellW, cellH int, key string) (Result, error) {
+func renderPixels(req Request, protocol Protocol, cellW, cellH int, key string, inlineUpload bool) (Result, error) {
 	img, err := loadImage(req.Path)
 	if err != nil {
 		return Result{}, fmt.Errorf("load image: %w", err)
 	}
 	switch protocol {
 	case ProtocolKitty:
+		if inlineUpload {
+			return renderKittyPlaceholders(img, req, cellW, cellH, key)
+		}
 		return renderKitty(img, req, cellW, cellH, key)
 	case ProtocolITerm:
 		return renderITerm(img, req, cellW, cellH, key)

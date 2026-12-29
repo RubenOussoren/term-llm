@@ -84,7 +84,7 @@ func Select(req Request, env Environment) Strategy {
 	}
 
 	if mode == ModeViewport {
-		if req.DirectPlacement && supportsDirectViewportKitty(env) {
+		if req.DirectPlacement && (isWebShell(env) || supportsDirectViewportKitty(env)) {
 			return Strategy{Protocol: ProtocolKitty, Name: "kitty-viewport-direct"}
 		}
 		// Generic viewport text diffs can desynchronise Kitty placeholders.
@@ -105,6 +105,17 @@ func Select(req Request, env Environment) Strategy {
 		return Strategy{Protocol: ProtocolSixel, Name: "sixel"}
 	}
 	return Strategy{Protocol: ProtocolANSI, Name: "ansi-fallback"}
+}
+
+// isWebShell reports whether output goes to the web UI's /shell terminal, which
+// sets TERM_PROGRAM. It draws Kitty graphics but, running in a browser, cannot
+// read files named by an upload: image bytes must go through the stream. A
+// multiplexer inside that terminal inherits TERM_PROGRAM but does not pass
+// graphics through.
+func isWebShell(env Environment) bool {
+	return strings.EqualFold(strings.TrimSpace(env.TermProgram), "term-llm") &&
+		strings.EqualFold(strings.TrimSpace(env.Term), "xterm-256color") &&
+		env.Tmux == "" && env.Screen == "" && !env.Zellij
 }
 
 // The chat compositor sends local file references (t=f). TERM alone can be
@@ -161,7 +172,7 @@ func detectCapabilities(env Environment) capabilities {
 
 	var caps capabilities
 	caps.tmux = strings.TrimSpace(env.Tmux) != ""
-	if strings.TrimSpace(env.KittyWindowID) != "" || strings.Contains(term, "kitty") || termProgram == "kitty" || termProgram == "ghostty" || strings.Contains(termProgram, "ghostty") {
+	if isWebShell(env) || strings.TrimSpace(env.KittyWindowID) != "" || strings.Contains(term, "kitty") || termProgram == "kitty" || termProgram == "ghostty" || strings.Contains(termProgram, "ghostty") {
 		caps.kitty = true
 	}
 	if termProgram == "iterm.app" || lcTerminal == "iterm2" || termProgram == "wezterm" || strings.Contains(termProgram, "wezterm") {

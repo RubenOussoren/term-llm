@@ -1147,6 +1147,26 @@ func TestHandleUI_PrecompressedAssetNegotiation(t *testing.T) {
 	}
 }
 
+// Browsers compile WebAssembly while it downloads only when it has this type.
+func TestHandleUI_TerminalWASMIsStoredCompressed(t *testing.T) {
+	srv := &serveServer{cfg: serveServerConfig{ui: true, basePath: "/ui"}}
+	name := uiBuildAsset(t, "dist/assets/ghostty-vt.wasm")
+	stored, gzipped, err := serveui.EncodedAsset(name)
+	if err != nil || !gzipped {
+		t.Fatalf("EncodedAsset(%s): gzipped=%v err=%v", name, gzipped, err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rr := webtest.Serve(srv.handleUI, req)
+	webtest.Status(t, rr, http.StatusOK)
+	if got := rr.Header().Get("Content-Type"); got != "application/wasm" {
+		t.Errorf("content-type = %q, want application/wasm", got)
+	}
+	if rr.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(rr.Body.Bytes(), stored) {
+		t.Error("stored gzip bytes were not served unchanged")
+	}
+}
+
 func TestHandleUI_NoncanonicalAssetNamesDoNotGrowCache(t *testing.T) {
 	srv := &serveServer{cfg: serveServerConfig{ui: true, basePath: "/ui"}}
 	name := uiBuildAsset(t, "dist/app.js")

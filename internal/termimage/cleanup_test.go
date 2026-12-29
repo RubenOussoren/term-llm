@@ -53,6 +53,9 @@ func TestCleanupSequenceKittyOnly(t *testing.T) {
 	if got := CleanupSequence(Environment{KittyWindowID: "1"}); !strings.Contains(got, "a=d,d=A") {
 		t.Fatalf("detected kitty cleanup = %q, want delete visible placements", got)
 	}
+	if got := CleanupSequence(Environment{TermProgram: "term-llm", Term: "xterm-256color"}); !strings.Contains(got, "a=d,d=A") {
+		t.Fatalf("web shell cleanup = %q, want kitty delete visible", got)
+	}
 	if got := CleanupSequence(Environment{ForcedProtocol: "ansi", KittyWindowID: "1"}); got != "" {
 		t.Fatalf("forced ansi cleanup = %q, want empty", got)
 	}

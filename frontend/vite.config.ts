@@ -24,6 +24,10 @@ export default defineConfig({
   base: './',
   plugins: [deterministicStyles(), preact()],
   publicDir: false,
+  resolve: {
+    // The shell supplies wterm's Ghostty core; leave out the built-in one.
+    alias: { '@wterm/core': resolve(import.meta.dirname, 'src/platform/wterm-core.ts') },
+  },
   build: {
     modulePreload: {
       // The DB chunk has no CSS and imports only code already loaded by its

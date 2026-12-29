@@ -31,7 +31,7 @@ func TestApplyHeadersPerMode(t *testing.T) {
 		Extra: Sources{Connect: []string{"https://api.example.com"}, Img: []string{"https://img.example.com"}, Font: []string{"https://fonts.example.com"}}}
 	full := policy.String()
 	for _, want := range []string{
-		"default-src 'self'", "script-src 'self' blob: 'sha256-abc'", "style-src 'self' 'unsafe-inline'",
+		"default-src 'self'", "script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-abc'", "style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: blob: https://img.example.com", "font-src 'self' data: https://fonts.example.com",
 		"connect-src 'self' https://api.example.com", "frame-src 'self'", "object-src 'none'",
 		"base-uri 'self'", "form-action 'self'", "frame-ancestors 'self'", "report-uri /chat/v1/csp-report",

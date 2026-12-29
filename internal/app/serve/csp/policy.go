@@ -64,6 +64,8 @@ type Policy struct {
 //   - script-src has no 'unsafe-inline'; the shell's bootstrap globals are
 //     allowed by hash. blob: covers the live-voice AudioWorklet module, which
 //     is generated in the page.
+//     'wasm-unsafe-eval' lets the shell terminal compile its WebAssembly core;
+//     unlike 'unsafe-eval' it does not allow evaluating JavaScript strings.
 //   - style-src keeps 'unsafe-inline': the startup splash, KaTeX and
 //     highlighted markup use inline styles, and stylesheets cannot send data
 //     anywhere img-src/font-src do not already allow.
@@ -72,7 +74,7 @@ type Policy struct {
 func (p Policy) String() string {
 	directives := [][]string{
 		{"default-src", "'self'"},
-		append([]string{"script-src", "'self'", "blob:"}, p.ScriptHashes...),
+		append([]string{"script-src", "'self'", "'wasm-unsafe-eval'", "blob:"}, p.ScriptHashes...),
 		append([]string{"style-src", "'self'", "'unsafe-inline'"}, p.Extra.Style...),
 		append([]string{"img-src", "'self'", "data:", "blob:"}, p.Extra.Img...),
 		append([]string{"font-src", "'self'", "data:"}, p.Extra.Font...),

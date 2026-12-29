@@ -462,7 +462,7 @@ describe('ShellStore', () => {
 
     await store.connect(100, 30, sink);
 
-    expect(endpoints.shellCreate).toHaveBeenCalledWith('session-one', 100, 30);
+    expect(endpoints.shellCreate).toHaveBeenCalledWith('session-one', { cols: 100, rows: 30 });
     expect(endpoints.shellStream).toHaveBeenNthCalledWith(
       1,
       'session-one',
@@ -511,6 +511,75 @@ describe('ShellStore', () => {
       expect.any(AbortSignal),
     );
     expect(freshSink.write).toHaveBeenCalledWith(new Uint8Array([104, 105]));
+  });
+
+  it('answers output no terminal received, but not output an earlier one did', async () => {
+    const { store, endpoints, sink } = setup();
+    vi.mocked(endpoints.shellCreate).mockResolvedValue({
+      shell_id: 'sh_one',
+      cwd: '/workspace',
+      created: false,
+      state: 'running',
+    });
+    vi.mocked(endpoints.shellStream)
+      .mockReset()
+      .mockResolvedValueOnce(
+        sse(
+          { event: 'ready', data: { shell_id: 'sh_one', next_offset: 4, delivered_offset: 3 } },
+          { event: 'output', data: { offset: 0, next_offset: 2, data: btoa('ab') } },
+          { event: 'output', data: { offset: 2, next_offset: 4, data: btoa('cd') } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        sse(
+          { event: 'ready', data: { shell_id: 'sh_one', next_offset: 5, delivered_offset: 5 } },
+          { event: 'output', data: { offset: 4, next_offset: 5, data: btoa('e') } },
+          { event: 'exit', data: { offset: 5, exit_code: 0 } },
+        ),
+      );
+    store.show('session-one');
+    await store.connect(80, 24, sink);
+
+    const writes = vi
+      .mocked(sink.write)
+      .mock.calls.map(([data, replay]) => [new TextDecoder().decode(data), Boolean(replay)]);
+    expect(writes).toEqual([
+      ['ab', true],
+      ['c', true],
+      ['d', false],
+      ['e', false],
+    ]);
+  });
+
+  it('keeps the size within the limits of the server', async () => {
+    const { store, endpoints, sink } = setup();
+    sink.pixelSize = () => ({ width: 5400, height: 8 });
+    store.show('session-one');
+    await store.connect(900, 0, sink);
+    expect(endpoints.shellCreate).toHaveBeenCalledWith('session-one', { cols: 500, rows: 1 });
+  });
+
+  it('drops the terminal when detached', async () => {
+    const { store, sink } = setup();
+    store.show('session-one');
+    const transport = await store.loadTransport();
+    await store.connect(80, 24, sink);
+    expect(transport).toHaveProperty('sink', sink);
+    store.detach();
+    expect(transport).toHaveProperty('sink', null);
+  });
+
+  it('sends the measured pixel size with the grid', async () => {
+    const { store, endpoints, sink } = setup();
+    sink.pixelSize = () => ({ width: 800, height: 480 });
+    store.show('session-one');
+    await store.connect(100, 30, sink);
+    expect(endpoints.shellCreate).toHaveBeenCalledWith('session-one', {
+      cols: 100,
+      rows: 30,
+      width_px: 800,
+      height_px: 480,
+    });
   });
 
   it('serializes and batches input without closing the shell when returning to chat', async () => {
@@ -577,7 +646,7 @@ describe('ShellStore', () => {
       .mockReset()
       .mockResolvedValueOnce(
         sse(
-          { event: 'reset', data: { offset: 40, reason: 'replay_window' } },
+          { event: 'reset', data: { offset: 40, reason: 'replay_window', data: btoa('modes') } },
           { event: 'output', data: { offset: 40, next_offset: 42, data: btoa('ok') } },
           { event: 'exit', data: { offset: 42, exit_code: 0 } },
         ),
@@ -585,7 +654,10 @@ describe('ShellStore', () => {
     store.show('session-one');
     await store.connect(80, 24, sink);
     expect(sink.reset).toHaveBeenCalled();
-    expect(sink.write).toHaveBeenCalledWith(new Uint8Array([111, 107]));
+    expect(
+      vi.mocked(sink.write).mock.calls.map(([data]) => new TextDecoder().decode(data)),
+    ).toEqual(['modes', 'ok']);
+    expect(vi.mocked(sink.write).mock.calls[0]?.[1]).toBe(true);
     expect(store.offset.value).toBe(42);
   });
 
@@ -747,7 +819,7 @@ describe('ShellStore', () => {
     store.resize(120, 40);
     await connecting;
 
-    expect(endpoints.shellCreate).toHaveBeenCalledWith('session-one', 120, 40);
+    expect(endpoints.shellCreate).toHaveBeenCalledWith('session-one', { cols: 120, rows: 40 });
     expect(endpoints.shellResize).not.toHaveBeenCalled();
     store.dispose();
   });

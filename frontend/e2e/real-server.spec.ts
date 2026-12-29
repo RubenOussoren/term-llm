@@ -815,3 +815,53 @@ for (const action of ['Steer now', 'Stop']) {
     await expect(input).toHaveValue('newer unsent draft');
   });
 }
+
+test('draws a Kitty placeholder image from a real shell and reports its pixel size', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'one real shell covers the terminal core');
+  await page.goto('./');
+  const composer = page.getByRole('textbox', { name: 'Message' });
+  await composer.fill('Open a shell here');
+  await composer.press('Enter');
+  await expect(page).toHaveURL(/\/chat\/\d+$/, { timeout: 15_000 });
+  await composer.fill('/shell');
+  await composer.press('Enter');
+  const shell = page.getByRole('region', { name: 'Interactive shell' });
+  await expect(shell.getByText('Running')).toBeVisible();
+  const input = shell.getByRole('textbox', { name: 'Terminal' });
+  await expect(input).toBeFocused();
+
+  // One red pixel, stretched over 2 rows of 4 placeholder cells (U+10EEEE plus
+  // row and column marks), with the image ID in the foreground color.
+  const cell = '\\364\\216\\273\\256';
+  const marks = ['\\314\\205', '\\314\\215'];
+  const row = (index: number) => `${cell}${marks[index]}${marks[0]}${cell.repeat(3)}`;
+  await page.keyboard.type(
+    `clear; printf '\\033_Ga=T,U=1,i=42,s=1,v=1,f=24,c=4,r=2,q=2;/wAA\\033\\\\\\033[38;5;42m${row(0)}\\n${row(1)}\\033[0m\\nimage-%s\\n' done`,
+  );
+  await page.keyboard.press('Enter');
+  await expect(shell.locator('.term-grid')).toContainText('image-done');
+  const image = shell.locator('.term-images canvas');
+  await expect(image.first()).toBeVisible();
+  const pixel = await image.first().evaluate((canvas: HTMLCanvasElement) => {
+    const context = canvas.getContext('2d')!;
+    return [...context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data];
+  });
+  expect(pixel).toEqual([255, 0, 0, 255]);
+
+  await page.keyboard.type(
+    `python3 -c 'import fcntl,struct,termios as t; r,c,x,y=struct.unpack("4H",fcntl.ioctl(0,t.TIOCGWINSZ,b"0"*8)); print("cell-px",x//c>4,y//r>8)'`,
+  );
+  await page.keyboard.press('Enter');
+  await expect(shell.locator('.term-grid')).toContainText('cell-px True True');
+
+  // Scrollback must not push the narrow dock's wrapped header buttons away.
+  await page.keyboard.type('seq 300');
+  await page.keyboard.press('Enter');
+  await expect(shell.locator('.term-grid')).toContainText('300');
+  await shell.getByRole('button', { name: 'Dock right' }).click();
+  await shell.getByRole('button', { name: 'Full screen' }).click();
+  await shell.getByRole('button', { name: 'End shell' }).click();
+  await expect(shell).toBeHidden();
+});

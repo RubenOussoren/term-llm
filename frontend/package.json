@@ -24,8 +24,9 @@
   "dependencies": {
     "@preact/signals": "2.12.0",
     "@taga3s/highlightjs-terraform": "1.0.7",
-    "@xterm/addon-fit": "0.11.0",
-    "@xterm/xterm": "6.0.0",
+    "@wterm/core": "file:vendor/wterm/wterm-core-0.6.2.tgz",
+    "@wterm/dom": "file:vendor/wterm/wterm-dom-0.6.2.tgz",
+    "@wterm/ghostty": "file:vendor/wterm/wterm-ghostty-0.6.2.tgz",
     "dompurify": "3.5.2",
     "highlight.js": "11.13.0",
     "katex": "0.19.2",

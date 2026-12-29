@@ -199,6 +199,14 @@ export interface ShellCollaborationSnapshot {
   reason: string;
 }
 
+/** Terminal grid, with its size in CSS pixels for programs that draw images. */
+export interface ShellSize {
+  cols: number;
+  rows: number;
+  width_px?: number;
+  height_px?: number;
+}
+
 export interface ShellCreateResponse {
   shell_id: string;
   cwd: string;
@@ -591,8 +599,8 @@ export const endpoints = (api: APIClient) => ({
   liveToolResult: liveRoute(api, (routes) => routes.liveToolResult),
   liveDelegationAudio: liveRoute(api, (routes) => routes.liveDelegationAudio),
   liveEvents: liveRoute(api, (routes) => routes.liveEvents),
-  shellCreate: (id: string, cols: number, rows: number) =>
-    sessionPost<ShellCreateResponse>(api, id, 'shell', { cols, rows }),
+  shellCreate: (id: string, size: ShellSize) =>
+    sessionPost<ShellCreateResponse>(api, id, 'shell', size),
   shellStream: (id: string, shellId: string, offset: number, signal: AbortSignal) =>
     api.request(
       `/v1/sessions/${encoded(id)}/shell/stream?shell_id=${encoded(shellId)}&offset=${offset}`,
@@ -601,8 +609,8 @@ export const endpoints = (api: APIClient) => ({
     ),
   shellInput: (id: string, shellId: string, data: string) =>
     sessionPost<ShellInputResponse>(api, id, 'shell/input', { shell_id: shellId, data }),
-  shellResize: (id: string, shellId: string, cols: number, rows: number) =>
-    sessionPost<void>(api, id, 'shell/resize', { shell_id: shellId, cols, rows }),
+  shellResize: (id: string, shellId: string, size: ShellSize) =>
+    sessionPost<void>(api, id, 'shell/resize', { shell_id: shellId, ...size }),
   shellCollaboration: (id: string, shellId: string, enabled: boolean) =>
     sessionPost<ShellCollaborationSnapshot>(
       api,

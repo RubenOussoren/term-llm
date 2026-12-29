@@ -32,7 +32,7 @@ func (p *recordingServeShellProcess) Write(data []byte) (int, error) {
 	p.writes++
 	return len(data), nil
 }
-func (p *recordingServeShellProcess) Resize(int, int) error        { return nil }
+func (p *recordingServeShellProcess) Resize(serveshell.Size) error { return nil }
 func (p *recordingServeShellProcess) Close()                       {}
 func (p *recordingServeShellProcess) Done() <-chan serveshell.Exit { return p.done }
 
@@ -58,7 +58,7 @@ func (p *probeReplyServeShellProcess) Write(data []byte) (int, error) {
 	p.shell.AppendOutput(append(append(styledTail, '\r', '\n'), []byte("\x1b]7770;P;"+nonce+"\x07sam@arch term-llm % ")...))
 	return len(data), nil
 }
-func (p *probeReplyServeShellProcess) Resize(int, int) error        { return nil }
+func (p *probeReplyServeShellProcess) Resize(serveshell.Size) error { return nil }
 func (p *probeReplyServeShellProcess) Close()                       {}
 func (p *probeReplyServeShellProcess) Done() <-chan serveshell.Exit { return p.done }
 

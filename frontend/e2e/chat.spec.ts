@@ -721,7 +721,7 @@ test('shell terminal fills the viewport and follows height changes', async ({ pa
 
   const overlay = page.getByRole('region', { name: 'Interactive shell' });
   const terminalHost = overlay.locator('.shell-terminal');
-  const terminalScreen = terminalHost.locator('.xterm-screen');
+  const terminalScreen = terminalHost.locator('.term-grid');
   await expect(terminalScreen).toBeVisible();
 
   const viewport = page.viewportSize();
@@ -748,7 +748,7 @@ test('shell terminal fills the viewport and follows height changes', async ({ pa
     .toBeGreaterThan(shrunkenScreenHeight + 100);
   const bounds = await terminalHost.evaluate((host) => {
     const hostRect = host.getBoundingClientRect();
-    const screenRect = host.querySelector('.xterm-screen')!.getBoundingClientRect();
+    const screenRect = host.querySelector('.term-grid')!.getBoundingClientRect();
     return { hostBottom: hostRect.bottom, screenBottom: screenRect.bottom };
   });
   expect(bounds.screenBottom).toBeLessThanOrEqual(bounds.hostBottom);

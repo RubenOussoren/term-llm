@@ -21,11 +21,16 @@ func TestChatImageProtocolAtFrameBoundary(t *testing.T) {
 		{"local", "TERM_LLM_IMAGE_PROTOCOL", "auto", true, false},
 		{"multiplexer", "TMUX", "session", false, true},
 		{"remote", "SSH_CONNECTION", "remote", false, true},
+		{"web shell", "TERM_PROGRAM", "term-llm", true, false},
 		{"forced text", "TERM_LLM_IMAGE_PROTOCOL", "ansi", false, true},
 		{"caption only", "TERM_LLM_IMAGE_PROTOCOL", "none", false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(tt.key, tt.value)
+			inline := tt.value == "term-llm"
+			if inline {
+				t.Setenv("TERM", "xterm-256color")
+			}
 			m := newTestChatModel(true)
 			m.width, m.height = 180, 30
 			m.tracker = ui.NewToolTracker()
@@ -42,6 +47,9 @@ func TestChatImageProtocolAtFrameBoundary(t *testing.T) {
 			if tt.native {
 				if !strings.Contains(v.PostFrame, "a=t") || !strings.Contains(v.PostFrame, "a=p") || len(m.ownedKittyImageIDs) != 1 {
 					t.Fatalf("want one direct upload and placement, got %q, owned=%v", v.PostFrame, m.ownedKittyImageIDs)
+				}
+				if strings.Contains(v.PostFrame, "t=d") != inline || strings.Contains(v.PostFrame, "t=f") == inline {
+					t.Fatalf("want inline upload=%v, got %q", inline, v.PostFrame)
 				}
 			} else if v.PostFrame != "" {
 				t.Fatalf("unexpected image escapes: %q", v.PostFrame)

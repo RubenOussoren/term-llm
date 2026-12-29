@@ -1,38 +1,32 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ShellTerminalEvents } from '../platform/shell-terminal';
 import { AppStore } from '../stores/app-store';
 import { ShellOverlay } from './ShellOverlay';
 
-const registerOscHandler = vi.hoisted(() => vi.fn());
-const terminalOptions = vi.hoisted(() => vi.fn());
-const terminalInput = vi.hoisted(() => ({ handler: null as ((data: string) => void) | null }));
+const terminal = vi.hoisted(() => ({
+  open: vi.fn(),
+  events: null as ShellTerminalEvents | null,
+  instance: {
+    cols: 80,
+    rows: 24,
+    pixelSize: vi.fn(() => ({ width: 640, height: 408 })),
+    write: vi.fn(),
+    reset: vi.fn(),
+    focus: vi.fn(),
+    dispose: vi.fn(),
+  },
+}));
 
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    constructor(options: unknown) {
-      terminalOptions(options);
-    }
-    cols = 80;
-    rows = 24;
-    parser = { registerOscHandler };
-    loadAddon = vi.fn();
-    open = vi.fn();
-    focus = vi.fn();
-    write = vi.fn();
-    reset = vi.fn();
-    dispose = vi.fn();
-    onData = vi.fn((handler: (data: string) => void) => {
-      terminalInput.handler = handler;
-      return { dispose: vi.fn() };
-    });
-  },
-}));
-vi.mock('@xterm/addon-fit', () => ({
-  FitAddon: class {
-    fit = vi.fn();
-  },
-}));
+vi.mock('../platform/shell-terminal', () => ({ openShellTerminal: terminal.open }));
+
+beforeEach(() => {
+  terminal.open.mockImplementation(async (_host: HTMLElement, events: ShellTerminalEvents) => {
+    terminal.events = events;
+    return terminal.instance;
+  });
+});
 
 const config = {
   prefix: '/ui',
@@ -50,7 +44,7 @@ const config = {
 
 const stores: AppStore[] = [];
 afterEach(() => {
-  terminalInput.handler = null;
+  terminal.events = null;
   for (const store of stores.splice(0)) store.dispose();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -87,15 +81,27 @@ function shellStore(): AppStore {
 }
 
 describe('ShellOverlay', () => {
-  it('uses the shared CSS code font for the terminal renderer', () => {
+  it('reports a terminal that fails to load and does not connect the shell', async () => {
+    terminal.open.mockRejectedValue(new Error('core unavailable'));
     const store = shellStore();
-    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
-      getPropertyValue: (name: string) => (name === '--font-mono' ? 'Test Mono, monospace' : ''),
-    } as CSSStyleDeclaration);
     render(<ShellOverlay store={store} />);
-    expect(terminalOptions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ fontFamily: 'Test Mono, monospace' }),
-    );
+
+    expect(await screen.findByText('core unavailable')).toBeVisible();
+    expect(screen.getByText('Connection error')).toBeVisible();
+    expect(store.shellStore.connect).not.toHaveBeenCalled();
+  });
+
+  it('discards a terminal that finishes loading after the overlay closes', async () => {
+    let finish!: (instance: typeof terminal.instance) => void;
+    terminal.open.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const store = shellStore();
+    const { unmount } = render(<ShellOverlay store={store} />);
+    unmount();
+    terminal.instance.dispose.mockClear();
+    await act(async () => finish(terminal.instance));
+
+    expect(terminal.instance.dispose).toHaveBeenCalledOnce();
+    expect(store.shellStore.connect).not.toHaveBeenCalled();
   });
 
   it('keeps a draft shell open and creates a blank session when sharing is requested', async () => {
@@ -135,8 +141,6 @@ describe('ShellOverlay', () => {
     store.shellStore.close = vi.fn(async () => undefined);
     render(<ShellOverlay store={store} />);
 
-    expect(registerOscHandler).toHaveBeenCalledWith(7770, expect.any(Function));
-    expect(registerOscHandler.mock.calls.at(-1)?.[1]('P;nonce')).toBe(true);
     expect(screen.getByText('/workspace/project')).toBeVisible();
     expect(screen.getByText('Running')).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Shell' })).toBeVisible();
@@ -298,7 +302,7 @@ describe('ShellOverlay', () => {
       store.shellStore.collaborationState.value = 'agent_running';
       store.shellStore.collaborationEnabled.value = true;
       store.shellStore.activeCommandId.value = 'cmd_one';
-      terminalInput.handler?.('human reply\r');
+      terminal.events?.onData('human reply\r');
     });
     expect(store.shellStore.input).toHaveBeenCalledWith('human reply\r');
     expect(screen.getByText(/Typing in this terminal interacts directly/)).toBeVisible();

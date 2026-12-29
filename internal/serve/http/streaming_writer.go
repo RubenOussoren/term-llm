@@ -37,11 +37,14 @@ func (w *streamingResponseWriter) Write(p []byte) (int, error) {
 }
 
 func (w *streamingResponseWriter) Flush() {
+	_ = w.FlushError()
+}
+
+// FlushError is used by http.ResponseController.
+func (w *streamingResponseWriter) FlushError() error {
 	w.setDeadline()
 	defer w.clearDeadline()
-	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
+	return w.controller.Flush()
 }
 
 func (w *streamingResponseWriter) setDeadline() {

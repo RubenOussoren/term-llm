@@ -3,6 +3,7 @@ import type {
   Endpoints,
   ShellCollaborationSnapshot,
   ShellCollaborationState,
+  ShellSize,
 } from '../api/endpoints';
 import type { ShellSink, ShellStore } from './shell-store';
 
@@ -10,6 +11,7 @@ interface ShellEventData {
   shell_id?: string;
   offset?: number;
   next_offset?: number;
+  delivered_offset?: number;
   exit_code?: number;
   data?: string;
   sequence?: number;
@@ -71,6 +73,9 @@ export class ShellTransport {
   private inputChain: Promise<void> = Promise.resolve();
   private cols = 80;
   private rows = 24;
+  private sink: ShellSink | null = null;
+  /** End of the output an earlier terminal already answered; 0 when there is none. */
+  private replayUntil = 0;
 
   constructor(
     private readonly store: ShellStore,
@@ -88,6 +93,8 @@ export class ShellTransport {
     this.resizeTimer = 0;
     this.inputChunks = [];
     this.inputChain = Promise.resolve();
+    // The sink holds the terminal and its WASM memory.
+    this.sink = null;
   }
 
   resetCollaborationGeneration(): void {
@@ -101,6 +108,7 @@ export class ShellTransport {
     this.cols = cols;
     this.rows = rows;
     const generation = this.store.invalidateGeneration();
+    this.sink = sink;
     const controller = new AbortController();
     this.streamAbort = controller;
     this.store.status.value = 'connecting';
@@ -111,7 +119,7 @@ export class ShellTransport {
     this.store.offset.value = 0;
     sink.reset();
     try {
-      const created = await this.endpoints.shellCreate(sessionId, cols, rows);
+      const created = await this.endpoints.shellCreate(sessionId, this.size());
       if (!this.store.current(generation, sessionId)) return;
       if (this.store.shellId.peek() !== created.shell_id) this.resetCollaborationGeneration();
       this.store.shellId.value = created.shell_id;
@@ -139,6 +147,10 @@ export class ShellTransport {
     controller: AbortController,
   ): Promise<void> {
     let retry = 250;
+    // Output an earlier terminal received was answered by it; the first stream
+    // says where that ends. Output from while no terminal was attached was not.
+    let findReplayEnd = true;
+    this.replayUntil = 0;
     while (this.store.current(generation, sessionId) && !controller.signal.aborted) {
       try {
         const response = await this.endpoints.shellStream(
@@ -153,13 +165,15 @@ export class ShellTransport {
         }
         if (response.status === 409) {
           await response.body?.cancel();
-          const attached = await this.endpoints.shellCreate(sessionId, this.cols, this.rows);
+          const attached = await this.endpoints.shellCreate(sessionId, this.size());
           if (!this.store.current(generation, sessionId)) return;
           if (attached.shell_id !== this.store.shellId.peek()) {
             this.resetCollaborationGeneration();
             this.store.shellId.value = attached.shell_id;
             this.store.cwd.value = attached.cwd;
             this.store.offset.value = 0;
+            findReplayEnd = true;
+            this.replayUntil = 0;
             sink.reset();
           }
           this.applyCollaborationSnapshot(
@@ -187,6 +201,8 @@ export class ShellTransport {
           }
           if (data.shell_id && data.shell_id !== this.store.shellId.peek()) continue;
           if (message.event === 'ready') {
+            if (findReplayEnd) this.replayUntil = Number(data.delivered_offset) || 0;
+            findReplayEnd = false;
             if (data.collaboration)
               this.applyCollaborationSnapshot(
                 data.collaboration,
@@ -210,6 +226,8 @@ export class ShellTransport {
           if (message.event === 'reset') {
             this.store.offset.value = Math.max(0, Number(data.offset) || 0);
             sink.reset();
+            // Terminal modes set before the retained output begins.
+            if (data.data) sink.write(decodeBase64(data.data), true);
             continue;
           }
           if (message.event === 'output' && data.data) {
@@ -220,7 +238,7 @@ export class ShellTransport {
               this.store.offset.value = start;
               sink.reset();
             }
-            sink.write(decodeBase64(data.data));
+            this.writeOutput(sink, decodeBase64(data.data), start);
             this.store.offset.value = next;
             continue;
           }
@@ -257,6 +275,25 @@ export class ShellTransport {
       await delay(retry, controller.signal);
       retry = Math.min(5000, retry * 2);
     }
+  }
+
+  private writeOutput(sink: ShellSink, bytes: Uint8Array, start: number): void {
+    const replayed = Math.min(bytes.length, Math.max(0, this.replayUntil - start));
+    if (replayed > 0) sink.write(bytes.subarray(0, replayed), true);
+    if (replayed < bytes.length) sink.write(bytes.subarray(replayed));
+  }
+
+  private size(): ShellSize {
+    // The server rejects sizes beyond these; a terminal can briefly be narrower
+    // or, zoomed out on a large screen, wider.
+    const cols = Math.max(2, Math.min(500, this.cols));
+    const rows = Math.max(1, Math.min(300, this.rows));
+    const pixels = cols === this.cols && rows === this.rows ? this.sink?.pixelSize?.() : undefined;
+    return {
+      cols,
+      rows,
+      ...(pixels && { width_px: pixels.width, height_px: pixels.height }),
+    };
   }
 
   async enableCollaboration(): Promise<void> {
@@ -497,7 +534,7 @@ export class ShellTransport {
         this.store.status.peek() === 'exited'
       )
         return;
-      void this.endpoints.shellResize(sessionId, shellId, cols, rows).catch(() => {
+      void this.endpoints.shellResize(sessionId, shellId, this.size()).catch(() => {
         // Stream reconnection or a replacement generation will reconcile size.
       });
     }, 80);

@@ -39,11 +39,6 @@ type Host interface {
 	ShellWorkspaceError(http.ResponseWriter, error)
 }
 
-type createRequest struct {
-	Cols int `json:"cols"`
-	Rows int `json:"rows"`
-}
-
 type idRequest struct {
 	ShellID string `json:"shell_id"`
 }
@@ -55,8 +50,7 @@ type inputRequest struct {
 
 type resizeRequest struct {
 	ShellID string `json:"shell_id"`
-	Cols    int    `json:"cols"`
-	Rows    int    `json:"rows"`
+	Size
 }
 
 type collaborationRequest struct {
@@ -201,11 +195,11 @@ func decodeServeShellJSON(w http.ResponseWriter, r *http.Request, value any) boo
 }
 
 func (s *Endpoints) handleShellCreate(host Host, w http.ResponseWriter, r *http.Request, sessionID string) {
-	var req createRequest
-	if !decodeServeShellJSON(w, r, &req) {
+	var size Size
+	if !decodeServeShellJSON(w, r, &size) {
 		return
 	}
-	if !ValidSize(req.Cols, req.Rows) {
+	if !size.Valid() {
 		wire.WriteOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid terminal size")
 		return
 	}
@@ -223,7 +217,7 @@ func (s *Endpoints) handleShellCreate(host Host, w http.ResponseWriter, r *http.
 		writeServeShellError(w, err)
 		return
 	}
-	shell, created, err := manager.Create(sessionID, cwd, req.Cols, req.Rows)
+	shell, created, err := manager.Create(sessionID, cwd, size)
 	if err != nil {
 		writeServeShellError(w, err)
 		return
@@ -287,7 +281,7 @@ func (s *Endpoints) handleShellResize(host Host, w http.ResponseWriter, r *http.
 	if !decodeServeShellJSON(w, r, &req) {
 		return
 	}
-	if !ValidSize(req.Cols, req.Rows) {
+	if !req.Size.Valid() {
 		wire.WriteOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid terminal size")
 		return
 	}
@@ -298,7 +292,7 @@ func (s *Endpoints) handleShellResize(host Host, w http.ResponseWriter, r *http.
 	}
 	shell, err := manager.Get(sessionID, strings.TrimSpace(req.ShellID))
 	if err == nil {
-		err = shell.Resize(req.Cols, req.Rows)
+		err = shell.Resize(req.Size)
 	}
 	if err != nil {
 		writeServeShellError(w, err)
@@ -365,7 +359,7 @@ func (s *Endpoints) handleShellStream(host Host, w http.ResponseWriter, r *http.
 	eventSequence := collaboration.Sequence
 	if err := writeShellSSE(stream, "ready", map[string]any{
 		"shell_id": shell.ID(), "cwd": shell.CWD(), "offset": offset,
-		"base_offset": initial.BaseOffset, "next_offset": initial.NextOffset,
+		"base_offset": initial.BaseOffset, "next_offset": initial.NextOffset, "delivered_offset": shell.deliveredOffset(),
 		"heartbeat_ms": Heartbeat.Milliseconds(), "replay_bytes": ReplayBytes,
 		"sequence": eventSequence, "collaboration": collaboration,
 	}); err != nil {
@@ -375,6 +369,9 @@ func (s *Endpoints) handleShellStream(host Host, w http.ResponseWriter, r *http.
 	heartbeat := time.NewTicker(Heartbeat)
 	defer heartbeat.Stop()
 	exitSent := false
+	// Only the first catch-up repaints: a program whose repaint alone overruns
+	// the replay window would otherwise be asked again without end.
+	catchingUp, repaint := true, false
 	for {
 		snapshot := shell.Snapshot(offset)
 		events, overrun, _ := shell.CollaborationEventsAfter(eventSequence)
@@ -398,10 +395,11 @@ func (s *Endpoints) handleShellStream(host Host, w http.ResponseWriter, r *http.
 			continue
 		}
 		if snapshot.Reset {
-			if err := writeShellSSE(stream, "reset", map[string]any{"offset": snapshot.BaseOffset, "reason": "replay_window"}); err != nil {
+			if err := writeShellSSE(stream, "reset", map[string]any{"offset": snapshot.BaseOffset, "reason": "replay_window", "data": snapshot.Prelude}); err != nil {
 				return
 			}
 			offset = snapshot.BaseOffset
+			repaint = catchingUp
 			flusher.Flush()
 			continue
 		}
@@ -413,8 +411,11 @@ func (s *Endpoints) handleShellStream(host Host, w http.ResponseWriter, r *http.
 			}); err != nil {
 				return
 			}
+			if err := http.NewResponseController(stream).Flush(); err != nil {
+				return
+			}
 			offset = next
-			flusher.Flush()
+			shell.markDelivered(next)
 			continue
 		}
 		if snapshot.Exited && !exitSent {
@@ -432,6 +433,10 @@ func (s *Endpoints) handleShellStream(host Host, w http.ResponseWriter, r *http.
 			exitSent = true
 			return
 		}
+		if catchingUp && repaint {
+			shell.RepaintAlternateScreen()
+		}
+		catchingUp = false
 		select {
 		case <-ctx.Done():
 			return

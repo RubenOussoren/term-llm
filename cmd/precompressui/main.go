@@ -19,8 +19,8 @@ import (
 
 const distPath = "internal/serveui/static/dist"
 
-// compressibleExtensions are the text formats Vite emits. Fonts and images
-// are already compressed.
+// compressibleExtensions are the text formats Vite emits, plus WebAssembly.
+// Fonts and images are already compressed.
 var compressibleExtensions = map[string]bool{
 	".css":  true,
 	".html": true,
@@ -29,6 +29,7 @@ var compressibleExtensions = map[string]bool{
 	".mjs":  true,
 	".svg":  true,
 	".txt":  true,
+	".wasm": true,
 }
 
 type result struct {
