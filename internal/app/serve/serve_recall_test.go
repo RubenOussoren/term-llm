@@ -254,7 +254,10 @@ func TestOwnerRecallWebEntry(t *testing.T) {
 	t.Run("sysadmin", func(t *testing.T) { checkOwnerRecallWebEntry(t, "sysadmin", true) })
 }
 
-func checkOwnerRecallWebEntry(t *testing.T, name string, history bool) {
+// newRecallEntryServer has one old chat by name and, unless name is built in, a
+// user-global agent that lists both recall tools.
+func newRecallEntryServer(t *testing.T, name string, history bool) (*serveServer, *mockprovider.MockProvider) {
+	t.Helper()
 	t.Cleanup(SwapProcessSessionInputs(NewSessionInputCoordinator()))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ctx := t.Context()
@@ -270,10 +273,6 @@ func checkOwnerRecallWebEntry(t *testing.T, name string, history bool) {
 	must.NoErr(t, store.Create(ctx, old))
 	must.NoErr(t, store.AddMessage(ctx, old.ID, session.NewMessage(old.ID, core.UserText("Seven mangoes for dinner."), -1)))
 	p := mockprovider.NewMockProvider("mock").WithCapabilities(core.Capabilities{ToolCalls: true})
-	if history {
-		p.AddToolCall("lookup", core.SessionSearchToolName, map[string]any{"query": "mangoes", "scope": "history"})
-	}
-	p.AddTextResponse("answered")
 	factory := func(ctx context.Context, request serveRuntimeRequest) (*serveRuntime, error) {
 		runner := newCmdRunner(cfg, cmdRunnerOptions{Store: store, Inputs: request.Inputs, RestoreSettings: request.settings, RestoreAgentSkills: request.agentSkills}).(*cmdRunner)
 		env, err := runner.prepare(ctx, runpkg.Request{
@@ -302,22 +301,40 @@ func checkOwnerRecallWebEntry(t *testing.T, name string, history bool) {
 			"system.md":  {"data": []byte("Test prompt.")},
 		})
 	}
+	return srv, p
+}
+
+func checkOwnerRecallWebEntry(t *testing.T, name string, history bool) {
+	srv, p := newRecallEntryServer(t, name, history)
+	scriptHistoryLookup(p, history)
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"stream":true,"client_message_id":"test-1","input":"what was for dinner?","agent":"`+name+`","provider":"mock","model":"test-model"}`))
 	req.Header.Set("X-Term-LLM-UI-Version", "test")
 	req.Header.Set("Content-Type", "application/json")
 	rr := webtest.Serve(srv.handleResponses, req)
 	webtest.Status(t, rr, http.StatusOK)
+	checkHistoryLookup(t, p, history)
+}
+
+func scriptHistoryLookup(p *mockprovider.MockProvider, history bool) {
+	if history {
+		p.AddToolCall("lookup", core.SessionSearchToolName, map[string]any{"query": "mangoes", "scope": "history"})
+	}
+	p.AddTextResponse("answered")
+}
+
+func checkHistoryLookup(t *testing.T, p *mockprovider.MockProvider, history bool) {
+	t.Helper()
 	calls := p.RecordedRequests()
 	if !history {
 		if len(calls) != 1 || slices.ContainsFunc(calls[0].Tools, func(tool core.ToolSpec) bool {
 			return tool.Name == core.SessionSearchToolName || tool.Name == core.SessionReadToolName
 		}) {
-			t.Fatalf("tool list alone exposed recall: %v", recallOffers(calls))
+			t.Fatalf("exposed recall: %v", recallOffers(calls))
 		}
 		return
 	}
 	if len(calls) != 2 {
-		t.Fatalf("calls %v %s", recallOffers(calls), rr.Body.String())
+		t.Fatalf("calls %v", recallOffers(calls))
 	}
 	for _, m := range calls[1].Messages {
 		for _, part := range m.Parts {
@@ -326,7 +343,7 @@ func checkOwnerRecallWebEntry(t *testing.T, name string, history bool) {
 			}
 		}
 	}
-	t.Fatalf("new Web chat did not recall the old prompt; tools: %v", recallOffers(calls))
+	t.Fatalf("new chat did not recall the old prompt; tools: %v", recallOffers(calls))
 }
 
 // Replace the turn synchronously inside the classifier, without a timing race.

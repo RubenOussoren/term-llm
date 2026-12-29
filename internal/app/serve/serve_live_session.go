@@ -30,6 +30,9 @@ type liveSessionEvent struct {
 type liveSession struct {
 	id          string
 	linkedOwner *linkeddevices.LiveOwner
+	// ownerWeb is the start request's history admission, inherited by every
+	// delegated run. Fixed before registerLiveSession publishes the record.
+	ownerWeb bool
 
 	mu                sync.Mutex
 	sessionID         string
