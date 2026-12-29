@@ -15,6 +15,7 @@ func (d *serveLiveDelegator) startDelegatedRun(runtime *serveRuntime, sessionID,
 	req := s.buildResponsesLLMRequest(responsesCreateRequest{Model: runtime.defaultModel, Tools: tools}, runtime, sessionID, true)
 	options := startResponseRunOptions{
 		previousResponseID: previousResponseID, uiSession: true, live: d.live,
+		ownerWeb:         d.live != nil && d.live.ownerWeb,
 		notificationTurn: s.notifications.TurnAdmission(s, context.Background(), messages, previousResponseID),
 		clientToolRunner: d.inlinePageToolRunner(runtime, sessionID, tools),
 	}

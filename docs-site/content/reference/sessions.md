@@ -185,7 +185,7 @@ session_history: true
 ```
 
 - **Tools only** (`developer`): after compaction, search this chat (4 KiB) and read passages, prompts or tool receipts (12 KiB). No tool arguments or output.
-- **`session_history: true`** (`sysadmin`): from turn one, `scope: history` searches this agent's other Web and terminal chats across projects, even without compaction. Omit `query` for recent chats. CLI `ask` can search, but its sessions aren't history sources.
+- **`session_history: true`** (`sysadmin`): from turn one, `scope: history` searches this agent's other Web and terminal chats across projects, even without compaction. Requests spoken in Live count as Web turns. Omit `query` for recent chats. CLI `ask` can search, but its sessions aren't history sources.
 
 When `spawn_script` is enabled, you can [batch recall calls in JavaScript](/guides/code-mode/#session-recall) within the same turn. This does not grant access to any additional chats.
 

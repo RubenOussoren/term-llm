@@ -263,6 +263,7 @@ func (s *serveServer) handleLiveSessions(w http.ResponseWriter, r *http.Request)
 	record.clientTools = clientTools
 	record.audioHandover.SetEnabled(request.AudioHandover)
 	record.linkedOwner = linkeddevices.NewLiveOwner(r)
+	record.ownerWeb = s.ownerWebHistory(r.Context(), isFirstPartyUIResponseRequest(r))
 	if err := s.registerLiveSession(record); err != nil {
 		writeOpenAIError(w, http.StatusConflict, "conflict_error", err.Error())
 		return
