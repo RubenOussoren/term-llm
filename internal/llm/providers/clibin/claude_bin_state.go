@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -247,4 +248,18 @@ func claudeDigest(messages []core.Message, n int, includeSystem bool) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func withLiveViewPrivacy(args []string, views core.LiveViews) []string {
+	if len(views) > 0 {
+		return append(args, "--no-session-persistence")
+	}
+	return args
+}
+
+func claudeDiagnosticInput(args []string, prompt string) (string, bool) {
+	if slices.Contains(args, "--no-session-persistence") {
+		return "[private input omitted]", true
+	}
+	return truncateCLIDiagnosticString(prompt, claudeDiagnosticStdinMaxBytes)
 }

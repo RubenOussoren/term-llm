@@ -630,3 +630,23 @@ func TestResponsesBatchedSteeringWireJSONPreservesAllCurrentClips(t *testing.T) 
 		})
 	}
 }
+
+func TestLiveSnapshotsResponses(t *testing.T) {
+	for _, audio := range []bool{false, true} {
+		msg := core.UserText("What is visible?")
+		msg.Parts = append(msg.Parts, core.Part{Type: core.PartText, Text: core.LiveViewInstruction, Ephemeral: true}, core.Part{Type: core.PartImage, Ephemeral: true, ImageData: &core.ToolImageData{MediaType: "image/jpeg", Base64: "dmlldw=="}})
+		msg = core.AttachVoiceHandover(msg, testResponsesSpeechWAV(), 250, "clip attached")
+		req := ResponsesRequest{Messages: []Message{msg, core.AssistantText("ok"), msg}, AudioInput: audio}
+		media, err := prepareHandoverMedia(t.Context(), &req)
+		must.NoErr(t, err)
+		if !media || !req.disablesContinuation() || req.Store == nil || *req.Store {
+			t.Fatal("unprotected view")
+		}
+		build, _ := responsesRequestInputBuilders(req)
+		data, err := json.Marshal(build())
+		must.NoErr(t, err)
+		if bytes.Count(data, []byte("data:image/jpeg;base64,dmlldw==")) != 1 || bytes.Count(data, []byte(core.LiveViewInstruction)) != 1 || bytes.Contains(data, []byte("input_audio")) != audio {
+			t.Fatalf("wrong views in request (audio enabled: %v)", audio)
+		}
+	}
+}

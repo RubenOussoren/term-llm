@@ -150,6 +150,7 @@ func (s *serveServer) publishLiveModel(ctx context.Context, record *liveSession,
 }
 
 func (record *liveSession) modelChangedLocked(id string, selected liveModelRef, mode string) {
+	record.vision.Disable()
 	record.appendEventLocked("live.model_changed", map[string]any{"session_id": id, "provider": selected.Provider, "model": selected.Model, "effort": selected.Effort, "reasoning_mode": mode})
 }
 

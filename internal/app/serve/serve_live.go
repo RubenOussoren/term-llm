@@ -23,7 +23,6 @@ import (
 )
 
 const (
-	liveSDPLimitBytes          = 64 << 10
 	liveTextLimitBytes         = 8 << 10
 	liveEventHistoryLimit      = 512
 	liveSubscriberBuffer       = 64
@@ -125,6 +124,7 @@ func (s *serveServer) liveCapability(ctx context.Context) map[string]any {
 	return map[string]any{
 		"enabled": enabled, "provider": capabilities.Provider, "model": capabilities.Model,
 		"transport": transport, "version": 3,
+		"video":            enabled && capabilities.Video,
 		"delegation_modes": []string{liveDelegationModeServer, liveDelegationModeClient},
 	}
 }
@@ -192,22 +192,6 @@ func liveDiagnosticNumber(value, maximum float64) bool {
 }
 
 // handleLiveSessions starts a live voice call bound to a chat session.
-// liveOfferProblem validates the SDP offer for the selected provider and
-// returns the client-facing rejection, or "" when the offer is acceptable.
-// Gemini uses server-proxied PCM and therefore has no SDP to check.
-func liveOfferProblem(provider, offer string) string {
-	if strings.TrimSpace(provider) == config.LiveProviderGemini {
-		return ""
-	}
-	if strings.TrimSpace(offer) == "" {
-		return "sdp is required"
-	}
-	if len(offer) > liveSDPLimitBytes {
-		return "sdp offer is too large"
-	}
-	return ""
-}
-
 func (s *serveServer) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -274,6 +258,19 @@ func (s *serveServer) handleLiveSessions(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	opts := s.liveSessionOptions(startCtx, sessionID, record.capabilities, record.delegationContext)
 	opts.LiveID = liveID
+	var frameTarget string
+	if request.FrameHandover && s.liveConfig().Video.Frames && record.capabilities.Provider == config.LiveProviderChatGPT &&
+		record.linkedOwner == nil && delegationMode != liveDelegationModeClient {
+		settings := s.persistedRuntimeSettings(startCtx, sessionID, "")
+		// A built-in name can be mapped to a different provider type.
+		pc := s.cfgRef.Providers[settings.provider]
+		if string(config.InferProviderType(settings.provider, pc.Type)) == settings.provider {
+			frameTarget = record.vision.Enable(settings.provider, settings.model)
+		}
+		if frameTarget != "" {
+			opts.Context += live.FrameContext
+		}
+	}
 	providerSession, err := provider.Start(startCtx, offer, opts)
 	if err != nil {
 		s.removeLiveSession(liveID)
@@ -298,6 +295,9 @@ func (s *serveServer) handleLiveSessions(w http.ResponseWriter, r *http.Request)
 		"live_id": liveID, "session_id": sessionID, "transport": "webrtc", "sdp": providerSession.AnswerSDP(),
 		// Echoed so a client can tell it got the mode it asked for, not assume it.
 		"delegation_mode": delegationMode,
+	}
+	if frameTarget != "" {
+		response["frame_target"] = frameTarget
 	}
 	if record.audioHandover.Enabled() {
 		response["audio_handover"] = true
@@ -366,6 +366,12 @@ func (s *serveServer) handleLiveSessionByID(w http.ResponseWriter, r *http.Reque
 		s.handleLiveSessionAudioOutput(w, r, liveID)
 	case "audio/input":
 		s.handleLiveSessionAudioInput(w, r, liveID)
+	case "frames":
+		if record, ok := s.lookupLiveSession(liveID); ok {
+			record.vision.Upload(w, r)
+		} else {
+			writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "live session not found")
+		}
 	case "diagnostics":
 		s.handleLiveSessionDiagnostics(w, r, liveID)
 	case "client_tools":

@@ -1,9 +1,31 @@
-import type { LiveCallTools } from './live-call-tools';
+import { LiveCallTools } from './live-call-tools';
+import type { LiveCall, LiveTransport } from '../platform/live';
 import { decodeSSE } from '../api/client';
 import type { Endpoints } from '../api/endpoints';
 import { delay } from './live-delay';
 import { fulfillLiveAudioHandover } from './live-handover-runner';
 import type { LiveCallHandle, LiveEventData, LiveDelegation, LiveStore } from './live-store';
+
+export { LiveCallTools };
+
+// Keep the endpoint adapters in the lazy call chunk, not the startup bundle.
+export function createLiveCall(
+  Call: typeof LiveCall,
+  endpoints: Endpoints,
+  transport: LiveTransport,
+  tools: LiveCallTools | null,
+): LiveCall {
+  return new Call(
+    (sdp, sessionId, audioTransport, audioHandover) => {
+      const clientTools = tools?.startTools(sessionId);
+      return audioHandover
+        ? endpoints.liveStart(sdp, sessionId, audioTransport, clientTools, true)
+        : endpoints.liveStart(sdp, sessionId, audioTransport, clientTools);
+    },
+    endpoints.liveStop,
+    { transport, openPCMOutput: endpoints.liveAudioOutput, sendPCMInput: endpoints.liveAudioInput },
+  );
+}
 
 function abortError(error: unknown): boolean {
   return error instanceof DOMException
@@ -27,6 +49,7 @@ export async function followLiveEvents(params: {
   const { endpoints, liveId, call, signal, store, tools, current, onEvent, onEnd } = params;
   const { lastError } = store;
   const active = new Map<string, LiveDelegation>();
+  const captures = new Map<string, AbortSignal>();
   const handledRequests = new Set<string>();
   const aborts = new Set<AbortController>();
   const cancelUploads = () => {
@@ -68,7 +91,34 @@ export async function followLiveEvents(params: {
             await onEnd();
             return;
           }
-          if (message.event === 'live.audio_handover_requested') {
+          if (message.event === 'live.frames_requested') {
+            const { request_id, session_id, delegation_id, frame_target } = data;
+            const video = call.video;
+            if (
+              !request_id ||
+              !delegation_id ||
+              !session_id ||
+              session_id !== store.sessionId.peek() ||
+              !frame_target ||
+              frame_target !== video?.frameTarget
+            )
+              continue;
+            const capture = captures.get(delegation_id);
+            captures.delete(delegation_id);
+            if (capture && !capture.aborted) {
+              void video.sendFrames(capture, (frames) =>
+                endpoints.liveFrames(
+                  liveId,
+                  { request_id, session_id, delegation_id, frames },
+                  capture,
+                ),
+              );
+            } else {
+              void endpoints
+                .liveFrames(liveId, { request_id, session_id, delegation_id, frames: [] }, signal)
+                .catch(() => {});
+            }
+          } else if (message.event === 'live.audio_handover_requested') {
             void fulfillLiveAudioHandover({
               endpoints,
               liveId,
@@ -86,11 +136,18 @@ export async function followLiveEvents(params: {
           } else {
             // Adopt a restored binding before pinning any microphone segment.
             onEvent(message.event, data);
-            if (message.event === 'live.delegation') updateDelegations(store, call, active, data);
+            if (message.event === 'live.delegation') {
+              updateDelegations(store, call, active, data);
+              const id = data.delegation_id;
+              if (id && data.state === 'queued' && call.video?.captureSignal)
+                captures.set(id, call.video.captureSignal);
+              if (id && !active.has(id)) captures.delete(id);
+            }
           }
         }
       } catch (error) {
         if (!current() || signal.aborted || abortError(error)) return;
+        call.video?.stop();
         lastError.value = 'Live updates disconnected. Reconnecting…';
       }
       if (!current() || signal.aborted) return;

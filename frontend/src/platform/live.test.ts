@@ -7,7 +7,7 @@ import {
 import { LiveCall, type LiveStartResponse } from './live';
 import { liveCapability } from './voice';
 
-class FakeDataChannel {
+class FakeDataChannel extends EventTarget {
   onmessage: ((event: MessageEvent) => unknown) | null = null;
   close = vi.fn();
 }
@@ -22,6 +22,7 @@ class FakePeerConnection extends EventTarget {
   onconnectionstatechange: (() => unknown) | null = null;
   readonly channel = new FakeDataChannel();
   readonly addTrack = vi.fn();
+  readonly addTransceiver = vi.fn(() => ({ currentDirection: 'sendonly', sender: {} }));
   readonly close = vi.fn();
   readonly createOffer = vi.fn(async () => ({ type: 'offer' as const, sdp: 'offer-sdp' }));
   readonly setLocalDescription = vi.fn(async (description: RTCSessionDescriptionInit) => {
@@ -215,6 +216,7 @@ describe('LiveCall', () => {
     const peer = FakePeerConnection.instances[0];
     expect(peer.createDataChannel).toHaveBeenCalledWith('oai-events', { ordered: true });
     expect(peer.channel.onmessage).toBeNull();
+    expect(peer.addTransceiver).not.toHaveBeenCalled();
     expect(peer.addTrack).toHaveBeenCalledWith(stream.getTracks()[0], stream);
     expect(startEndpoint).toHaveBeenCalledWith('offer-sdp', 'session-one');
     expect(peer.setRemoteDescription).toHaveBeenCalledWith({
@@ -228,6 +230,35 @@ describe('LiveCall', () => {
     });
     call.dispose();
   });
+
+  it.each(['sendonly', 'inactive'])(
+    'respects the negotiated video direction: %s',
+    async (direction) => {
+      const mic = mediaTrack();
+      const getUserMedia = vi.fn(async () => mediaStream(mic));
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia },
+      });
+      const peer = new FakePeerConnection();
+      peer.addTransceiver.mockReturnValue({ currentDirection: direction, sender: {} });
+      const call = new LiveCall(
+        async () => ({ live_id: 'id', session_id: 's', sdp: 'answer' }),
+        async () => ({ live_id: 'id', status: 'ended' }),
+        { createPeerConnection: () => peer as unknown as RTCPeerConnection },
+      );
+      await call.start('s', true);
+      expect(peer.addTransceiver).toHaveBeenCalledWith('video', { direction: 'sendonly' });
+      expect(peer.addTransceiver).toHaveBeenCalledBefore(peer.createOffer);
+      expect(Boolean(call.video)).toBe(direction === 'sendonly');
+      expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: expect.any(Object) });
+      expect(call.snapshot.phase).toBe('listening');
+      expect(mic.stop).not.toHaveBeenCalled();
+      await call.stop();
+      expect(call.video).toBeUndefined();
+      expect(mic.stop).toHaveBeenCalledOnce();
+    },
+  );
 
   it('posts the best available offer when ICE gathering reaches its timeout', async () => {
     vi.useFakeTimers();

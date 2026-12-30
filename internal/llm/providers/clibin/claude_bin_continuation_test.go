@@ -351,3 +351,22 @@ func TestClaudeBinRunsToolLoopInline(t *testing.T) {
 		t.Fatal("OrderedInlineToolEvents = false; inline text/tool ordering would be rebuilt out of order")
 	}
 }
+
+func TestLiveSnapshotsClaude(t *testing.T) {
+	h := newClaudeContinuationHarness(t, "ordinary")
+	prev := core.UserText("ordinary turn")
+	h.turn(t, prev)
+	view := core.UserText("What is visible?")
+	view.Parts = append(view.Parts, core.Part{Type: core.PartText, Text: core.LiveViewInstruction, Ephemeral: true}, core.Part{Type: core.PartImage, Ephemeral: true, ImageData: &core.ToolImageData{MediaType: "image/jpeg", Base64: "dmlldw=="}})
+	h.turn(t, prev, core.AssistantText("ok"), view)
+	if h.resumed() || !strings.Contains(strings.Join(h.args, " "), "--no-session-persistence") || !strings.Contains(h.stdin, `"type":"image"`) || !strings.Contains(h.stdin, "dmlldw==") {
+		t.Fatal("expected isolated Claude Code image request")
+	}
+	if input, _ := claudeDiagnosticInput(h.args, h.stdin); strings.Contains(input, "dmlldw==") {
+		t.Fatal("snapshot in diagnostics")
+	}
+	h.turn(t, prev, core.AssistantText("ok"), core.StripEphemeralParts(view), core.AssistantText("a shape"), core.UserText("next"))
+	if !h.resumed() || strings.Contains(h.stdin, "dmlldw==") {
+		t.Fatal("normal session did not resume cleanly")
+	}
+}

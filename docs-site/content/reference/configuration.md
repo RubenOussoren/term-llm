@@ -212,6 +212,8 @@ The index below follows the canonical config schema. A dash means no default or 
 | `transcription.elevenlabs.api_key` | string | — | — |
 | `transcription.elevenlabs.model` | string | `scribe_v2` | — |
 | `live.enabled` | boolean | `false` | — |
+| `live.video.frames` | boolean | `false` | Allow local camera or screen snapshots for visual questions during ChatGPT Live calls |
+| `live.video.enabled` | boolean | `false` | Allow camera and screen sharing negotiation on eligible WebRTC calls |
 | `live.provider` | string | `chatgpt` | — |
 | `live.instructions` | string | — | — |
 | `live.idle_timeout` | string | `10m` | — |
@@ -1634,6 +1636,8 @@ live:
 | Key                              | Default                                            | Meaning                                                                                                                                                                                                                                                                                                                                           |
 | -------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `live.enabled`                   | `false`                                            | Master switch; also gates the capability the web UI reads.                                                                                                                                                                                                                                                                                        |
+| `live.video.frames`              | `false`                                            | Allow [camera or screen snapshots](/guides/live-voice/#send-snapshots-to-the-workspace-agent) on ChatGPT Live calls. |
+| `live.video.enabled`             | `false`                                            | Allow [camera and screen sharing negotiation](/guides/live-voice/#camera-and-screen-sharing) with `openai:gpt-live-1.2`. |
 | `live.provider`                  | `chatgpt`                                          | `chatgpt` uses OAuth; `openai` and `gemini` use their public APIs with server-side API keys.                                                                                                                                                                                                                                                      |
 | `live.instructions`              | _(unset)_                                          | Replaces the conversational prompt; host capability/session context is still appended.                                                                                                                                                                                                                                                            |
 | `live.control_plane`             | `off`                                              | Router selector: `off`, `agent`, or `classify`. Booleans remain compatible (`true=agent`, `false=off`). `agent` routes with tools. `classify` uses `classify.providers` and restricted resolvers for session switches and chat model controls. |

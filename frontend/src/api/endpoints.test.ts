@@ -317,7 +317,7 @@ describe('live voice endpoints', () => {
       '/v1/live/sessions',
       {
         method: 'POST',
-        body: JSON.stringify({ sdp: 'offer-sdp', session_id: 'session/one' }),
+        body: JSON.stringify({ sdp: 'offer-sdp', frame_handover: true, session_id: 'session/one' }),
       },
       { policy: 'mutation', auth: 'session', retries: 0, timeoutMs: 0 },
     );
@@ -342,7 +342,12 @@ describe('live voice endpoints', () => {
       '/v1/live/sessions',
       {
         method: 'POST',
-        body: JSON.stringify({ sdp: 'offer-sdp', session_id: 'session/one', client_tools: tools }),
+        body: JSON.stringify({
+          sdp: 'offer-sdp',
+          frame_handover: true,
+          session_id: 'session/one',
+          client_tools: tools,
+        }),
       },
       { policy: 'mutation', auth: 'session', retries: 0, timeoutMs: 0 },
     );

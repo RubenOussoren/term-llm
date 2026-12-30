@@ -42,6 +42,7 @@ export const liveEndpoints = (api: APIClient) => ({
         method: 'POST',
         body: JSON.stringify({
           sdp,
+          ...(sdp ? { frame_handover: true } : {}),
           session_id: sessionId,
           ...(audioTransport ? { audio_transport: audioTransport } : {}),
           ...(clientTools?.length ? { client_tools: clientTools } : {}),
@@ -49,6 +50,21 @@ export const liveEndpoints = (api: APIClient) => ({
         }),
       },
       { policy: 'mutation', auth: 'session', retries: 0, timeoutMs: 0 },
+    ),
+  liveFrames: (
+    liveId: string,
+    payload: { request_id: string; session_id: string; delegation_id: string; frames: string[] },
+    signal: AbortSignal,
+  ) =>
+    api.request(
+      `/v1/live/sessions/${encoded(liveId)}/frames`,
+      {
+        method: 'POST',
+        signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      { policy: 'mutation', auth: 'session', retries: 0, timeoutMs: 3000 },
     ),
   liveStop: (liveId: string) =>
     api.delete<LiveSessionStopResponse>(`/v1/live/sessions/${encoded(liveId)}`),

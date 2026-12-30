@@ -365,6 +365,9 @@ func (p *ClaudeBinProvider) SupportsInlineFlush() bool { return true }
 func (p *ClaudeBinProvider) SupportsImmediateInterruption() bool { return true }
 
 func (p *ClaudeBinProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+	_, views := core.SplitLiveViews(req.Messages)
+	// Do not resume or create an on-disk Claude Code session with camera input.
+	req.Ephemeral = req.Ephemeral || len(views) > 0
 	return newEventStream(ctx, func(ctx context.Context, send eventSender) error {
 		p.activeRuns.Add(1)
 		defer p.finishStreamCleanup()
@@ -403,6 +406,7 @@ func (p *ClaudeBinProvider) Stream(ctx context.Context, req core.Request) (core.
 			return err
 		}
 		args, effort := p.buildArgs(ctx, req, send)
+		args = withLiveViewPrivacy(args, views)
 		exposeToolBridge := endpoint.enabled()
 		if exposeToolBridge {
 			args = append(args, "--mcp-config", endpoint.configPath)
@@ -475,7 +479,7 @@ func (p *ClaudeBinProvider) newClaudeCommandError(cmdErr error, exitCode int, ar
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	stdin, stdinTruncated := truncateCLIDiagnosticString(userPrompt, claudeDiagnosticStdinMaxBytes)
+	stdin, stdinTruncated := claudeDiagnosticInput(args, userPrompt)
 	sum := sha256.Sum256([]byte(userPrompt))
 	env, removedEnv := p.commandEnvDebugFields(effort)
 	env[claudeToolSearchEnv] = claudeToolSearchEnvValue(args)

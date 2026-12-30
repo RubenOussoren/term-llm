@@ -375,6 +375,8 @@ var keySpecs = []KeySpec{
 	def("transcription.elevenlabs.model", DefaultTranscriptionElevenLabsModel),
 
 	def("live.enabled", false),
+	def("live.video.frames", false, described("Allow local camera or screen snapshots for visual questions during ChatGPT Live calls")),
+	def("live.video.enabled", false, described("Allow camera and screen sharing negotiation on eligible WebRTC calls")),
 	def("live.provider", DefaultLiveProvider),
 	optional("live.instructions"),
 	def("live.idle_timeout", DefaultLiveIdleTimeout),

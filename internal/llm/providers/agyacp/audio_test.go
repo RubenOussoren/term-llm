@@ -170,3 +170,31 @@ func TestVoiceACPSameClipDoesNotRepeat(t *testing.T) {
 		t.Fatal("steering resent clip or instruction")
 	}
 }
+
+func TestLiveSnapshotsACP(t *testing.T) {
+	for _, audio := range []bool{false, true} {
+		p := fixtureProvider(t)
+		if audio {
+			t.Setenv("TERM_LLM_AGY_TEST_AUDIO", "1")
+		}
+		req := request("previous")
+		_, err := drain(t, p, req, "")
+		must.NoErr(t, err)
+		before := p.state.SessionID
+		msg := user("What is visible?")
+		msg.Parts = append(msg.Parts, core.Part{Type: core.PartText, Text: core.LiveViewInstruction, Ephemeral: true}, core.Part{Type: core.PartImage, Ephemeral: true, ImageData: &core.ToolImageData{MediaType: "image/jpeg", Base64: "dmlldw=="}})
+		req.Messages = append(req.Messages, core.AttachVoiceHandover(msg, []byte(wavFixture), 1, "clip attached"))
+		_, err = drain(t, p, req, "")
+		must.NoErr(t, err)
+		if p.state.SessionID != before {
+			t.Fatal("camera turn replaced the ordinary session")
+		}
+		req.Messages = append(req.Messages, core.AssistantText("a shape"), user("next"))
+		_, err = drain(t, p, req, "")
+		must.NoErr(t, err)
+		log := logText(t)
+		if strings.Count(log, `"type":"image"`) != 1 || strings.Count(log, "dmlldw==") != 1 || strings.Count(log, core.LiveViewInstruction) != 1 || strings.Contains(log, `"type":"audio"`) != audio {
+			t.Fatalf("image or audio not isolated (audio enabled: %v)", audio)
+		}
+	}
+}

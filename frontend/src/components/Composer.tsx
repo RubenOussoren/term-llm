@@ -22,7 +22,7 @@ import { overlayManager } from '../platform/overlay-manager';
 import { DeferredVoiceOperation } from '../platform/deferred-voice';
 import type { VoiceSnapshot } from '../platform/voice';
 import type { PendingIntent } from '../platform/storage';
-import type { LiveStore } from '../stores/live-store';
+import type { LiveStatusProps } from './LiveStatus';
 import { Icon, type IconName } from './Icon';
 import { useMenuKeyboard } from './Menu';
 import { requestTranscriptScrollToTail } from './transcript-scroll';
@@ -240,9 +240,9 @@ function VoiceStatus({
   );
 }
 
-let loadedLiveStatus: ComponentType<{ live: LiveStore }> | null = null;
+let loadedLiveStatus: ComponentType<LiveStatusProps> | null = null;
 
-function LiveStatus({ live }: { live: LiveStore }) {
+function LiveStatus({ live, attachPhoto }: LiveStatusProps) {
   const phase = live.phase.value;
   const visible = phase !== 'idle' && phase !== 'ended';
   const [Panel, setPanel] = useState(() => loadedLiveStatus);
@@ -263,7 +263,7 @@ function LiveStatus({ live }: { live: LiveStore }) {
   }, [visible, Panel]);
   if (!visible) return null;
   return Panel ? (
-    <Panel live={live} />
+    <Panel live={live} attachPhoto={attachPhoto} />
   ) : (
     <div class="live-status">
       <span role="status">Live voice</span>
@@ -1119,7 +1119,10 @@ function ConversationComposer() {
           ))}
         {unconfirmedSend && <UnconfirmedSendNotice ownerId={store.activeSessionId.value} />}
         {!linkedDevicesMode && <VoiceStatus snapshot={voiceSnapshot} voice={voice} />}
-        <LiveStatus live={store.liveStore} />
+        <LiveStatus
+          live={store.liveStore}
+          attachPhoto={canAttach ? () => camera.current?.click() : undefined}
+        />
         {!linkedDevicesMode && !voiceState.capability.supported && (
           <span class="voice-unsupported" id="voiceUnsupported">
             {voiceState.capability.reason}

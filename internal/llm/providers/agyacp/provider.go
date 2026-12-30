@@ -206,9 +206,10 @@ func (p *Provider) run(ctx context.Context, req core.Request, send stream.Sender
 	if !errors.Is(err, errVoiceUnavailable) {
 		return err
 	}
-	// Only initialization ran. Resume the original cursor with text; never
-	// retry a prompt here once ACP may have received it.
-	req.Messages = core.StripEphemeralMessages(req.Messages)
+	// Only initialization ran. Drop unsupported audio, retaining any Live
+	// snapshots. Never retry a prompt once ACP may have received it.
+	messages, views := core.SplitLiveViews(req.Messages)
+	req.Messages = views.Restore(core.StripEphemeralMessages(messages))
 	return p.runPrompt(ctx, req, send, model)
 }
 
@@ -259,7 +260,7 @@ func (p *Provider) runPrompt(ctx context.Context, req core.Request, send stream.
 	p.mu.Lock()
 	t.proc = proc
 	p.mu.Unlock()
-	if !p.recordAudioCapability(proc) && p.state.VoiceTurn {
+	if !p.recordAudioCapability(proc) && core.HasEphemeralAudio(req.Messages) {
 		return errVoiceUnavailable
 	}
 	if err := p.configure(ctx, proc, model, req.ReasoningEffort); err != nil {

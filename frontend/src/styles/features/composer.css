@@ -156,14 +156,6 @@
   color: var(--text);
 }
 
-.live-status-transcript-actions .btn {
-  font-size: 0.8rem;
-}
-
-.live-status-failed {
-  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
-}
-
 .voice-unsupported {
   display: block;
   margin: 0 0.3rem 0.35rem;
@@ -686,10 +678,6 @@
     margin: 0 0.15rem 0.4rem;
     padding: 0.65rem 0.75rem;
     border-radius: var(--radius-xl);
-  }
-
-  .live-status-transcript-actions .btn {
-    min-height: 44px;
   }
 
   .composer-box {

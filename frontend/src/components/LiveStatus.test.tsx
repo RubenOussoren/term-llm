@@ -4,18 +4,40 @@ import type { Endpoints } from '../api/endpoints';
 import { LiveStore } from '../stores/live-store';
 import { LiveStatus } from './LiveStatus';
 
-function setup() {
+function setup(attachPhoto?: () => void) {
   const live = new LiveStore({} as Endpoints, () => 'session');
   live.liveId.value = 'call';
   live.sessionId.value = 'session';
   live.phase.value = 'speaking';
   live.partialAssistant.value = 'A long response '.repeat(100);
   live.stop = vi.fn(async () => undefined);
-  render(<LiveStatus live={live} />);
+  render(<LiveStatus live={live} attachPhoto={attachPhoto} />);
   return live;
 }
 
 describe('LiveStatus', () => {
+  it('offers the chat photo picker on audio-only calls without starting video', () => {
+    const attach = vi.fn();
+    const live = setup(attach);
+    expect(screen.queryByRole('button', { name: 'Share camera' })).toBeNull();
+    expect(attach).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Attach photo' }));
+    expect(attach).toHaveBeenCalledOnce();
+    expect(live.stop).not.toHaveBeenCalled();
+  });
+
+  it('offers a manual voice-only retry when video is enabled and the call fails', () => {
+    const live = setup();
+    const start = vi.spyOn(live, 'start').mockResolvedValue(true);
+    act(() => {
+      live.videoEnabled.value = true;
+      live.liveId.value = '';
+      live.phase.value = 'failed';
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry voice only' }));
+    expect(start).toHaveBeenCalledWith(true);
+  });
+
   it('shows the complete text, expands in place, and keeps Stop available', () => {
     const live = setup();
     const region = screen.getByRole('region', { name: 'Live transcript' });

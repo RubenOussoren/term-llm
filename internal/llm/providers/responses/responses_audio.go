@@ -79,6 +79,22 @@ func (r ResponsesRequest) disablesContinuation() bool {
 	return r.withoutAudioContinuation || r.omittedVideo || r.ephemeralAudio
 }
 
+// Snapshots use the same no-store, no-continuation and no-debug path as
+// microphone clips, even when the model cannot receive audio.
+func prepareHandoverMedia(ctx context.Context, req *ResponsesRequest) (bool, error) {
+	messages, views := core.SplitLiveViews(req.Messages)
+	req.Messages = messages
+	audio, err := prepareResponsesAudio(ctx, req)
+	if err != nil || len(views) == 0 {
+		return audio, err
+	}
+	req.Messages = views.Restore(req.Messages)
+	req.Input = nil
+	req.Store = boolPtr(false)
+	req.ephemeralAudio = true
+	return true, nil
+}
+
 // prepareResponsesAudio runs before HTTP/SSE or WebSocket setup. Both paths
 // share this one materialization and enforce the logical request budget on all
 // retained recordings, even when a continuation sends only the newest suffix.

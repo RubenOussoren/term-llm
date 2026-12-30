@@ -1598,6 +1598,9 @@ func TestLiveDefaultsAreOffAndChatGPTBacked(t *testing.T) {
 	if cfg.Live.Enabled {
 		t.Fatal("live.enabled must default to false")
 	}
+	if cfg.Live.Video.Enabled || cfg.Live.Video.Frames {
+		t.Fatal("live.video.enabled and live.video.frames must default to false")
+	}
 	// Opt-in separately from live.enabled: it puts a model turn in front of every
 	// spoken request, so enabling voice must not enable it by side effect.
 	if cfg.Live.ControlPlane != LiveControlPlaneOff {
@@ -1629,11 +1632,11 @@ func TestLiveConfigOverridesAndValidation(t *testing.T) {
 
 	dir := filepath.Join(configDir, "term-llm")
 	must.NoErr(t, os.MkdirAll(dir, 0o755))
-	contents := "live:\n  enabled: true\n  idle_timeout: 45s\n  instructions: be brief\n  chatgpt:\n    model: gpt-live-next\n    voice: maple\n"
+	contents := "live:\n  enabled: true\n  video:\n    enabled: true\n    frames: true\n  idle_timeout: 45s\n  instructions: be brief\n  chatgpt:\n    model: gpt-live-next\n    voice: maple\n"
 	must.NoErr(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(contents), 0o600))
 	cfg, err := Load()
 	must.NoErr(t, err)
-	if !cfg.Live.Enabled || cfg.Live.Instructions != "be brief" {
+	if !cfg.Live.Enabled || !cfg.Live.Video.Enabled || !cfg.Live.Video.Frames || cfg.Live.Instructions != "be brief" {
 		t.Fatalf("live config = %#v", cfg.Live)
 	}
 	if cfg.Live.ChatGPT.Model != "gpt-live-next" || cfg.Live.ChatGPT.Voice != "maple" {

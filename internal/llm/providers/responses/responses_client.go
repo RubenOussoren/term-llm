@@ -139,7 +139,7 @@ func (c *ResponsesClient) Stream(ctx context.Context, req ResponsesRequest, debu
 	if req.video != nil && c.DisableServerState {
 		req.Store = boolPtr(false)
 	}
-	audioPresent, err := prepareResponsesAudio(ctx, &req)
+	mediaPresent, err := prepareHandoverMedia(ctx, &req)
 	if err != nil {
 		return nil, err
 	}
@@ -147,8 +147,8 @@ func (c *ResponsesClient) Stream(ctx context.Context, req ResponsesRequest, debu
 		return nil, errors.New("video request exceeds the 512 MiB inline media limit; compact or start a new session")
 	}
 	// Neither request dumps nor raw events should contain recording bytes.
-	debugRaw = debugRaw && !audioPresent && req.video == nil
-	defer c.offerPromptWarm(ctx, &openedStream, req, audioPresent, time.Now())
+	debugRaw = debugRaw && !mediaPresent && req.video == nil
+	defer c.offerPromptWarm(ctx, &openedStream, req, mediaPresent, time.Now())
 	defer addResponsesAudioNotice(&openedStream, req)
 	req.preparePersistentReplay()
 	buildFullInput, buildContinuationInput := responsesRequestInputBuilders(req)

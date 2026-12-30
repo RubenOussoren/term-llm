@@ -115,7 +115,7 @@ type ResponsesRequest struct {
 	FileUploadPolicy                FilePolicy                   `json:"-"`
 	AudioInput                      bool                         `json:"-"` // Enables native audio and ordered multimodal function outputs.
 	withoutAudioContinuation        bool                         `json:"-"`
-	ephemeralAudio                  bool                         `json:"-"` // Request carries ephemeral voice handover audio; never store or chain server state.
+	ephemeralAudio                  bool                         `json:"-"` // Request carries voice clips or Live snapshots; never store or chain server state.
 }
 
 // ResponsesStreamOptions contains streaming delivery options for the Responses API.

@@ -27,6 +27,8 @@ type LiveStartRequest struct {
 	// rather than after the call starts, is what lets the first spoken request use
 	// them.
 	ClientTools []json.RawMessage `json:"client_tools"`
+	// FrameHandover declares support for requests for local snapshots.
+	FrameHandover bool `json:"frame_handover,omitempty"`
 	// AudioHandover advertises that the client can respond to
 	// live.audio_handover_requested events with pinned local mic audio (or an
 	// immediate unavailable notice). Legacy clients omit this so delegations do

@@ -1740,6 +1740,7 @@ export class AppStore {
   // Fire-and-forget: the UI has already moved, so this only settles the
   // binding label from the response or reports a refusal.
   private rebindLiveCall(liveId: string, session: Session, generation: number): void {
+    this.liveStore.releaseView();
     this.rememberOptimisticBinding(generation, session.id);
     void this.endpoints
       .liveSwitchSession(liveId, session.id)

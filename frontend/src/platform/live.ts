@@ -1,3 +1,4 @@
+import { LiveVideo, offerVideo } from './live-video';
 import { decodeSSE } from '../api/client';
 import { liveAudioSocketOpen, openLiveAudioSocket, type LiveAudioSocket } from '../api/live-socket';
 import type { VoiceHandoverClip } from '../domain/voice-handover';
@@ -35,6 +36,7 @@ export interface LiveStartResponse {
   audio_capability?: string;
   diagnostics?: boolean;
   audio_handover?: boolean;
+  frame_target?: string;
 }
 
 export interface LiveStopResponse {
@@ -230,6 +232,7 @@ export class LiveCall {
   private listener: (snapshot: LiveSnapshot) => void = () => {};
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
+  video?: LiveVideo;
   private channel: RTCDataChannel | null = null;
   private audio: HTMLAudioElement | null = null;
   private socket: LiveAudioSocket | null = null;
@@ -298,7 +301,7 @@ export class LiveCall {
     this.listener(this.snapshotValue);
   }
 
-  async start(sessionId: string): Promise<LiveStartResponse | null> {
+  async start(sessionId: string, video = false): Promise<LiveStartResponse | null> {
     if (!['idle', 'failed', 'ended'].includes(this.snapshotValue.phase)) return null;
 
     this.cleanupMedia();
@@ -361,7 +364,7 @@ export class LiveCall {
       this.update({ phase: 'connecting' }, generation);
       return pcmTransport
         ? await this.startPCM(stream, sessionId, generation)
-        : await this.startWebRTC(stream, sessionId, generation);
+        : await this.startWebRTC(stream, sessionId, generation, video);
     } catch (error) {
       if (this.current(generation)) this.fail(error, generation);
       else {
@@ -376,6 +379,7 @@ export class LiveCall {
     stream: MediaStream,
     sessionId: string,
     generation: number,
+    video: boolean,
   ): Promise<LiveStartResponse | null> {
     const peer = this.options.createPeerConnection
       ? this.options.createPeerConnection(this.options.peerConnectionConfig)
@@ -385,12 +389,15 @@ export class LiveCall {
     this.channel = channel;
     peer.ontrack = (event) => this.onTrack(event, generation);
     peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'failed' && this.current(generation))
+      if (!this.current(generation)) return;
+      if (peer.connectionState === 'disconnected') this.video?.stop();
+      if (peer.connectionState === 'failed')
         this.fail(new Error('The live voice connection failed.'), generation);
     };
     const tracks = stream.getAudioTracks?.() || stream.getTracks();
     tracks.forEach((track) => peer.addTrack(track, stream));
 
+    const transceiver = video ? offerVideo(peer) : undefined;
     const offer = await peer.createOffer();
     if (!this.current(generation)) return null;
     await peer.setLocalDescription(offer);
@@ -416,6 +423,10 @@ export class LiveCall {
     this.liveId = started.live_id;
     await peer.setRemoteDescription({ type: 'answer', sdp: started.sdp });
     if (!this.current(generation)) return null;
+    if (transceiver?.currentDirection === 'sendonly')
+      this.video = new LiveVideo(transceiver.sender, channel);
+    else if (!video && started.frame_target && started.session_id === sessionId)
+      this.video = new LiveVideo(started.frame_target, channel);
     this.connected(started, sessionId, generation);
     return started;
   }
@@ -1188,6 +1199,8 @@ export class LiveCall {
   }
 
   private cleanupMedia(): void {
+    this.video?.dispose();
+    this.video = undefined;
     this.handoverCapture?.stop();
     this.handoverCapture = null;
     this.disableDiagnostics();

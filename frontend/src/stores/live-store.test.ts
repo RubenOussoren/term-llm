@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Endpoints } from '../api/endpoints';
 import type { LiveSnapshot, LiveStartResponse } from '../platform/live';
+import type { LiveVideo } from '../platform/live-video';
 import { LiveStore, type LiveSessionChange } from './live-store';
 
 class FakeLiveCall {
+  video?: LiveVideo;
   snapshot: LiveSnapshot = {
     phase: 'idle',
     capability: { supported: true, reason: '' },
@@ -486,6 +488,100 @@ describe('LiveStore', () => {
     expect(endpoints.liveEvents).toHaveBeenNthCalledWith(2, 'live_one', 7, expect.any(AbortSignal));
     await vi.waitFor(() => expect(store.phase.value).toBe('ended'));
     expect(store.recentTurns.value).toEqual([{ role: 'user', text: 'remember this' }]);
+    store.dispose();
+  });
+
+  it('omits the video offer on voice-only retry and unsupported providers', async () => {
+    const { store, call } = setup();
+    const start = vi.spyOn(call, 'start');
+    store.applyCapability({ enabled: true, video: true, provider: 'openai' });
+    await store.start(true);
+    expect(start).toHaveBeenLastCalledWith('session-one');
+    await store.stop();
+    store.applyCapability({ enabled: true, video: true, provider: 'chatgpt' });
+    await store.start();
+    expect(start).toHaveBeenLastCalledWith('session-one');
+    store.dispose();
+  });
+
+  it('binds snapshot requests to the queued view, session and model', async () => {
+    const { store, call, events, endpoints } = setup();
+    const upload = vi.fn(async () => new Response());
+    endpoints.liveFrames = upload;
+    const capture = new AbortController();
+    const stop = vi.fn(() => capture.abort());
+    const sendFrames = vi.fn(
+      async (_signal: AbortSignal, send: (frames: string[]) => Promise<Response>) => {
+        await send(['jpeg']);
+      },
+    );
+    const target = 'agy-bin:gemini-4-neon';
+    call.video = {
+      frameTarget: target,
+      captureSignal: capture.signal,
+      stop,
+      sendFrames,
+    } as unknown as LiveVideo;
+    store.applyCapability({ enabled: true, provider: 'chatgpt' });
+    await store.start();
+    const data = {
+      session_id: 'session-one',
+      delegation_id: 'question',
+      frame_target: target,
+      request_id: 'token',
+    };
+    events.push(1, 'live.started', data);
+    events.push(2, 'live.delegation', { ...data, state: 'queued' });
+    events.push(3, 'live.frames_requested', { ...data, session_id: 'other' });
+    events.push(4, 'live.frames_requested', { ...data, frame_target: 'claude-bin:opus' });
+    events.push(5, 'live.frames_requested', data);
+    events.push(5, 'live.frames_requested', data);
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    expect(upload).toHaveBeenCalledWith(
+      'live_one',
+      {
+        request_id: 'token',
+        session_id: 'session-one',
+        delegation_id: 'question',
+        frames: ['jpeg'],
+      },
+      capture.signal,
+    );
+    events.push(6, 'live.delegation', { ...data, state: 'queued' });
+    events.push(7, 'live.model_changed', {
+      session_id: 'session-one',
+      provider: 'claude-bin',
+      model: 'opus',
+    });
+    events.push(8, 'live.frames_requested', { ...data, request_id: 'next' });
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+    expect(upload).toHaveBeenLastCalledWith(
+      'live_one',
+      expect.objectContaining({ frames: [] }),
+      expect.any(AbortSignal),
+    );
+    expect(sendFrames).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(store.video.value).toBeUndefined();
+    store.dispose();
+    events.close();
+  });
+
+  it('waits for provider startup and stops sharing on session changes', async () => {
+    const { store, call, events } = setup();
+    store.applyCapability({ enabled: true, transport: 'webrtc', provider: 'openai', video: true });
+    const start = vi.spyOn(call, 'start');
+    call.video = { stop: vi.fn() } as unknown as LiveVideo;
+    await store.start();
+    expect(start).toHaveBeenCalledWith('session-one', true);
+    expect(store.video.value).toBeUndefined();
+    events.push(1, 'live.started', { session_id: 'session-one' });
+    await vi.waitFor(() => expect(store.video.value).toBe(call.video));
+    events.push(2, 'live.session_changed', { session_id: 'session-two' });
+    await vi.waitFor(() => expect(call.video?.stop).toHaveBeenCalledOnce());
+    expect(call.stop).not.toHaveBeenCalled();
+    store.applyCapability({ enabled: true, provider: 'openai' });
+    expect(store.video.value).toBeUndefined();
     store.dispose();
   });
 

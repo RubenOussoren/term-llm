@@ -61,6 +61,7 @@ type liveSession struct {
 	clientToolRequests   []*liveClientToolRequest
 	clientToolLeases     core.ClientToolLeaseRegistry
 	clientToolGeneration uint64
+	vision               voicehandover.FrameTracker
 	audioHandover        voicehandover.LiveTracker
 	events               []liveSessionEvent
 	eventHead            int
@@ -318,5 +319,6 @@ func (l *liveSession) abandonClientWaitersLocked() {
 	for _, entry := range l.clientToolRequests {
 		entry.abandonLocked()
 	}
+	l.vision.Disable()
 	l.audioHandover.Abandon("", true)
 }

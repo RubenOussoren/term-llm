@@ -750,6 +750,7 @@ type LiveConfig struct {
 	// classifier-backed router. Legacy booleans decode as true=agent, false=off.
 	ControlPlane LiveControlPlane   `mapstructure:"control_plane" yaml:"control_plane"`
 	Classify     LiveClassifyConfig `mapstructure:"classify" yaml:"classify"`
+	Video        LiveVideoConfig    `mapstructure:"video" yaml:"video"`
 	// ControlProvider and ControlModel choose the model behind that triage turn.
 	//
 	// Left unset it follows the provider's fast model, which is also what
@@ -764,6 +765,12 @@ type LiveConfig struct {
 	OpenAI          LiveOpenAIConfig  `mapstructure:"openai"`
 	ChatGPT         LiveChatGPTConfig `mapstructure:"chatgpt"`
 	Gemini          LiveGeminiConfig  `mapstructure:"gemini"`
+}
+
+// LiveVideoConfig opts eligible WebRTC calls into video negotiation.
+type LiveVideoConfig struct {
+	Frames  bool `mapstructure:"frames" yaml:"frames"`
+	Enabled bool `mapstructure:"enabled" yaml:"enabled"`
 }
 
 // LiveChatGPTConfig configures gpt-live over the ChatGPT backend. Credentials

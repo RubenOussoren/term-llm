@@ -125,9 +125,11 @@ func (p *Provider) voicePromptMessages(messages []core.Message, allowed bool) ([
 }
 
 func (p *Provider) prepareVoicePrompt(req *core.Request, model string) (func(), error) {
+	messages, views := core.SplitLiveViews(req.Messages)
 	var withVoice bool
-	req.Messages, withVoice = p.voicePromptMessages(req.Messages, p.audioCapability.Load() >= 0 && !p.temporary && !req.Ephemeral && IsNativeAudioModel(model))
-	if !withVoice {
+	req.Messages, withVoice = p.voicePromptMessages(messages, p.audioCapability.Load() >= 0 && !p.temporary && !req.Ephemeral && IsNativeAudioModel(model))
+	req.Messages = views.Restore(req.Messages)
+	if !withVoice && (len(views) == 0 || p.temporary || req.Ephemeral) {
 		return func() {}, nil
 	}
 	return p.beginVoiceSession(*req)
@@ -135,7 +137,7 @@ func (p *Provider) prepareVoicePrompt(req *core.Request, model string) (func(), 
 
 // beginVoiceSession isolates agy's native history for this one turn. ACP has
 // no no-store prompt option: don't resume or export a conversation that heard
-// the clip. The next ordinary turn uses the previous transcript cursor.
+// the clip or saw a snapshot. Ordinary turns keep their transcript cursor.
 // Called with turnMu held, so the same Provider still owns cancellation/tools.
 func (p *Provider) beginVoiceSession(req core.Request) (func(), error) {
 	stable := stableMessages(req)

@@ -147,11 +147,50 @@ func TestLinkedLiveWebRTCStartPreservesProviderPath(t *testing.T) {
 	}
 }
 
+func TestLiveVideoNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		provider, model string
+		want            bool
+	}{
+		{"openai", "gpt-live-1.2", true},
+		{"chatgpt", "gpt-live-1.2-codex", false},
+		{"openai", "gpt-live-1", false},
+		{"openai", "gpt-live-1.2-codex", false},
+		{"chatgpt", "gpt-live-1.2", false},
+		{"gemini", "gpt-live-1.2", false},
+	} {
+		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
+			srv, _, _ := newLinkedLiveTestServer(t, tc.provider)
+			cfg := &srv.cfgRef.Live
+			cfg.OpenAI.Model, cfg.ChatGPT.Model, cfg.Gemini.Model = tc.model, tc.model, tc.model
+			for _, enabled := range []bool{false, true} {
+				cfg.Video.Enabled = enabled
+				want := enabled && tc.want
+				if tc.provider != "gemini" {
+					problem := live.OfferProblem(*cfg, "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n")
+					if (problem == "") != want {
+						t.Fatalf("opt-in %t: unexpected video offer decision %q", enabled, problem)
+					}
+				}
+				if got := srv.liveCapability(t.Context())["video"]; got != want {
+					t.Fatalf("opt-in %t: live.video = %v, want %t", enabled, got, want)
+				}
+				opts := srv.liveSessionOptions(t.Context(), "session", live.ConfigCapabilities(*cfg), "")
+				if strings.Contains(opts.Context, "silent context") != want {
+					t.Fatalf("opt-in %t: unexpected context %q", enabled, opts.Context)
+				}
+			}
+		})
+	}
+}
+
 func TestLinkedLiveCapabilityReflectsReadinessAndTransport(t *testing.T) {
 	for _, providerName := range []string{config.LiveProviderGemini, config.LiveProviderOpenAI} {
 		for _, state := range []string{"ready", "disabled", "unavailable"} {
 			t.Run(providerName+"/"+state, func(t *testing.T) {
 				srv, _, provider := newLinkedLiveTestServer(t, providerName)
+				srv.cfgRef.Live.Video.Enabled = true
+				srv.cfgRef.Live.OpenAI.Model = "gpt-live-1.2"
 				if state == "disabled" {
 					srv.cfgRef.Live.Enabled = false
 				}
@@ -164,6 +203,9 @@ func TestLinkedLiveCapabilityReflectsReadinessAndTransport(t *testing.T) {
 				must.NoErr(t, json.Unmarshal(response.Body.Bytes(), &payload))
 				caps := payload["live"].(map[string]any)
 				linked := payload["linked_devices"].(map[string]any)
+				if caps["video"] != (state == "ready" && providerName == config.LiveProviderOpenAI) {
+					t.Fatalf("live = %v", caps)
+				}
 				if caps["enabled"] != (state == "ready") || linked["voice"] != caps["enabled"] || caps["transport"] != owner["transport"] || caps["provider"] != owner["provider"] || !reflect.DeepEqual(caps["delegation_modes"], []any{"server", "client"}) {
 					t.Fatalf("linked = %v, live = %v, owner = %v", linked, caps, owner)
 				}

@@ -63,6 +63,7 @@ export interface LiveSessionStartResponse {
   audio_capability?: string;
   diagnostics?: boolean;
   audio_handover?: boolean;
+  frame_target?: string;
 }
 
 export interface LiveSessionStopResponse {
@@ -593,6 +594,7 @@ export const endpoints = (api: APIClient) => ({
         : { policy: 'mutation', retries: 0, timeoutMs: 0, auth: 'session', notificationOrigin },
     );
   },
+  liveFrames: liveRoute(api, (routes) => routes.liveFrames),
   liveStart: liveRoute(api, (routes) => routes.liveStart),
   liveStop: liveRoute(api, (routes) => routes.liveStop),
   liveAudioOutput: liveRoute(api, (routes) => routes.liveAudioOutput),

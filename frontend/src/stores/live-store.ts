@@ -2,6 +2,7 @@ import { computed, signal, type ReadonlySignal, type Signal } from '@preact/sign
 import type { Endpoints } from '../api/endpoints';
 import type { VoiceHandoverClip } from '../domain/voice-handover';
 import type { LivePhase, LiveSnapshot, LiveStartResponse, LiveTransport } from '../platform/live';
+import type { LiveVideo } from '../platform/live-video';
 import { liveCapability } from '../platform/voice';
 import type { LiveCallTools } from './live-call-tools';
 import type { ClientToolBridge } from './webmcp-store';
@@ -27,7 +28,8 @@ export interface LiveDelegation {
 export interface LiveCallHandle {
   readonly snapshot: LiveSnapshot;
   subscribe(listener: (snapshot: LiveSnapshot) => void): () => void;
-  start(sessionId: string): Promise<LiveStartResponse | null>;
+  readonly video?: LiveVideo;
+  start(sessionId: string, video?: boolean): Promise<LiveStartResponse | null>;
   stop(): Promise<void>;
   dispose(): void;
   pinDelegationAudio?(delegationId: string, sessionId: string): void;
@@ -55,6 +57,7 @@ export interface LiveEventData {
   reasoning_mode?: string;
   title?: string;
   request_id?: string;
+  frame_target?: string;
   deadline_ms?: number;
   calls?: unknown;
 }
@@ -123,6 +126,8 @@ const RECENT_TURN_LIMIT = 20;
 
 export class LiveStore {
   readonly enabled = signal(false);
+  readonly video = signal<LiveVideo | undefined>(undefined);
+  readonly videoEnabled = signal(false);
   /**
    * Whether the host allows this page to declare page tools and run delegated
    * tool rounds. Host-executed (`"server"`) calls must never touch either path.
@@ -225,50 +230,6 @@ export class LiveStore {
     return call;
   }
 
-  // ensureCall defers the provider-specific media implementation, and the page
-  // tools that only run during a call, to the first call.
-  private async ensureCall(): Promise<LiveCallHandle> {
-    if (this.call && (this.tools || !this.clientTools)) return this.call;
-    const [{ LiveCall }, { LiveCallTools }] = await Promise.all([
-      import('../platform/live'),
-      import('./live-call-tools'),
-    ]);
-    if (this.clientTools && !this.disposed)
-      this.tools ??= new LiveCallTools(
-        this.endpoints,
-        this.clientTools,
-        this.liveId,
-        this.sessionId,
-        this.clientToolsAllowed,
-      );
-    if (this.call) return this.call;
-    return this.attachCall(
-      new LiveCall(
-        (sdp, sessionId, audioTransport, audioHandover) =>
-          audioHandover
-            ? this.endpoints.liveStart(
-                sdp,
-                sessionId,
-                audioTransport,
-                this.tools?.startTools(sessionId),
-                true,
-              )
-            : this.endpoints.liveStart(
-                sdp,
-                sessionId,
-                audioTransport,
-                this.tools?.startTools(sessionId),
-              ),
-        this.endpoints.liveStop,
-        {
-          transport: this.transport,
-          openPCMOutput: this.endpoints.liveAudioOutput,
-          sendPCMInput: this.endpoints.liveAudioInput,
-        },
-      ),
-    );
-  }
-
   applyCapability(value: unknown, options: LiveCapabilityOptions = {}): void {
     const capability =
       value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
@@ -293,11 +254,20 @@ export class LiveStore {
       // running for a round stops now.
       this.tools?.reset();
     }
+    this.videoEnabled.value =
+      capability?.video === true && nextTransport === 'webrtc' && capability.provider === 'openai';
+    if (
+      !this.videoEnabled.peek() &&
+      !(capability?.provider === 'chatgpt' && this.call?.video?.frameTarget)
+    ) {
+      this.call?.video?.stop();
+      this.video.value = undefined;
+    }
     this.enabled.value = capability?.enabled === true;
     if (!this.enabled.peek() && this.active.peek()) void this.stop();
   }
 
-  async start(): Promise<boolean> {
+  async start(audioOnly = false): Promise<boolean> {
     if (this.disposed || !this.enabled.peek()) {
       this.lastError.value = 'Live voice is unavailable on this server.';
       return false;
@@ -330,7 +300,26 @@ export class LiveStore {
       sessionId = await this.ensureSession();
       if (!this.current(generation)) return false;
       if (!sessionId) throw new Error('A chat session is required for live voice.');
-      [call, events] = await Promise.all([this.ensureCall(), import('./live-event-stream')]);
+      // Load the media and event handlers together only when starting a call.
+      const [media, stream] = await Promise.all([
+        import('../platform/live'),
+        import('./live-event-stream'),
+      ]);
+      if (!this.current(generation)) return false;
+      events = stream;
+      if (this.clientTools)
+        this.tools ??= new events.LiveCallTools(
+          this.endpoints,
+          this.clientTools,
+          this.liveId,
+          this.sessionId,
+          this.clientToolsAllowed,
+        );
+      call =
+        this.call ??
+        this.attachCall(
+          events.createLiveCall(media.LiveCall, this.endpoints, this.transport, this.tools),
+        );
     } catch (error) {
       if (!this.current(generation)) return false;
       this.lastError.value =
@@ -339,7 +328,10 @@ export class LiveStore {
       return false;
     }
     if (!this.current(generation)) return false;
-    const started = await call.start(sessionId);
+    const started =
+      this.videoEnabled.peek() && !audioOnly
+        ? await call.start(sessionId, true)
+        : await call.start(sessionId);
     if (!this.current(generation) || !started) return false;
     this.liveId.value = started.live_id;
     this.sessionId.value = started.session_id;
@@ -393,6 +385,7 @@ export class LiveStore {
     if (this.disposed) return;
     this.capability.value = snapshot.capability;
     this.liveId.value = snapshot.liveId;
+    if (!snapshot.liveId) this.video.value = undefined;
     // The media layer only knows the session it was started with, so mirroring
     // it here would revert a server-side switch on the next phase change.
     // `start` seeds the binding and `live.session_changed` moves it from then on.
@@ -405,8 +398,16 @@ export class LiveStore {
     if (snapshot.error) this.lastError.value = snapshot.error;
   }
 
+  releaseView(): void {
+    const video = this.video.peek();
+    video?.stop();
+    if (video?.frameTarget) this.video.value = undefined;
+  }
+
   private applyEvent(event: string, data: LiveEventData): void {
     if (event === 'live.started') {
+      if (this.videoEnabled.peek() || this.call?.video?.frameTarget)
+        this.video.value = this.call?.video;
       this.adoptBindingHint(data.session_id);
       this.phase.value = 'listening';
       return;
@@ -417,8 +418,10 @@ export class LiveStore {
       const sessionId = String(data.session_id || '');
       if (!sessionId) return;
       const previousSessionId = this.sessionId.peek();
-      if (previousSessionId && previousSessionId !== sessionId)
+      if (previousSessionId && previousSessionId !== sessionId) {
+        this.releaseView();
         this.call?.clearHandoverSession?.(previousSessionId);
+      }
       const sessionNumber = Number(data.session_number) || 0;
       const title = String(data.title || '');
       this.sessionId.value = sessionId;
@@ -429,8 +432,10 @@ export class LiveStore {
     }
     if (event === 'live.model_changed') {
       const { session_id: id, provider, model, effort } = data;
-      if (id && id === this.sessionId.peek() && provider && model)
+      if (id && id === this.sessionId.peek() && provider && model) {
+        if (this.video.peek()?.frameTarget) this.releaseView();
         this.onModelChanged?.(id, provider, model, effort || '', data.reasoning_mode || '');
+      }
       return;
     }
     if (event === 'live.transcript') {
@@ -495,7 +500,10 @@ export class LiveStore {
     const next = String(sessionId || '');
     const previous = this.sessionId.peek();
     if (!next || next === previous) return;
-    if (previous) this.call?.clearHandoverSession?.(previous);
+    if (previous) {
+      this.releaseView();
+      this.call?.clearHandoverSession?.(previous);
+    }
     this.sessionId.value = next;
     const label = this.resolveSessionLabel(next);
     this.sessionNumber.value = label?.sessionNumber || 0;
@@ -544,6 +552,7 @@ export class LiveStore {
     this.tools?.dispose();
     this.unsubscribeCall();
     this.call?.dispose();
+    this.video.value = undefined;
     this.liveId.value = '';
     this.sessionId.value = '';
     this.sessionNumber.value = 0;
