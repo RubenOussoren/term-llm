@@ -191,16 +191,34 @@ export function resolveRuntimeModel(
   return { ...split, info: lookup(split.model) };
 }
 
+export interface ExplicitAutoEffortScope {
+  readonly sessionId: string;
+  readonly provider: string;
+  readonly model: string;
+}
+
 export interface RuntimeSelection {
   provider: string;
   model: string;
   effort: string;
+  explicitAutoEffort?: ExplicitAutoEffortScope | null;
   reasoningMode: string;
   speedTier?: string;
 }
+function matchesAutoEffort(
+  scope: ExplicitAutoEffortScope | null | undefined,
+  sessionId: string | undefined,
+  provider: string,
+  model: string,
+) {
+  return (
+    !!scope && scope.sessionId === sessionId && scope.provider === provider && scope.model === model
+  );
+}
+
 export function applyRuntimeToRequest(
   body: Record<string, unknown>,
-  active: Partial<RuntimeSelection>,
+  active: Partial<RuntimeSelection> & { id?: string },
   selected: RuntimeSelection,
   lookup: ModelLookup = () => undefined,
   providerInfo?: ModelOption,
@@ -217,19 +235,156 @@ export function applyRuntimeToRequest(
     chatGPT,
   );
   const values = advertisedEfforts(target.info);
-  const effort = effectiveEffort(selected.model ? target.effort : selected.effort, values);
+  const explicitAuto =
+    !selected.effort &&
+    matchesAutoEffort(
+      selected.explicitAutoEffort,
+      active.id,
+      providerInfo?.id || provider || active.provider || '',
+      target.model,
+    );
+  const effort = explicitAuto
+    ? ''
+    : effectiveEffort(selected.model ? target.effort : selected.effort, values);
   if (selected.model && target.model) body.model = target.model;
   const differs =
     (provider && provider !== active.provider) ||
     (selected.model && target.model !== previous.model) ||
-    (effort && effort !== active.effort);
+    (effort && effort !== active.effort) ||
+    (explicitAuto && Boolean(previous.effort || active.effort));
   if (provider || active.provider || differs)
     body.provider = provider || active.provider || undefined;
-  const requestEffort = effort || (!differs && effectiveEffort(previous.effort, values));
+  const requestEffort = explicitAuto
+    ? ''
+    : effort || (!differs && effectiveEffort(previous.effort, values));
   if (requestEffort) body.reasoning_effort = requestEffort;
   if (differs) body.model_swap = { mode: 'auto', fallback: 'handover' };
   if (supportsReasoningMode(target.info, selected.reasoningMode))
     body.reasoning = { mode: selected.reasoningMode === 'pro' ? 'pro' : 'standard' };
   const { requestTier } = resolveRuntimeSpeed(target, providerInfo, chatGPT, selected.speedTier);
   if (requestTier !== undefined) body.service_tier = requestTier;
+}
+
+export interface RuntimeSpeedOption {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface RuntimeSnapshot {
+  readonly provider: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly speed: string;
+  readonly modelName: string;
+  readonly listed: boolean;
+  readonly pending: boolean;
+  readonly locked: boolean;
+  readonly efforts: readonly string[];
+  readonly speeds: readonly RuntimeSpeedOption[];
+  readonly fixedSpeed: boolean;
+}
+
+export interface EffectiveRuntimeInput {
+  selectedProvider: string;
+  selectedModel: string;
+  selectedEffort: string;
+  explicitAutoEffort?: ExplicitAutoEffortScope | null;
+  preferredSpeedTier?: string;
+  session?: {
+    id?: string;
+    activeProvider?: string;
+    activeModel?: string;
+    activeEffort?: string;
+  } | null;
+  providerFor: (id: string) => ModelOption | undefined;
+  modelFor: (provider: string, id: string) => ModelOption | undefined;
+  modelsLoadingProvider: string | null;
+  hasCatalog: (provider: string) => boolean;
+  locked: boolean;
+}
+
+export interface EffectiveRuntime {
+  provider: ModelOption | undefined;
+  providerID: string;
+  selectedModel: string;
+  fallbackModel: string;
+  selection: ReturnType<typeof resolveRuntimeModel>;
+  model: ModelOption | undefined;
+  modelName: string;
+  efforts: string[];
+  effort: string;
+  tiers: SpeedTier[];
+  speedTier: string;
+  fixedTier: boolean;
+  pending: boolean;
+  listed: boolean;
+  locked: boolean;
+}
+
+export function resolveEffectiveRuntime(input: EffectiveRuntimeInput): EffectiveRuntime {
+  const { session } = input;
+  const selectedProvider = input.selectedProvider || session?.activeProvider || '';
+  const provider = input.providerFor(selectedProvider);
+  const selectedModel =
+    input.selectedModel ||
+    (session?.activeProvider === selectedProvider ? session?.activeModel || '' : '');
+  const fallbackModel = defaultModel(provider);
+  const providerID = provider?.id || selectedProvider;
+  const chatGPTModel = isChatGPTProvider(provider, providerID);
+  const lookup: ModelLookup = (id) => input.modelFor(providerID, id);
+  const rawModel = selectedModel || fallbackModel;
+  const sessionMatchesProvider =
+    Boolean(session?.activeProvider) && session?.activeProvider === providerID;
+  const sessionModel = sessionMatchesProvider
+    ? resolveRuntimeModel(
+        session?.activeModel || '',
+        session?.activeEffort || '',
+        lookup,
+        chatGPTModel,
+      )
+    : undefined;
+  const rawSelection = resolveRuntimeModel(rawModel, input.selectedEffort, lookup, chatGPTModel);
+  const sameRuntimeAsSession =
+    Boolean(sessionMatchesProvider) &&
+    (!input.selectedModel || rawSelection.model === sessionModel?.model);
+  const explicitAuto =
+    !input.selectedEffort &&
+    matchesAutoEffort(input.explicitAutoEffort, session?.id, providerID, rawSelection.model);
+  const selection = explicitAuto
+    ? { ...rawSelection, effort: '' }
+    : !input.selectedEffort && sameRuntimeAsSession && session?.activeEffort
+      ? resolveRuntimeModel(rawModel, session.activeEffort, lookup, chatGPTModel)
+      : rawSelection;
+  const model = selection.info;
+  const pending =
+    Boolean(providerID) &&
+    input.modelsLoadingProvider === providerID &&
+    !input.hasCatalog(providerID);
+  const efforts = supportedEfforts(model);
+  const effort = efforts.includes(selection.effort) ? selection.effort : '';
+  const { tiers, speedTier, fixedTier } = resolveRuntimeSpeed(
+    selection,
+    provider,
+    chatGPTModel,
+    input.preferredSpeedTier,
+  );
+  const listed = Boolean(provider && model && !pending);
+  const modelName = compactModelLabel(model?.name || selection.model);
+  return {
+    provider,
+    providerID,
+    selectedModel,
+    fallbackModel,
+    selection,
+    model,
+    modelName,
+    efforts,
+    effort,
+    tiers,
+    speedTier,
+    fixedTier,
+    pending,
+    listed,
+    locked: input.locked,
+  };
 }

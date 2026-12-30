@@ -230,6 +230,42 @@ Choose one; never add these:
 
 `null` means unknown; `partial` marks a lower bound. Older records often lack billing details. Estimates exclude credits, discounts, free tiers, plan overages and long-context rates. Deleted agents may disappear.
 
+### Runtime state and picker
+
+```js
+export function activate(ui) {
+  ui.runtime.registerPicker(({ element, showDefault }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Full picker';
+    button.onclick = showDefault;
+    element.append(button);
+    return ui.runtime.onChange(snap => {
+      button.disabled = snap.pending;
+    });
+  });
+}
+```
+
+- `ui.runtime.current()` returns a frozen snapshot of the effective runtime (matching the header): `provider`, `model`, `effort` (`''` = Auto), `speed` (`''` = Standard), `modelName`, `listed`, `pending`, `locked`, `efforts`, `speeds` (`{id, name}` entries starting with Standard when selectable) and `fixedSpeed`.
+- `ui.runtime.onChange(callback)` fires immediately and on snapshot changes (deduped, untracked, error-isolated and activation-scoped), returning a disposer.
+
+Use `set()` in response to a user action. It returns the new snapshot. For example, `await ui.runtime.set({effort: 'high'})` changes only effort. To switch providers, include an explicit model:
+
+```js
+await ui.runtime.set({ provider: 'example', model: 'large', effort: '', speed: '' });
+```
+
+Omitted fields keep their preferences. An explicit empty effort selects Auto, even in a chat with a previous effort; an empty speed selects Standard. Selection uses the native browser preferences. The explicit Auto override is scoped to the current chat and selection. Switching models checks missing or expired catalogs before publishing the selection. Supported effort and speed changes on the current model use cached capabilities without waiting for discovery. Model handover still happens on send.
+
+During an active run only an effort-only patch matching the running selection is allowed. Success means **queued**, not that the server has applied the change. Don't replay a failed request automatically. Invalid patch shapes throw `TypeError`. Other rejections carry `error.code`:
+
+- `locked`: a send, session creation or incompatible run update is in progress.
+- `unavailable`: the target or capability isn't available, discovery failed, or the server rejected the change.
+- `superseded`: the selection, session, draft or run changed during the operation.
+
+`registerPicker` returns an unregister function. The host keeps the dialog, close button, positioning and MCP row. The last ready registration wins when the dialog opens. Render synchronously (a placeholder is fine) and return a cleanup function. Safe mode, failed activation, removal, a thrown render or an empty mount leaves native controls available. `showDefault()` restores them for this opening only. Closing the popover doesn't cancel a pending `set()`.
+
 ### Prompt navigation
 
 `const page = await ui.transcript.prompts()` lists prompts including unmounted turns (latest 200; `limit` ≤ 250). Follow `nextBefore`/`nextAfter` with `before`/`after`, even across empty pages. Oversized rows are skipped. Inexact totals and ordinals are `null` (`totalExact: false`).
