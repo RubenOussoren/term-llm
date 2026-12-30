@@ -33,7 +33,7 @@ export function ChatPane({ children }: { children: ComponentChildren }) {
     if (!transfer) return;
     event.preventDefault();
     transfer.dropEffect = canAttach ? 'copy' : 'none';
-    setDragging(true);
+    setDragging(canAttach);
   };
   return (
     <main
@@ -50,16 +50,15 @@ export function ChatPane({ children }: { children: ComponentChildren }) {
       }}
     >
       {children}
-      {dragging && canAttach && (
-        <div
-          class="drop-overlay"
-          role="status"
-          onDragLeave={() => setDragging(false)}
-          onPointerMove={() => setDragging(false)}
-        >
-          <span class="drop-overlay-label">Drop files here</span>
-        </div>
-      )}
+      <div
+        class="drop-overlay"
+        role="status"
+        hidden={!dragging}
+        onDragLeave={() => setDragging(false)}
+        onPointerMove={() => setDragging(false)}
+      >
+        <span class="drop-overlay-label">Drop files here</span>
+      </div>
     </main>
   );
 }

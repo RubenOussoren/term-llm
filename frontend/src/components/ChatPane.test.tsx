@@ -12,7 +12,7 @@ afterEach(() => store?.dispose());
 const file = new File(['test'], 'note.txt');
 const files = { types: ['Files'], files: [file] };
 const attachedNames = () => store.attachments.value.map((attachment) => attachment.name);
-const overlay = () => screen.queryByText('Drop files here');
+const overlay = () => screen.queryByRole('status');
 
 function setup(config: Partial<typeof testConfig> = {}, session?: Session) {
   store = new AppStore({ ...testConfig, ...config });
@@ -56,6 +56,16 @@ it('clears a target left behind by a drag that ended unseen', () => {
   fireEvent.dragEnter(message, { dataTransfer: files });
   fireEvent.pointerMove(screen.getByRole('status'));
   expect(overlay()).toBeNull();
+});
+
+it('attaches a file released just as the overlay clears', () => {
+  const message = setup();
+  fireEvent.dragEnter(message, { dataTransfer: files });
+  const released = screen.getByRole('status');
+  fireEvent.pointerMove(released);
+  expect(overlay()).toBeNull();
+  expect(fireEvent.drop(released, { dataTransfer: files })).toBe(false);
+  expect(attachedNames()).toEqual(['note.txt']);
 });
 
 it('leaves text drags to the browser', () => {
