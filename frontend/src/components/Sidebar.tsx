@@ -468,7 +468,15 @@ function NewChatDrafts({ showProject }: { showProject: boolean }) {
  * activity never reorders it; users drag rows (pointer or touch) or use
  * Alt+Arrow keys or the row menu to move them, and the order is saved.
  */
-function PinnedSessions({ sessions, showProject }: { sessions: Session[]; showProject: boolean }) {
+function PinnedSessions({
+  sessions,
+  showProject,
+  compact,
+}: {
+  sessions: Session[];
+  showProject: boolean;
+  compact: boolean;
+}) {
   const store = useStore();
   const { list, reordering, announcement, controls } = useReorderableList(
     sessions.map((session) => session.id),
@@ -492,6 +500,7 @@ function PinnedSessions({ sessions, showProject }: { sessions: Session[]; showPr
             key={session.id}
             session={session}
             showProject={showProject}
+            compact={compact}
             pinned={controls(session.id, position)}
           />
         ))}
@@ -1466,6 +1475,7 @@ export function Sidebar() {
                     <PinnedSessions
                       sessions={pinned}
                       showProject={projectsEnabled && sidebarView === 'recent'}
+                      compact={sidebarView === 'projects'}
                     />
                   )}
                   {projectsEnabled ? (

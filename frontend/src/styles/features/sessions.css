@@ -344,6 +344,11 @@
   gap: 0.5rem;
 }
 
+/* Pinned rows sit directly under their heading, not nested in a project. */
+.sidebar-pinned-group .session-row-compact .session-btn {
+  padding-left: var(--sidebar-row-padding-inline);
+}
+
 .session-row-compact .session-title {
   flex: 1;
   min-width: 0;

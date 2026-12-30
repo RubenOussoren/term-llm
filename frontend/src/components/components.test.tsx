@@ -7983,6 +7983,29 @@ describe('Preact-owned chat surfaces', () => {
     ).toMatchObject({ p1: false, p2: false, __no_project__: false, __projects__: false });
   });
 
+  it('omits pinned conversation metadata only in the projects view', async () => {
+    const store = createStore();
+    store.setSidebarView('projects');
+    const pinned = { ...store.sessions.value[0], projectId: 'p1', pinned: true };
+    store.sessions.value = [pinned];
+    store.projectsEnabled.value = true;
+    store.projects.value = [{ id: 'p1', name: 'Alpha', sessions: [pinned], has_more: false }];
+
+    const { container } = render(
+      <StoreContext.Provider value={store}>
+        <Sidebar />
+      </StoreContext.Provider>,
+    );
+
+    const row = () => container.querySelector('.sidebar-pinned-group .session-row')!;
+    expect(row()).toHaveClass('session-row-compact');
+    expect(row().querySelector('.session-meta')).toBeNull();
+
+    act(() => store.setSidebarView('recent'));
+    await waitFor(() => expect(row().querySelector('.session-meta')).not.toBeNull());
+    expect(row()).not.toHaveClass('session-row-compact');
+  });
+
   it('lifts pinned project conversations into the global pinned section', () => {
     const store = createStore();
     store.setSidebarView('projects');
