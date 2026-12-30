@@ -221,6 +221,25 @@
   user-select: none;
 }
 
+.att-comments {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding-inline: 5px;
+  box-sizing: border-box;
+  border-radius: var(--radius-full);
+  background: #0a66d0;
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+
 .att-type {
   display: flex;
   align-items: center;
@@ -367,8 +386,8 @@
   }
 
   .att-remove {
-    width: 44px;
-    height: 44px;
+    width: 36px;
+    height: 36px;
     place-items: start end;
     padding: 5px;
   }

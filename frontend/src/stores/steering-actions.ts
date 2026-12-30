@@ -1,5 +1,6 @@
 import type { RushOperation } from '../domain/steering';
 import { definitiveRejection } from '../api/client';
+import { withImageComments } from '../domain/image-comments';
 import { errorMessage } from '../domain/text';
 import { uuid } from './store-utils';
 import type { Attachment } from '../domain/types';
@@ -24,9 +25,9 @@ export async function steer(
 ): Promise<void> {
   const session = actions.sessionStore.activeSession.peek();
   const composerOwnerKey = actions.composer.ownerKey();
-  const value = (options.inputText ?? content).trim();
-  const displayContent = (options.displayContent ?? value).trim();
   const attachments = options.contentParts ? [] : draft.attachments;
+  const value = (options.inputText ?? withImageComments(content, attachments)).trim();
+  const displayContent = (options.displayContent ?? value).trim();
   if (!session || (!value && !attachments.length && !options.contentParts?.length)) return;
   if (!actions.composer.attachmentsReady(attachments)) return;
   const id = uuid();
@@ -49,7 +50,7 @@ export async function steer(
     content: entry.content,
     created: Date.now(),
     state: 'checking',
-    attachments,
+    attachments: attachments.map(({ comments: _comments, ...attachment }) => attachment),
     steering: {
       responseId,
       epoch,

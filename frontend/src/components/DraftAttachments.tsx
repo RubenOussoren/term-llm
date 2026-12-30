@@ -8,17 +8,13 @@ import {
   isNativeImageType,
 } from '../domain/attachments';
 import type { Attachment } from '../domain/types';
+import { draftThumbnail, openDraftPreview } from './draft-preview';
 import { Icon } from './Icon';
 import { useAttachmentPreview } from './useAttachmentPreview';
 import '../styles/features/draft-attachments.css';
 
 const OVERFLOW_EPSILON = 1;
 const FRAME_TIME = /^Video frame at ((?:\d+:)?\d{2}:\d{2}(?:\.\d+)?)(?=\s|$)/;
-
-function thumbnail({ status, type, previewURL }: Attachment): string {
-  const settled = status !== 'preparing' && status !== 'error';
-  return (settled && type.startsWith('image/') && previewURL) || '';
-}
 
 function frameTimestamp(caption?: string): string {
   return caption?.match(FRAME_TIME)?.[1] ?? '';
@@ -120,9 +116,9 @@ function DraftAttachment({
   onPreview: () => void;
   onRemove: (event: MouseEvent) => void;
 }) {
-  const { name, type, status, file, frameCaption } = attachment;
+  const { name, type, status, file, frameCaption, comments } = attachment;
   const original = status === 'preparing' && isNativeImageType(type) ? file : undefined;
-  const preview = useAttachmentPreview(original, thumbnail(attachment));
+  const preview = useAttachmentPreview(original, draftThumbnail(attachment));
   const failed = status === 'error';
   const src = failed ? '' : preview;
   const timestamp = src && status !== 'preparing' ? frameTimestamp(frameCaption) : '';
@@ -137,6 +133,12 @@ function DraftAttachment({
         <FileTile attachment={attachment} />
       )}
       {timestamp && <span class="att-frame-time">{timestamp}</span>}
+      {src && !!comments?.length && (
+        <span class="att-comments">
+          {comments.length}
+          <span class="visually-hidden">{comments.length === 1 ? ' comment' : ' comments'}</span>
+        </span>
+      )}
       <button
         class="att-remove"
         type="button"
@@ -274,26 +276,6 @@ export function DraftAttachments({ prompt }: { prompt: RefObject<HTMLTextAreaEle
     if (event.detail === 0) tile.querySelector('button')?.focus({ preventScroll: true });
   };
 
-  const openPreview = (id?: string) => {
-    const items = attachments.filter(thumbnail).map((attachment) => ({
-      key: attachment.id!,
-      src: attachment.previewURL!,
-      type: 'image' as const,
-      name: attachment.name,
-      width: attachment.width,
-      height: attachment.height,
-      size: attachment.size,
-    }));
-    const index = items.findIndex((item) => item.key === id);
-    store.lightbox.value = {
-      ...items[index],
-      items,
-      index,
-      onRemove: (item) => store.removeAttachment(item.key),
-      fallbackFocus: () => prompt.current,
-    };
-  };
-
   const remove = (event: MouseEvent, id?: string) => {
     const fromKeyboard = event.detail === 0;
     const tile = (event.currentTarget as HTMLElement).closest('li')!;
@@ -323,7 +305,7 @@ export function DraftAttachments({ prompt }: { prompt: RefObject<HTMLTextAreaEle
             <DraftAttachment
               key={attachment.id}
               attachment={attachment}
-              onPreview={() => openPreview(attachment.id)}
+              onPreview={() => openDraftPreview(store, attachment.id)}
               onRemove={(event) => remove(event, attachment.id)}
             />
           ))}

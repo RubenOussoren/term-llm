@@ -1,3 +1,5 @@
+import type { Attachment } from './types';
+
 export interface AttachmentPolicy {
   /** Only protocol version 1 enables binary uploads. */
   uploadRefs?: boolean;
@@ -18,6 +20,16 @@ export const DEFAULT_ATTACHMENT_POLICY: AttachmentPolicy = Object.freeze({
 export interface AttachmentValidationError {
   code: 'too_many' | 'empty' | 'too_large' | 'unsupported';
   message: string;
+}
+
+export function storedAttachment({
+  file: _file,
+  dataURL: _dataURL,
+  previewURL: _previewURL,
+  markup: _markup,
+  ...attachment
+}: Attachment): Attachment {
+  return attachment;
 }
 
 export function attachmentExtension(name: string): string {

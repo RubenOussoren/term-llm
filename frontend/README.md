@@ -419,15 +419,16 @@ nothing by itself. The Hub scope is account-scoped (passkey user handle, or a ra
 sidecar identity); Hub content comes from live nodes, so a replaced node list is
 reconciled on the first nodes response and removed nodes' summaries are purged.
 
-**Attached files.** `term_llm_draft_blobs` (`platform/draft-blobs.ts`) is not a cache: it holds
-the original of an attached file that the server doesn't have yet, so a reload or a failed
-upload can be retried. The copy is deleted once the upload is acknowledged or, on servers
-without upload references, once the message is accepted. It also goes when the user removes the
-file or discards the message. Every Hub node on the origin shares the database, so what is
-still needed comes from the drafts and pending sends of all of them, never from one node's
-drafts. Startup sweeps anything left behind the same way. After a reload an uploaded image shows
-its icon instead of a thumbnail, because no copy is left to draw. Hub logout and "Clear cached
-data on this device" delete the whole database, including files that were never uploaded.
+**Attached files.** `term_llm_draft_blobs` (`platform/draft-blobs.ts`) is not a cache: it
+holds the original of an attached file that the server doesn't have yet, so a reload or a
+failed upload can be retried. The copy is deleted once the upload is acknowledged or, on
+servers without upload references, once the message is accepted. A picture stays until its
+message is sent, with its unmarked version and marks, so the message box can show it and
+reopen it for editing after a reload. It also goes when the user removes the file or
+discards the message. Every Hub node on the origin shares the database, so what is still
+needed comes from the drafts and pending sends of all of them, never from one node's drafts.
+Startup sweeps anything left behind the same way. Hub logout and "Clear cached data on this
+device" delete the whole database, including files that were never uploaded.
 
 **What is never cached:** tokens/cookies, auth or permission decisions, approvals and
 ask-user prompts, live stream state (`activeRun`, `activeResponseId`), history paging

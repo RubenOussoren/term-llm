@@ -1,4 +1,5 @@
 import type { AppStore, LightboxItem } from '../stores/app-store';
+import { openDraftPreview } from './draft-preview';
 import { mediaMarkupButton } from './transcript-media';
 
 /** The slot belongs to this gallery item, and the source is the displayed player. */
@@ -22,6 +23,9 @@ export function mountLightboxMarkup(
         source,
         anchor,
         name: item.name || item.type,
+        ...(media?.onRemove && {
+          draft: { id: item.key, reopen: () => openDraftPreview(store, item.key) },
+        }),
         exitViewer: (afterClose) => {
           if (store.lightbox.peek() !== media) return;
           close();

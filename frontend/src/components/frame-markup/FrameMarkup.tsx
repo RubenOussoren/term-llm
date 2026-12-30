@@ -1,7 +1,8 @@
 import type { JSX, Ref } from 'preact';
 import { useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createFrameInk, framePoint } from './frame-ink';
-import { clamp, LABEL_BACKGROUND, shapeAt, type Point, type Shape } from './frame-marks';
+import type { Mark, Point, Shape } from '../../domain/image-markup';
+import { clamp, LABEL_BACKGROUND, shapeAt } from './frame-marks';
 import { INKS, MarkupToolbar, ToolButton, type Menu, type Tool } from './MarkupToolbar';
 import { useStageZoom } from './stage-zoom';
 import { useTextLane } from './text-lane';
@@ -17,6 +18,7 @@ export type EditState = () => 'clean' | 'dirty' | 'saving';
 /** In-place editor for one immutable capture. onSave may read its output until it settles. */
 export function FrameMarkup({
   frame,
+  marks,
   name,
   onSave,
   onClose,
@@ -24,10 +26,11 @@ export function FrameMarkup({
   stateRef,
 }: {
   frame: HTMLCanvasElement;
+  marks?: Mark[];
   focusOnOpen?: boolean;
   stateRef?: Ref<EditState>;
   name: string;
-  onSave: (canvas: HTMLCanvasElement) => Promise<void>;
+  onSave: (canvas: HTMLCanvasElement, marks: Mark[]) => Promise<void>;
   onClose: () => void;
 }): JSX.Element {
   const nameId = useId();
@@ -70,7 +73,7 @@ export function FrameMarkup({
     const surface = canvas.current;
     if (!surface) return;
     try {
-      const controller = createFrameInk(frame, surface);
+      const controller = createFrameInk(frame, surface, marks);
       ink.current = controller;
       if (focusOnOpen) surface.focus(NO_SCROLL);
       return () => {
@@ -82,7 +85,7 @@ export function FrameMarkup({
       setError('Could not open the drawing surface.');
       if (focusOnOpen) root.current?.focus(NO_SCROLL);
     }
-  }, [frame, focusOnOpen]);
+  }, [frame, marks, focusOnOpen]);
 
   useLayoutEffect(() => {
     if (confirm) discard.current?.showModal();
@@ -164,7 +167,7 @@ export function FrameMarkup({
     try {
       if (label.active) commitLabel();
       output = controller.snapshot();
-      await onSave(output);
+      await onSave(output, controller.marks);
       // Acceptance closes the editor in the host. Keep the lock until then.
     } catch (reason) {
       if (ink.current !== controller) return;

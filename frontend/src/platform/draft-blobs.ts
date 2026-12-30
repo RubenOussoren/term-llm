@@ -1,3 +1,5 @@
+import { isNativeImageType } from '../domain/attachments';
+import type { ImageMarkup } from '../domain/image-markup';
 import type { Attachment } from '../domain/types';
 import { DRAFT_BLOB_DATABASE } from './persistent-cache';
 import { STORAGE_BASE_KEYS, readJSON, storageKeysWithPrefix } from './storage';
@@ -15,6 +17,7 @@ export interface DraftBlobRecord {
   size: number;
   checksum: string;
   updated: number;
+  markup?: ImageMarkup;
 }
 
 const requestResult = <T>(request: IDBRequest<T>): Promise<T> =>
@@ -24,19 +27,21 @@ const requestResult = <T>(request: IDBRequest<T>): Promise<T> =>
   });
 
 /**
- * Files that only this browser has: a draft or pending send lists them without an upload ID.
  * Every Hub node on this origin shares the file database, so this reads the records of all
  * nodes, not just the open one's.
  */
-function unsentFiles(local: Storage): Set<unknown> {
+function neededFiles(local: Storage): Set<unknown> {
   const { draftMessages, pendingIntents } = STORAGE_BASE_KEYS;
   const attachments = [draftMessages, pendingIntents]
     .flatMap((base) => storageKeysWithPrefix(local, base))
     .flatMap((key) => readJSON<{ attachments?: Attachment[] }>(local, key, {}).attachments || []);
-  return new Set(attachments.filter(({ uploadId }) => !uploadId).map(({ blobRef }) => blobRef));
+  return new Set(
+    attachments
+      .filter(({ uploadId, type }) => !uploadId || isNativeImageType(type))
+      .map(({ blobRef }) => blobRef),
+  );
 }
 
-/** Originals of attached files, kept only until the server has them. */
 export class DraftBlobStore {
   private database: Promise<IDBDatabase> | null = null;
 
@@ -88,8 +93,8 @@ export class DraftBlobStore {
     ids ??= await requestResult(
       store.index('updated').getAllKeys(IDBKeyRange.upperBound(Date.now() - SWEEP_AFTER_MS)),
     );
-    const unsent = unsentFiles(local);
-    for (const id of ids) if (!unsent.has(id)) store.delete(id);
+    const needed = neededFiles(local);
+    for (const id of ids) if (!needed.has(id)) store.delete(id);
   }
 
   async get(id: string): Promise<DraftBlobRecord | null> {
@@ -100,7 +105,13 @@ export class DraftBlobStore {
     if (!record) return null;
     // Copied into memory: Safari and Firefox can lose a stored Blob's bytes once its record or
     // database is deleted (webkit.org/b/216298, bugzil.la/2033168).
-    return { ...record, blob: new Blob([await record.blob.arrayBuffer()], { type: record.mime }) };
+    const copy = async (blob: Blob) => new Blob([await blob.arrayBuffer()], { type: blob.type });
+    const { markup } = record;
+    return {
+      ...record,
+      blob: await copy(record.blob),
+      markup: markup && { ...markup, original: await copy(markup.original) },
+    };
   }
 
   close(): void {

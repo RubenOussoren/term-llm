@@ -6,6 +6,7 @@ export interface FrameMarkupTarget {
   /** Replace this surface visually, without disconnecting its player/iframe. */
   anchor: HTMLElement;
   trigger: HTMLButtonElement;
+  draft?: { id: string; reopen: () => void };
   /** Leave only this target’s owning viewer, without restoring launcher focus. */
   exitViewer?: (afterClose?: () => void) => void;
 }

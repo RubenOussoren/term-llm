@@ -583,7 +583,7 @@ export function Lightbox({ returnFocus, onMount }: LightboxProps = {}) {
           current={current}
           fromDraft={fromDraft}
           onExit={stopCommenting}
-          onSent={() => close()}
+          onDone={() => close()}
         />
       )}
     </div>

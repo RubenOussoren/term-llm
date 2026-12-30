@@ -13,6 +13,7 @@ const DATABASE = 'term_llm_draft_blobs';
 const UPLOAD_REFS = { ...DEFAULT_ATTACHMENT_POLICY, uploadRefs: true };
 const uploadId = `upl_${'a'.repeat(43)}`;
 const image = () => new File(['data'], 'photo.png', { type: 'image/png' });
+const report = () => new File(['data'], 'report.pdf', { type: 'application/pdf' });
 const stores: AppStore[] = [];
 /** Holds back the end of a save, after the copy is already stored. */
 let saveGate: Promise<void> | undefined;
@@ -36,8 +37,8 @@ const chat = (policy = DEFAULT_ATTACHMENT_POLICY) => {
   store.composer.applyAttachmentPolicy(policy);
   return store;
 };
-const attach = async (store: AppStore, status: Attachment['status'] = 'ready') => {
-  store.addAttachments([image()]);
+const attach = async (store: AppStore, status: Attachment['status'] = 'ready', file = image()) => {
+  store.addAttachments([file]);
   await vi.waitFor(() => expect(store.attachments.value[0]?.status).toBe(status));
   return store.attachments.value[0].id!;
 };
@@ -105,7 +106,7 @@ afterEach(() => {
 describe('a file uploaded on selection', () => {
   it('leaves the browser once the server has it, and can still be sent after a reload', async () => {
     const store = chat(UPLOAD_REFS);
-    await attach(store);
+    await attach(store, 'ready', report());
     await expectSaved([]);
     store.dispose();
 
@@ -121,7 +122,7 @@ describe('a file uploaded on selection', () => {
   it('stays saved while its upload fails, then leaves after a retry on the next visit', async () => {
     const store = chat(UPLOAD_REFS);
     store.endpoints.uploadAttachment = vi.fn().mockRejectedValue(new Error('upload failed'));
-    const id = await attach(store, 'error');
+    const id = await attach(store, 'error', report());
     await expectStillSaved([id]);
     store.dispose();
 
@@ -135,7 +136,7 @@ describe('a file uploaded on selection', () => {
 
   it('is ready without its original once a limit that blocked it is lifted', async () => {
     const store = chat(UPLOAD_REFS);
-    const id = await attach(store);
+    const id = await attach(store, 'ready', report());
     await expectSaved([]);
     store.dispose();
 
@@ -148,28 +149,45 @@ describe('a file uploaded on selection', () => {
     expect(reloaded.endpoints.uploadAttachment).not.toHaveBeenCalled();
   });
 
-  it('keeps its thumbnail when the chat is left and reopened', async () => {
+  it('keeps a picture and its marks across a reload until it is removed', async () => {
     const store = chat(UPLOAD_REFS);
-    await attach(store);
-    await expectSaved([]);
-    const { file } = store.attachments.value[0];
-
-    open(store, 's2');
-    expect(store.attachments.value).toEqual([]);
-    open(store, 's1');
-    await vi.waitFor(() =>
-      expect(store.attachments.value[0]).toMatchObject({
-        status: 'ready',
-        previewURL: 'blob:preview',
-      }),
+    const id = await attach(store);
+    const markup = {
+      original: new StructuredCloneBlob(['data'], { type: 'image/png' }) as unknown as Blob,
+      marks: [],
+    };
+    store.composer.setImageComments(id, [{ id: 'c', x: 0.5, y: 0.5, text: 'Bigger' }]);
+    store.composer.replaceImage(
+      id,
+      new File(['marked'], 'photo-marked.png', { type: 'image/png' }),
+      markup,
     );
-    expect(store.attachments.value[0].file).toBe(file);
+    await vi.waitFor(() => expect(store.attachments.value[0].status).toBe('ready'));
+    expect(store.endpoints.uploadAttachment).toHaveBeenCalledTimes(2);
+    store.dispose();
+
+    const reloaded = chat(UPLOAD_REFS);
+    open(reloaded, 's1');
+    await vi.waitFor(() =>
+      expect(reloaded.attachments.value).toMatchObject([
+        {
+          id,
+          name: 'photo-marked.png',
+          status: 'ready',
+          previewURL: 'blob:preview',
+          comments: [{ text: 'Bigger' }],
+          markup: { marks: [] },
+        },
+      ]),
+    );
+    await expectStillSaved([id]);
+    reloaded.removeAttachment(id);
+    await expectSaved([]);
   });
 
   it('can still go inline if the server stops taking references', async () => {
     const store = chat(UPLOAD_REFS);
     await attach(store);
-    await expectSaved([]);
     store.composer.applyAttachmentPolicy(DEFAULT_ATTACHMENT_POLICY);
     await expect(store.composer.attachmentInput(store.attachments.value[0])).resolves.toMatchObject(
       { type: 'input_image', image_url: 'data:image/png;base64,ZGF0YQ==' },
@@ -303,7 +321,10 @@ describe('copies left behind', () => {
     const draft = { sessionId: 's9', content: '', updated: 1 };
     saveDraft(localStorage, drafts, {
       ...draft,
-      attachments: [saved('uploaded', { uploadId, uploadScope: 'this-node' })],
+      attachments: [
+        saved('uploaded', { type: 'application/pdf', uploadId, uploadScope: 'this-node' }),
+        saved('picture', { uploadId, uploadScope: 'this-node' }),
+      ],
     });
     saveDraft(localStorage, `${drafts}:node-b`, { ...draft, attachments: [saved('unsent')] });
     persistPendingIntent(localStorage, `${STORAGE_BASE_KEYS.pendingIntents}:node-b`, 's9', {
@@ -315,7 +336,7 @@ describe('copies left behind', () => {
       attachments: [saved('unconfirmed')],
     });
     const originals = new blobs.DraftBlobStore();
-    for (const id of ['orphan', 'uploaded', 'unsent', 'unconfirmed', 'new'])
+    for (const id of ['orphan', 'uploaded', 'picture', 'unsent', 'unconfirmed', 'new'])
       await originals.put({
         id,
         draftId: 's9',
@@ -329,7 +350,7 @@ describe('copies left behind', () => {
     originals.close();
 
     await start();
-    await expectSaved(['new', 'unconfirmed', 'unsent']);
+    await expectSaved(['new', 'picture', 'unconfirmed', 'unsent']);
   });
 
   it('cost a text-only browser nothing', async () => {

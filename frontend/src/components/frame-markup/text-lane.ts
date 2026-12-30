@@ -1,13 +1,7 @@
 import type { RefObject } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import {
-  clamp,
-  frameUnit,
-  type Point,
-  type Size,
-  type TextLane,
-  type TextMark,
-} from './frame-marks';
+import type { Point, TextLane, TextMark } from '../../domain/image-markup';
+import { clamp, frameUnit, type Size } from './frame-marks';
 
 export function placeTextLane(size: Size, anchor: Point, scale: number): TextLane {
   const font = Math.max(24 * frameUnit(size), 16 / scale);

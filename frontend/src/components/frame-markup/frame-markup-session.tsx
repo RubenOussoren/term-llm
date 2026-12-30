@@ -6,7 +6,8 @@ import type { FrameMarkupTarget, SwitchIntent } from '../frame-markup-launcher';
 import { trapOverlayFocus } from '../Overlay';
 import { switchPrompt } from './switch-prompt';
 import { FrameMarkup, type EditState } from './FrameMarkup';
-import { captureFrame, captureScreenshot, exportFrame } from './capture';
+import { attachmentReady } from '../../stores/attachment-ready';
+import { captureFrame, captureScreenshot, encodeOriginal, exportFrame } from './capture';
 import './session.css';
 
 const MODAL = ':modal, [aria-modal="true"]';
@@ -24,10 +25,12 @@ export function mountFrameMarkup(
   current: () => boolean,
   release: () => void,
 ): ((next: SwitchIntent) => void) | undefined {
-  const { source, anchor, trigger } = target;
+  const { source, anchor, trigger, draft } = target;
   const host = document.createElement('section');
   host.className = 'frame-markup-host';
   host.setAttribute('aria-label', 'Frame markup');
+  const sourceURL =
+    source instanceof HTMLImageElement ? (source.getAttribute('src') ?? undefined) : undefined;
   const inline = anchor.contains(trigger);
   const lifetime = new AbortController();
   const blocked: HTMLElement[] = [];
@@ -165,6 +168,10 @@ export function mountFrameMarkup(
     host.remove();
     release();
     if (frozen) frozen.width = frozen.height = 0;
+    if (reason === 'added' && draft) {
+      draft.reopen();
+      return;
+    }
     if (reason === 'added') {
       target.exitViewer?.();
       store.toast('Marked frame added to draft.', 'success');
@@ -239,8 +246,12 @@ export function mountFrameMarkup(
     pending = request;
     try {
       // Read the actual frame/viewport before status UI can affect layout.
-      const result = file
-        ? captureScreenshot(file, request.signal)
+      const saved = file
+        ? undefined
+        : store.attachments.peek().find(({ id }) => id === draft?.id)?.markup;
+      const picture = file ?? (saved && new File([saved.original], target.name));
+      const result = picture
+        ? captureScreenshot(picture, request.signal)
         : captureFrame(source, target.name, request.signal);
       panel(file ? 'Opening screenshot…' : 'Preparing frame…');
       if (takeFocus) host.querySelector('button')?.focus(NO_SCROLL);
@@ -258,27 +269,32 @@ export function mountFrameMarkup(
         <FrameMarkup
           stateRef={editor}
           frame={canvas}
+          marks={saved?.marks}
           focusOnOpen={focusOnOpen}
           name={frameCaption ?? name}
           onClose={() => finish('cancel')}
-          onSave={async (marked) => {
+          onSave={async (marked, marks) => {
             clearPrompt(true);
             try {
               guard();
-              const output = await exportFrame(
-                marked,
-                name,
-                store.attachmentPolicy.peek().maxBytes,
-                lifetime.signal,
-              );
+              const [output, original] = await Promise.all([
+                exportFrame(marked, name, store.attachmentPolicy.peek().maxBytes, lifetime.signal),
+                saved?.original ?? encodeOriginal(canvas, lifetime.signal),
+              ]);
               guard();
               const invalid = validateAttachmentFile(
                 output,
-                store.attachments.peek().length,
+                store.attachments.peek().length - (draft ? 1 : 0),
                 store.attachmentPolicy.peek(),
               );
               if (invalid) throw new Error(invalid.message);
-              if (!store.composer.addAttachments([output], frameCaption))
+              const markup = { original, marks };
+              if (draft) {
+                store.composer.replaceImage(draft.id, output, markup);
+                await attachmentReady(store, draft.id, lifetime.signal);
+              } else if (
+                !store.composer.addAttachments([output], { frameCaption, markup, sourceURL })
+              )
                 throw new Error('Could not add this frame to the draft.');
               finish('added');
             } finally {

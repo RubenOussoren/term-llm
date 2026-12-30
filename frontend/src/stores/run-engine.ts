@@ -20,6 +20,8 @@ import {
 } from '../domain/response';
 import { type ClientToolOutputItem } from '../domain/client-tools';
 import { applyRuntimeToRequest } from '../domain/runtime';
+import { storedAttachment } from '../domain/attachments';
+import { withImageComments } from '../domain/image-comments';
 import { errorMessage } from '../domain/text';
 import type { DictationInput, DictationFields } from '../domain/voice-handover';
 import { mergeDurableProjection, sanitizeContextUsage } from '../domain/transcript';
@@ -708,9 +710,9 @@ export class RunEngine {
     const composerOwnerKey = this.composer.ownerKey();
     const composerDraftId = this.composer.storageId();
     const composerDraftRev = this.composer.draftRevision();
-    const inputText = options.inputText ?? promptContent;
-    const content = options.displayContent ?? inputText;
     const attachments = options.contentParts ? [] : [...this.composer.attachments.value];
+    const inputText = withImageComments(options.inputText ?? promptContent, attachments);
+    const content = options.displayContent ?? inputText;
     if (
       (!inputText && !attachments.length && !options.contentParts?.length) ||
       this.streaming.value ||
@@ -743,7 +745,9 @@ export class RunEngine {
       created: Date.now(),
       clientMessageId,
       // Keep the original bytes, not the composer's revocable preview URL.
-      attachments: attachments.map(({ previewURL: _previewURL, ...attachment }) => attachment),
+      attachments: attachments.map(
+        ({ previewURL: _previewURL, comments: _comments, ...attachment }) => attachment,
+      ),
       diffComments: options.diffComments,
     };
     if (!session) {
@@ -2661,9 +2665,7 @@ export class RunEngine {
   ): boolean {
     const persistedIntent = {
       ...intent,
-      attachments: intent.attachments?.map(
-        ({ file: _file, dataURL: _dataURL, previewURL: _previewURL, ...attachment }) => attachment,
-      ),
+      attachments: intent.attachments?.map(storedAttachment),
     };
     const registry = {
       ...this.pendingIntents.value,

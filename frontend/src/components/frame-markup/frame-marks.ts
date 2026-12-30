@@ -1,20 +1,7 @@
-export type Point = { x: number; y: number };
+import type { Mark, Point, Shape, ShapeMark, Stroke, TextMark } from '../../domain/image-markup';
+
 export type Size = { width: number; height: number };
-export type TextLane = Point & { width: number; font: number; pad: number; leading: number };
-export type TextMark = TextLane & { type: 'text'; color: string; lines: string[] };
-export type Stroke = { type: 'pen'; color: string; width: number; points: Point[] };
-export const SHAPES = ['arrow', 'rectangle', 'ellipse', 'line'] as const;
-export type Shape = (typeof SHAPES)[number];
-export type ShapeMark = {
-  type: 'shape';
-  shape: Shape;
-  color: string;
-  width: number;
-  from: Point;
-  to: Point;
-};
-export type Mark = Stroke | TextMark | ShapeMark;
-export type Box = Point & { width: number; height: number };
+export type Box = Point & Size;
 
 export const LABEL_BACKGROUND = '#020405d9';
 

@@ -45,8 +45,6 @@ function imageDimensions(name: string, previewURL: string, signal: AbortSignal) 
 /** File-only work and a transfer queue local to this composer. */
 export class ComposerAttachmentFiles {
   private readonly storage: DraftBlobStore;
-  /** Uploaded originals, in memory only, so a reopened draft still shows its thumbnails. */
-  private readonly uploaded = new Map<string, Blob>();
   private readonly uploadQueue: Array<() => Promise<void>> = [];
   private activeUploads = 0;
 
@@ -75,12 +73,6 @@ export class ComposerAttachmentFiles {
     this.storage.close();
   }
 
-  /** Lets go of files that were sent or removed. */
-  async forget(ids: string[]): Promise<void> {
-    for (const id of ids) this.uploaded.delete(id);
-    await this.deleteUnneeded(ids);
-  }
-
   /** Deletes saved copies the server has or nobody needs: of these files, or any left behind. */
   async deleteUnneeded(ids?: string[]): Promise<void> {
     // A copy that can't be deleted now is swept on the next visit.
@@ -102,8 +94,7 @@ export class ComposerAttachmentFiles {
     const attachment = current();
     if (!attachment) return;
     const uploadId = this.scopedUploadId(attachment);
-    const original = record?.draftId === draftId ? record.blob : this.uploaded.get(id);
-    if (!original) {
+    if (record?.draftId !== draftId) {
       if (uploadId) {
         this.update(id, { status: 'ready', progress: 1, error: '' });
       } else if (this.uploadRefs || attachment.uploadScope) {
@@ -119,6 +110,7 @@ export class ComposerAttachmentFiles {
       }
       return;
     }
+    const { blob: original, markup } = record;
     const previewURL = isNativeImageType(original.type) ? URL.createObjectURL(original) : undefined;
     if (!current()) {
       if (previewURL) URL.revokeObjectURL(previewURL);
@@ -126,6 +118,7 @@ export class ComposerAttachmentFiles {
     }
     this.update(id, {
       file: original,
+      markup,
       previewURL,
       ...this.localStatus(uploadId),
     });
@@ -157,6 +150,7 @@ export class ComposerAttachmentFiles {
         size: source.size,
         checksum,
         updated: Date.now(),
+        markup: attachment.markup,
       });
       if (!current()) return;
       // Selection/retry authorizes a transfer; a later policy upgrade does not.
@@ -187,7 +181,6 @@ export class ComposerAttachmentFiles {
         ...this.localStatus(uploadId),
       });
       retained = true;
-      if (uploadId) this.uploaded.set(id, source);
       if (current()) this.composer.persist();
     } finally {
       signal.removeEventListener('abort', revokePreview);

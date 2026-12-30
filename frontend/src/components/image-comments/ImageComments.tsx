@@ -8,7 +8,13 @@ import { Icon } from '../Icon';
 import type { View } from '../lightbox-geometry';
 import { CommentForm, type Editing } from './CommentForm';
 import { stageRect } from './comment-geometry';
-import { sendImageComments, sendsImmediately, type ItemComments } from './send-image-comments';
+import {
+  canSendNow,
+  draftCopy,
+  saveImageComments,
+  sendImageComments,
+  type ItemComments,
+} from './save-image-comments';
 import { clamp, useImageSize, useImageTap, type Spot } from './use-image-surface';
 import './image-comments.css';
 
@@ -28,7 +34,7 @@ export interface ImageCommentsProps {
   current: LightboxItem;
   fromDraft: boolean;
   onExit: () => void;
-  onSent: () => void;
+  onDone: () => void;
 }
 
 export function ImageComments({
@@ -40,7 +46,7 @@ export function ImageComments({
   current,
   fromDraft,
   onExit,
-  onSent,
+  onDone,
 }: ImageCommentsProps) {
   const store = useStore();
   const layer = useRef<HTMLDivElement>(null);
@@ -50,7 +56,9 @@ export function ImageComments({
   const byKeyboard = useRef(true);
   const sending = useRef<AbortController | null>(null);
   const size = useImageSize(image, current.key);
-  const [comments, setComments] = useState<Record<string, ImageComment[]>>({});
+  const [comments, setComments] = useState<Record<string, ImageComment[]>>(() =>
+    Object.fromEntries(items.map((item) => [item.key, draftCopy(store, item)?.comments ?? []])),
+  );
   const [editing, setEditing] = useState<Editing | null>(null);
   const [target, setTarget] = useState<Spot | null>(null);
   const [leaving, setLeaving] = useState<{ then: () => void } | null>(null);
@@ -66,7 +74,7 @@ export function ImageComments({
     x: clamp(0.5 - (stage.width ? view.pan.x / stage.width : 0)),
     y: clamp(0.5 - (stage.height ? view.pan.y / stage.height : 0)),
   };
-  const immediate = sendsImmediately(store, fromDraft);
+  const sendable = canSendNow(store, fromDraft);
 
   const returnFocus = () =>
     focus(
@@ -96,31 +104,28 @@ export function ImageComments({
     setLeaving(null);
     returnFocus();
   };
-  const leave = (then: () => void) => {
-    if (count && !busy) setLeaving({ then });
-    else {
-      sending.current?.abort();
-      then();
-    }
-  };
-  const send = async () => {
-    if (busy || !count) return;
+  const finish = async (then: () => void, send = false) => {
     const written = commit();
-    const entries = items.flatMap((item) =>
-      written[item.key]?.length ? [{ item, comments: written[item.key] }] : [],
-    );
+    const entries = items
+      .map((item) => ({ item, comments: written[item.key] ?? [] }))
+      .filter(({ item, comments }) => comments.length || draftCopy(store, item)?.comments?.length);
+    if (!entries.length) return then();
     const controller = new AbortController();
     sending.current = controller;
     setBusy(true);
     setError('');
     try {
-      await sendImageComments(store, entries, fromDraft, controller.signal);
-      onSent();
+      await (send ? sendImageComments : saveImageComments)(store, entries, controller.signal);
+      if (!controller.signal.aborted) then();
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(reason instanceof Error ? reason.message : 'Could not send the comments.');
+      setError(reason instanceof Error ? reason.message : 'Could not save the comments.');
       setBusy(false);
+      if (!send) setLeaving({ then });
     }
+  };
+  const leave = (then: () => void) => {
+    if (!busy) void finish(then);
   };
 
   useImperativeHandle(handle, () => ({
@@ -212,7 +217,7 @@ export function ImageComments({
           commit();
           returnFocus();
         }}
-        onSend={() => void send()}
+        onSend={() => void finish(onDone, sendable)}
         onDelete={() => {
           commit('');
           returnFocus();
@@ -220,11 +225,13 @@ export function ImageComments({
       />
       <div class="lightbox-toolbar image-comment-bar">
         <span class="image-comment-status" role="status">
-          {leaving
-            ? `Discard ${count === 1 ? 'this comment' : `these ${count} comments`}?`
-            : count
-              ? ''
-              : 'Click on the image to add comments'}
+          {busy
+            ? 'Saving comments…'
+            : leaving
+              ? `Discard ${count === 1 ? 'this comment' : `these ${count} comments`}?`
+              : count
+                ? ''
+                : 'Click on the image to add comments'}
         </span>
         {leaving ? (
           <>
@@ -244,17 +251,28 @@ export function ImageComments({
           <>
             <button
               type="button"
-              class="image-comment-button primary"
+              class={`image-comment-button ${sendable ? '' : 'primary'}`}
               disabled={!count || busy}
               aria-busy={busy || undefined}
-              onClick={() => void send()}
+              onClick={() => leave(onDone)}
             >
-              {immediate ? 'Send' : 'Add to message'}
+              Add to message
             </button>
+            {sendable && (
+              <button
+                type="button"
+                class="image-comment-button primary"
+                disabled={!count || busy}
+                onClick={() => void finish(onDone, true)}
+              >
+                Send
+              </button>
+            )}
             <button
               type="button"
               class="lightbox-btn"
               aria-label="Stop commenting"
+              disabled={busy}
               onClick={() => leave(onExit)}
             >
               <Icon class="glyph-icon" name="close" />

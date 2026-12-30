@@ -1227,6 +1227,57 @@ test('comments on the paused frame of an inline video', async ({ page }) => {
   ]);
 });
 
+test('keeps marks and comments on several uploads until they are sent together', async ({
+  page,
+}) => {
+  const { sends } = await openFixture(page);
+  const upload = (name: string) => ({ name, mimeType: 'image/png', buffer: fixturePNG });
+  await page.locator('#fileInput').setInputFiles([upload('one.png'), upload('two.png')]);
+  const viewer = page.getByRole('dialog', { name: 'Media preview' });
+  const frame = viewer.getByLabel('Frozen frame', { exact: true });
+  const press = (name: string) => viewer.getByRole('button', { name, exact: true }).click();
+  const comment = async (text: string) => {
+    await viewer.locator('.lightbox-content img').click();
+    await viewer.getByRole('textbox', { name: 'Comment' }).fill(text);
+  };
+
+  await page.getByRole('button', { name: 'Preview one.png', exact: true }).click();
+  await press('Mark up image');
+  await press('Shape: arrow');
+  await press('Draw rectangle');
+  await frame.press('Enter');
+  await press('Save');
+  await expect(frame).toHaveCount(0);
+  await press('Comment');
+  await comment('Bigger');
+  await press('Next media');
+  await comment('Smaller');
+  await press('Close');
+  await expect(viewer).toHaveCount(0);
+
+  await page.reload();
+  const tiles = page.getByRole('list', { name: 'Uploads' }).getByRole('listitem');
+  await expect(tiles).toHaveText(['1 comment', '1 comment']);
+  await page.getByRole('button', { name: 'Preview one-marked.png', exact: true }).click();
+  await press('Mark up image');
+  await press('Select');
+  await frame.press('Enter');
+  await expect(viewer.getByRole('button', { name: 'Move corner 1', exact: true })).toBeVisible();
+  await press('Close editor');
+  await press('Comment');
+  await expect(viewer.getByRole('button', { name: 'Comment 1: Bigger' })).toBeVisible();
+  await press('Send');
+  await expect.poll(() => sends.length).toBe(1);
+  expect(sends[0].postDataJSON().input[0].content).toEqual([
+    expect.objectContaining({ type: 'input_image', filename: 'one-marked.png' }),
+    expect.objectContaining({ type: 'input_image', filename: 'two.png' }),
+    {
+      type: 'input_text',
+      text: expect.stringMatching(/image 1, [^]*Bigger\n\n[^]*image 2, [^]*Smaller$/),
+    },
+  ]);
+});
+
 test('a plain canvas exports exactly its scrolled viewport and keeps the live iframe', async ({
   page,
 }) => {

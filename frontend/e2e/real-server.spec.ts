@@ -252,7 +252,7 @@ test('sending an image with an edited caption leaves no phantom draft', async ({
 
 // A current server gets the file when it is picked, an older one inside the message.
 for (const uploadRefs of [true, false]) {
-  test(`a file ${uploadRefs ? 'uploaded when picked' : 'sent inside the message'} leaves the browser once the server has it`, async ({
+  test(`a picture ${uploadRefs ? 'uploaded when picked' : 'sent inside the message'} stays in the browser only until it is sent`, async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'browser storage ignores the viewport');
@@ -281,7 +281,7 @@ for (const uploadRefs of [true, false]) {
         db.close();
         return count;
       }, leaveOneBehind);
-    const unsent = uploadRefs ? 0 : 1;
+    const unsent = 1;
 
     await page.goto('./?new=1');
     await page.locator('#fileInput').setInputFiles({
@@ -296,7 +296,7 @@ for (const uploadRefs of [true, false]) {
     // A reload sweeps what an earlier visit left, and the draft can still be sent.
     expect(await savedFiles(true)).toBe(unsent + 1);
     await page.reload();
-    await expect(page.getByRole('button', { name: 'Remove not-kept.png' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Preview not-kept.png' })).toBeVisible();
     await expect.poll(() => savedFiles()).toBe(unsent);
     await page.getByRole('textbox', { name: 'Message' }).fill('Describe this picture');
     await expect(send).toBeEnabled({ timeout: 15_000 });

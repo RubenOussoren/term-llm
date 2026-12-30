@@ -1,3 +1,5 @@
+import type { ImageComment } from './image-comments';
+import type { ImageMarkup } from './image-markup';
 import type {
   CoreCompactionInfo,
   CorePathNoteProvenance,
@@ -45,6 +47,9 @@ export interface Attachment {
   reference?: boolean;
   /** Formatted timestamp context for an annotated video frame. */
   frameCaption?: string;
+  sourceURL?: string;
+  comments?: ImageComment[];
+  markup?: ImageMarkup;
   /** Local original bytes, including Blobs restored from draft storage. */
   file?: Blob;
   status?: 'preparing' | 'ready' | 'error';

@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreContext } from '../../app/context';
+import { withImageComments } from '../../domain/image-comments';
 import { AppStore } from '../../stores/app-store';
+import { deferred } from '../../stores/store-test-fixtures';
 import { Lightbox } from '../Lightbox';
 import { openMediaGallery } from '../transcript-media';
 
@@ -76,6 +78,14 @@ async function open({ draft = true, prompt = '', video = false } = {}) {
   return store;
 }
 
+function fakeUploads(store: AppStore) {
+  store.composer.addAttachments = (files, details) => {
+    const [{ name, type }] = files;
+    store.attachments.value = [...store.attachments.value, { ...details, id: name, name, type }];
+    return 1;
+  };
+}
+
 function tap(x: number, y: number, to = { x, y }, name = 'one.png') {
   const image = screen.getByRole('img', { name });
   const at = { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y };
@@ -102,8 +112,9 @@ describe('image comments', () => {
     fireEvent.input(field(), { target: { value: 'Still open' } });
     fireEvent.click(button('Send'));
     await waitFor(() => expect(store.send).toHaveBeenCalledOnce());
-    expect(store.prompt.value).toMatch(
-      /^Please check\n\nComments on image 1, positions from its top left:\n\n1\. \(x: 25%, y: 25%\) Bigger\n2\. \(x: 100%, y: 100%\) Still open$/,
+    expect(store.prompt.value).toBe('Please check');
+    expect(withImageComments(store.prompt.value, store.attachments.value)).toBe(
+      'Please check\n\nComments on image 1, positions from its top left:\n\n1. (x: 25%, y: 25%) Bigger\n2. (x: 100%, y: 100%) Still open',
     );
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -142,7 +153,7 @@ describe('image comments', () => {
     expect(pins()).toHaveLength(0);
   });
 
-  it('adds a comment with the keyboard and asks before discarding it', async () => {
+  it('adds a comment with the keyboard and keeps it when the viewer closes', async () => {
     const store = await open();
     const target = button(/^Add a comment at/);
     expect(target).toHaveFocus();
@@ -151,14 +162,31 @@ describe('image comments', () => {
     write('Typed');
     expect(target).toHaveFocus();
     fireEvent.keyDown(target, { key: 'Escape' });
-    expect(button('Discard')).toHaveFocus();
-    fireEvent.keyDown(button('Discard'), { key: 'Escape' });
-    expect(target).toHaveFocus();
-    expect(pins()).toHaveLength(1);
+    await waitFor(() => expect(button('Comment')).toBeVisible());
+    expect(store.attachments.value[1].comments).toMatchObject([{ text: 'Typed' }]);
+    fireEvent.click(button('Comment'));
+    await waitFor(() => expect(pins()).toHaveLength(1));
+    fireEvent.click(button('Close'));
+    await waitFor(() => expect(store.lightbox.value).toBeNull());
+    expect(store.send).not.toHaveBeenCalled();
+  });
+
+  it('finishes adding comments if the viewer is closed during a slow fetch', async () => {
+    const image = deferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => image.promise),
+    );
+    const store = await open({ draft: false });
+    fakeUploads(store);
+    tap(300, 150);
+    write('Crop here');
+    fireEvent.click(button('Add to message'));
     fireEvent.click(button('Close'));
     expect(store.lightbox.value).not.toBeNull();
-    fireEvent.click(button('Discard'));
-    expect(store.lightbox.value).toBeNull();
+    image.resolve(new Response('png', { headers: { 'Content-Type': 'image/png' } }));
+    await waitFor(() => expect(store.lightbox.value).toBeNull());
+    expect(store.attachments.value).toMatchObject([{ comments: [{ text: 'Crop here' }] }]);
     expect(store.send).not.toHaveBeenCalled();
   });
 
@@ -168,18 +196,25 @@ describe('image comments', () => {
       vi.fn(async () => new Response('png', { headers: { 'Content-Type': 'image/png' } })),
     );
     const store = await open({ draft: false, prompt: 'Unfinished' });
-    store.composer.addAttachments = vi.fn((files: FileList | File[]) => {
-      store.attachments.value = [{ id: 'new', name: files[0].name, type: files[0].type }];
-      return 1;
-    });
+    fakeUploads(store);
     tap(300, 150);
     write('Crop here');
     fireEvent.click(button('Add to message'));
     await waitFor(() => expect(store.lightbox.value).toBeNull());
-    expect(store.prompt.value).toMatch(
-      /^Unfinished\n\nComments on image 1, positions from its top left:/,
-    );
-    expect(store.attachments.value.map(({ name }) => name)).toEqual(['one.png']);
+    expect(store.prompt.value).toBe('Unfinished');
+    expect(store.attachments.value).toMatchObject([
+      { name: 'one.png', comments: [{ text: 'Crop here' }] },
+    ]);
+    act(() => openMediaGallery(store, '/ui/images/one.png', 'image', 'one.png'));
+    fireEvent.click(button('Comment'));
+    await waitFor(() => expect(pins()).toHaveLength(1));
+    tap(200, 100);
+    write('And here');
+    fireEvent.click(button('Close'));
+    await waitFor(() => expect(store.lightbox.value).toBeNull());
+    expect(store.attachments.value).toMatchObject([
+      { comments: [{ text: 'Crop here' }, { text: 'And here' }] },
+    ]);
     expect(store.send).not.toHaveBeenCalled();
   });
 
@@ -197,6 +232,12 @@ describe('image comments', () => {
     expect(await screen.findByText('Could not read this image.')).toHaveRole('alert');
     expect(pins()).toHaveLength(1);
     expect(button('Send')).toBeEnabled();
+    fireEvent.click(button('Close'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep' }));
+    expect(pins()).toHaveLength(1);
+    fireEvent.click(button('Close'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    expect(store.lightbox.value).toBeNull();
     expect(store.prompt.value).toBe('');
     expect(store.send).not.toHaveBeenCalled();
   });
@@ -217,13 +258,7 @@ describe('image comments', () => {
     expect(player).toBeInTheDocument();
     fireEvent.click(button('Comment'));
     await screen.findByRole('group', { name: 'Image comments' });
-    const attach = vi.fn((files: FileList | File[], frameCaption?: string) => {
-      store.attachments.value = [
-        { id: 'new', name: files[0].name, type: files[0].type, frameCaption },
-      ];
-      return 1;
-    });
-    store.composer.addAttachments = attach;
+    fakeUploads(store);
     tap(200, 100, undefined, 'clip_00m03s000.png');
     write('Blurry');
     fireEvent.click(button('Add to message'));

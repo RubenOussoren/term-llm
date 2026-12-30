@@ -1,10 +1,13 @@
 import { batch, computed, effect, signal, type ReadonlySignal } from '@preact/signals';
+import type { ImageComment } from '../domain/image-comments';
+import type { ImageMarkup } from '../domain/image-markup';
 import type { Session, Attachment } from '../domain/types';
 import {
   DEFAULT_ATTACHMENT_POLICY,
   attachmentAccept,
   validateAttachmentFile,
   isNativeImageType,
+  storedAttachment,
   type AttachmentPolicy,
 } from '../domain/attachments';
 import {
@@ -252,12 +255,7 @@ export class ComposerStore {
         reasoningMode: this.host.selectedReasoningMode.peek(),
         agent: this.host.selectedAgent.peek(),
         ...(this.host.draftActive.peek() ? { worktreeDir: this.selectedDraftWorktree.peek() } : {}),
-        attachments: this.attachments
-          .peek()
-          .map(
-            ({ file: _file, dataURL: _dataURL, previewURL: _previewURL, ...attachment }) =>
-              attachment,
-          ),
+        attachments: this.attachments.peek().map(storedAttachment),
       });
       this.currentDraftRev = drafts.find((draft) => draft.sessionId === id)?.rev || 0;
       if (!this.services.isDisposed)
@@ -589,7 +587,7 @@ export class ComposerStore {
     const ids = attachments.flatMap(({ blobRef }) => blobRef || []);
     if (ids.length)
       void this.loadAttachmentFiles()
-        .then((files) => files.forget(ids))
+        .then((files) => files.deleteUnneeded(ids))
         .catch(() => undefined);
   }
 
@@ -645,7 +643,10 @@ export class ComposerStore {
     );
   }
 
-  addAttachments(files: FileList | File[], frameCaption?: string): number {
+  addAttachments(
+    files: FileList | File[],
+    details: Pick<Attachment, 'frameCaption' | 'sourceURL' | 'comments' | 'markup'> = {},
+  ): number {
     if (!this.attachmentsAllowed.peek()) return 0;
     const existing = this.attachments.peek().length;
     let count = existing;
@@ -657,6 +658,7 @@ export class ComposerStore {
       }
       count += 1;
       const attachment: Attachment = {
+        ...details,
         id: uuid(),
         name: file.name,
         type: file.type || 'application/octet-stream',
@@ -667,11 +669,32 @@ export class ComposerStore {
         draftId: this.storageId(),
         ...(this.attachmentPolicy.peek().uploadRefs ? { uploadScope: this.uploadScope() } : {}),
       };
-      if (frameCaption) attachment.frameCaption = frameCaption;
       this.attachments.value = [...this.attachments.peek(), attachment];
       void this.prepareAttachment(attachment);
     }
     return count - existing;
+  }
+
+  replaceImage(id: string, file: File, markup: ImageMarkup): void {
+    this.updateAttachment(id, {
+      name: file.name,
+      type: file.type,
+      size: file.size,
+      file,
+      markup,
+      status: 'preparing',
+      progress: 0,
+      error: '',
+      uploadId: undefined,
+      dataURL: undefined,
+    });
+    const attachment = this.attachments.peek().find((entry) => entry.id === id);
+    if (attachment) void this.prepareAttachment(attachment);
+  }
+
+  setImageComments(id: string, comments: ImageComment[]): void {
+    this.updateAttachment(id, { comments });
+    this.persist();
   }
 
   private uploadScope(): string {

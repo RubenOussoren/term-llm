@@ -13,6 +13,7 @@ vi.mock('./capture', () => ({
   captureFrame: vi.fn(),
   captureScreenshot: vi.fn(),
   exportFrame: vi.fn(),
+  encodeOriginal: vi.fn(),
 }));
 const editor = vi.hoisted(() => ({
   state: 'clean' as ReturnType<EditState>,
@@ -549,7 +550,7 @@ describe('frame markup session', () => {
     f.policy.value = { ...DEFAULT_ATTACHMENT_POLICY };
     await editor.save!(f.canvas);
     expect(f.exitViewer).toHaveBeenCalledTimes(1);
-    expect(f.add).toHaveBeenCalledExactlyOnceWith([png], undefined);
+    expect(f.add).toHaveBeenCalledExactlyOnceWith([png], expect.anything());
     expect(f.source).not.toHaveAttribute('data-frame-markup-hidden');
   });
 

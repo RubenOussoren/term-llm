@@ -1,3 +1,4 @@
+import type { Mark, Point, Shape, ShapeMark, Stroke } from '../../domain/image-markup';
 import {
   clamp,
   constrain,
@@ -11,12 +12,7 @@ import {
   reshaped,
   touches,
   type Box,
-  type Mark,
-  type Point,
-  type Shape,
-  type ShapeMark,
   type Size,
-  type Stroke,
 } from './frame-marks';
 
 export type DragTool = 'pen' | 'eraser' | Shape;
@@ -45,14 +41,18 @@ function copyBitmap(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement) {
 }
 
 /** Local drawing/history state. The source is only ever read. */
-export function createFrameInk(frame: HTMLCanvasElement, surface: HTMLCanvasElement) {
+export function createFrameInk(
+  frame: HTMLCanvasElement,
+  surface: HTMLCanvasElement,
+  saved: Mark[] = [],
+) {
   const committed = surface.ownerDocument.createElement('canvas');
   committed.width = frame.width;
   committed.height = frame.height;
   const brush = surface.getContext('2d');
   const cache = committed.getContext('2d');
   if (!brush || !cache) throw new Error('Could not open the drawing surface.');
-  let marks: Mark[] = [];
+  let marks = saved;
   let shown = marks;
   const past: Mark[][] = [];
   let future: Mark[][] = [];
@@ -187,6 +187,9 @@ export function createFrameInk(frame: HTMLCanvasElement, surface: HTMLCanvasElem
     },
     get drawing() {
       return active !== undefined;
+    },
+    get marks() {
+      return marks;
     },
     get count() {
       return marks.length;

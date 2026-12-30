@@ -192,6 +192,14 @@ export async function captureScreenshot(file: File, signal: AbortSignal): Promis
   return checkedFrame({ canvas, name: markedName(file.name) }, signal);
 }
 
+export async function encodeOriginal(
+  canvas: HTMLCanvasElement,
+  signal: AbortSignal,
+): Promise<Blob> {
+  const encoder = await import('./encode-marked-frame');
+  return encoder.encodePng(canvas, signal);
+}
+
 export async function exportFrame(
   canvas: HTMLCanvasElement,
   name: string,

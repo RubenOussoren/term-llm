@@ -8,7 +8,7 @@ import {
   withinFrameLimits,
 } from './capture-support';
 
-function encodePng(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<Blob> {
+export function encodePng(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<Blob> {
   return awaitCapture(
     new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((blob) => {

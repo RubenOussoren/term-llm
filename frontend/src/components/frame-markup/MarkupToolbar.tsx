@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ComponentChildren, JSX, Ref } from 'preact';
 import { useId } from 'preact/hooks';
 import { Icon, type IconName } from '../Icon';
-import { SHAPES, type Shape } from './frame-marks';
+import { SHAPES, type Shape } from '../../domain/image-markup';
 
 export const INKS = [
   { name: 'Red', color: '#ff5548' },
