@@ -45,6 +45,8 @@ func (s *serveServer) Stop(ctx context.Context) error {
 		if s.shutdownCh != nil {
 			close(s.shutdownCh)
 		}
+		s.modelsCache.Close()
+		s.modelsProviderFlight.Close()
 	})
 	defer s.agentWakeWG.Wait()
 	s.closeLiveSessions(ctx)
@@ -117,7 +119,7 @@ func (s *serveServer) Stop(ctx context.Context) error {
 	})
 	run(func() error { return s.server.Shutdown(ctx) })
 
-	run(func() error { return s.mentionSearch.CloseAndDrain(ctx, s.cleanModelProviders) })
+	run(func() error { return s.closeModelCatalog(ctx) })
 
 	done := make(chan struct{})
 	go func() {

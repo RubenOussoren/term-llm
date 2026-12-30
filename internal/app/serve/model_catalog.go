@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/runtime"
@@ -24,10 +23,8 @@ func (s *serveServer) listModels(ctx context.Context, queryProvider string, fall
 		if s.cfgRef.ProviderProxyUnavailable(queryProvider) {
 			return nil, "", errors.New("Gemini proxy route unavailable")
 		}
-		select {
-		case <-s.shutdownCh:
+		if s.isShuttingDown() {
 			return nil, "", context.Canceled
-		default:
 		}
 		models := s.listGeminiModels(ctx, queryProvider, catalog)
 		if fallback && len(models) == 0 {
@@ -35,7 +32,13 @@ func (s *serveServer) listModels(ctx context.Context, queryProvider string, fall
 		}
 		return models, queryProvider, nil
 	}
-	provider, effectiveName, err := s.getModelsProvider(queryProvider)
+	provider, effectiveName, err := s.getModelsProvider(ctx, queryProvider)
+	if errors.Is(err, llm.ErrSignInRequired) {
+		if !fallback {
+			return nil, queryProvider, nil
+		}
+		return llm.LocalDiscoveryModels(s.cfgRef, queryProvider), queryProvider, nil
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -43,22 +46,20 @@ func (s *serveServer) listModels(ctx context.Context, queryProvider string, fall
 	// Catalog rows belong to the selected connection. In particular, the
 	// global OpenRouter warm cache cannot stand in for a configured instance,
 	// even when that instance uses the public API root.
-	models := s.getCachedModelsForProvider(effectiveName)
-	if len(models) == 0 {
+	listCtx, stop := s.contextWithShutdown(ctx)
+	defer stop()
+	models, err := s.modelsCache.RefreshShared(listCtx, effectiveName, func(ctx context.Context) ([]core.ModelInfo, bool, error) {
+		ctx, stop := s.contextWithShutdown(ctx)
+		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		if lister, ok := provider.(interface {
-			ListModels(context.Context) ([]core.ModelInfo, error)
-		}); ok {
-			listed, err := lister.ListModels(ctx)
-			if err == nil && ctx.Err() == nil {
-				s.setCachedModelsForProvider(effectiveName, listed)
-				models = listed
-			} else if err != nil && !errors.Is(err, llm.ErrListModelsUnsupported) {
-				s.verboseLog("ListModels(%q) failed: %v", effectiveName, err)
-			}
+		listed, current, err := modelcatalog.List(ctx, provider)
+		if s.isShuttingDown() {
+			return nil, false, context.Canceled
 		}
-	}
+		return listed, current, err
+	})
+	s.logListingError(effectiveName, err)
 	if fallback && len(models) == 0 {
 		models = llm.LocalDiscoveryModels(s.cfgRef, effectiveName)
 	}
@@ -66,69 +67,61 @@ func (s *serveServer) listModels(ctx context.Context, queryProvider string, fall
 }
 
 // listGeminiModels returns authoritative local rows or the scope's live rows.
-// Unlike the generic cache, an expired success is kept as a fallback during an
-// outage. Entries are replaced wholesale, never mutated in place.
 func (s *serveServer) listGeminiModels(ctx context.Context, name string, catalog modelcatalog.Gemini) []core.ModelInfo {
 	if catalog.Key == "" {
 		return catalog.Local
 	}
-	s.modelsMu.Lock()
-	rows, fresh := s.modelsCache.Snapshot(catalog.RowsKey(), time.Now())
-	s.modelsMu.Unlock()
-	if !fresh {
-		listed, err := catalog.Refresh(ctx)
-		if err == nil {
-			s.setCachedModelsForProvider(catalog.RowsKey(), listed)
-			return listed
+	models, err := s.modelsCache.Refresh(ctx, catalog.RowsKey(), func(ctx context.Context) ([]core.ModelInfo, bool, error) {
+		rows, err := catalog.Refresh(ctx)
+		if s.isShuttingDown() {
+			return nil, false, context.Canceled
 		}
+		return rows, true, err
+	})
+	s.logListingError(name, err)
+	return models
+}
+
+func (s *serveServer) logListingError(name string, err error) {
+	if err != nil && !errors.Is(err, llm.ErrListModelsUnsupported) {
 		s.verboseLog("ListModels(%q) failed: %v", name, err)
 	}
-	return slices.Clone(rows)
 }
 
-func (s *serveServer) getCachedModelsForProvider(name string) []core.ModelInfo {
-	s.modelsMu.Lock()
-	defer s.modelsMu.Unlock()
-
-	if rows, fresh := s.modelsCache.Snapshot(name, time.Now()); fresh {
-		return slices.Clone(rows)
-	}
-	// Only scoped Gemini rows are retained for stale-on-error refreshes.
-	delete(s.modelsCache, name)
-	return nil
-}
-
-func (s *serveServer) setCachedModelsForProvider(name string, models []core.ModelInfo) {
-	if len(models) == 0 {
-		return
-	}
-
-	s.modelsMu.Lock()
-	defer s.modelsMu.Unlock()
-
+func (s *serveServer) isShuttingDown() bool {
 	select {
 	case <-s.shutdownCh:
-		return
+		return true
 	default:
+		return false
 	}
-	s.modelsCache.Store(name, models, time.Now())
 }
 
-func (s *serveServer) getModelsProvider(name string) (core.Provider, string, error) {
+func (s *serveServer) cachedModelsProvider(name string) (core.Provider, error) {
 	s.modelsMu.Lock()
 	defer s.modelsMu.Unlock()
-	select {
-	case <-s.shutdownCh:
-		return nil, "", context.Canceled
-	default:
+	if s.isShuttingDown() {
+		return nil, context.Canceled
 	}
+	return s.modelsProviders[name], nil
+}
+
+func (s *serveServer) getModelsProvider(ctx context.Context, name string) (core.Provider, string, error) {
 	if name == "" {
 		name = s.cfgRef.DefaultProvider
 	}
-	if p := s.modelsProviders[name]; p != nil {
-		return p, name, nil
+	p, err := s.modelsProviderFlight.Get(ctx, name, s.shutdownCh,
+		func() (core.Provider, error) { return s.cachedModelsProvider(name) },
+		func() (core.Provider, error) { return s.buildModelsProvider(name) },
+		func(p core.Provider) (core.Provider, bool, error) { return s.keepModelsProvider(name, p) },
+	)
+	if err != nil {
+		return nil, "", err
 	}
+	return p, name, nil
+}
 
+func (s *serveServer) buildModelsProvider(name string) (core.Provider, error) {
 	// Listing is discovery, not inference. A restricted provider can be
 	// constructed with a permitted model even if its default is blocked.
 	var model string
@@ -144,26 +137,44 @@ func (s *serveServer) getModelsProvider(name string) (core.Provider, string, err
 		pc.Env, pc.Headers = maps.Clone(pc.Env), maps.Clone(pc.Headers)
 		cfg.Providers[name] = pc
 	}
-	p, err := llm.NewProviderByName(cfg, name, model)
-	if err != nil {
-		return nil, "", err
+	build := s.newModelsProvider
+	if build == nil {
+		build = llm.NewProviderWithoutLogin
+	}
+	return build(cfg, name, model)
+}
+
+func (s *serveServer) keepModelsProvider(name string, p core.Provider) (core.Provider, bool, error) {
+	s.modelsMu.Lock()
+	defer s.modelsMu.Unlock()
+	if s.isShuttingDown() {
+		return nil, false, context.Canceled
+	}
+	if kept := s.modelsProviders[name]; kept != nil {
+		return kept, false, nil
 	}
 	if s.modelsProviders == nil {
 		s.modelsProviders = make(map[string]core.Provider)
 	}
 	s.modelsProviders[name] = p
-	return p, name, nil
+	return p, true, nil
+}
+
+func (s *serveServer) closeModelCatalog(ctx context.Context) error {
+	cacheDone, flightDone := s.modelsCache.Close(), s.modelsProviderFlight.Close()
+	return s.mentionSearch.CloseAndDrain(ctx, func() {
+		<-cacheDone
+		<-flightDone
+		s.cleanModelProviders()
+	})
 }
 
 func (s *serveServer) cleanModelProviders() {
 	s.modelsMu.Lock()
-	for _, p := range s.modelsProviders {
-		if cleaner, ok := p.(interface{ CleanupMCP() }); ok {
-			cleaner.CleanupMCP()
-		}
-	}
+	providers := s.modelsProviders
 	s.modelsProviders = nil
-	s.modelsCache = nil
 	s.modelsMu.Unlock()
-
+	for _, p := range providers {
+		modelcatalog.CleanupProvider(p)
+	}
 }

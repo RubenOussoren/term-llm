@@ -41,12 +41,7 @@ func (s *serveServer) ResolveMentionCatalog(provider string, live bool, now time
 }
 
 func (s *serveServer) cachedMentionModels(key string, now time.Time) []core.ModelInfo {
-	if !s.modelsMu.TryLock() {
-		return nil
-	}
-	defer s.modelsMu.Unlock()
 	if rows, fresh := s.modelsCache.Snapshot(key, now); fresh {
-		// The cache replaces whole entries and never mutates their rows.
 		return rows
 	}
 	return nil

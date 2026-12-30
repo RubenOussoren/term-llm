@@ -189,7 +189,7 @@ func TestLiveModelMatchesResolutionAndDisambiguation(t *testing.T) {
 
 func TestLiveModelMatchesAgyLocalDiscoveryAndNoLiveFanout(t *testing.T) {
 	s := liveCatalogTestServer(t)
-	s.cleanModelProviders() // cold cache for all providers
+	s.resetModelsCacheForTest() // cold cache for all providers
 
 	agyLister := &stubModelLister{
 		MockProvider: mockprovider.NewMockProvider("agy-bin"),

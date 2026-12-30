@@ -75,9 +75,11 @@ type serveServer struct {
 	shutdownOnce             sync.Once
 	modelsMu                 sync.Mutex
 	modelsProviders          map[string]core.Provider // keyed by provider name
+	modelsProviderFlight     modelcatalog.ProviderFlight
 	modelsCache              modelcatalog.RowCache
-	responseToSession        sync.Map // response_id (string) → session_id (string)
-	sessionToResponse        sync.Map // session_id (string) → latest response_id (string)
+	newModelsProvider        func(*config.Config, string, string) (core.Provider, error) // test seam; nil → llm.NewProviderWithoutLogin
+	responseToSession        sync.Map                                                    // response_id (string) → session_id (string)
+	sessionToResponse        sync.Map                                                    // session_id (string) → latest response_id (string)
 	restoringWebRuns         bool
 	agentWakeMu              sync.Mutex
 	agentWakeActive          map[string]bool

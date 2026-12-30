@@ -31,7 +31,10 @@ const chatGPTResponsesURL = "https://chatgpt.com/backend-api/codex/responses"
 //
 // ChatGPT streams can legitimately run for longer than 10 minutes, and
 // http.Client.Timeout would abort an otherwise healthy stream mid-response.
-var chatGPTHTTPClient = defaultHTTPClient
+var (
+	chatGPTHTTPClient   = defaultHTTPClient
+	refreshChatGPTCreds = credentials.RefreshChatGPTCredentials
+)
 
 // ChatGPTProvider implements Provider using the ChatGPT backend API with native OAuth.
 type ChatGPTProvider struct {
@@ -55,16 +58,18 @@ type ChatGPTProviderOptions struct {
 	ServiceTier      string
 	FileUploadPolicy *FileUploadPolicy
 	Responses        ResponsesOptions
+	NoLogin          bool // Return ErrSignInRequired instead of starting a login.
 }
 
 // NewChatGPTProviderWithOptions creates a new ChatGPT provider with optional transport settings.
-// If credentials are not available or expired, it will prompt the user to authenticate.
+// If credentials are not available or expired, it will prompt the user to authenticate,
+// or return ErrSignInRequired when opts.NoLogin is set.
 func NewChatGPTProviderWithOptions(model string, opts ChatGPTProviderOptions) (*ChatGPTProvider, error) {
 	// Try to load existing credentials
 	creds, err := credentials.GetChatGPTCredentialsForEndpoint(opts.BaseURL)
 	if err != nil {
 		// No credentials - prompt user to authenticate
-		creds, err = PromptForChatGPTAuth()
+		creds, err = login(opts.NoLogin, PromptForChatGPTAuth)
 		if err != nil {
 			return nil, err
 		}
@@ -72,14 +77,14 @@ func NewChatGPTProviderWithOptions(model string, opts ChatGPTProviderOptions) (*
 
 	// Refresh if expired
 	if creds.IsExpired() {
-		if refreshErr := credentials.RefreshChatGPTCredentials(creds); refreshErr != nil {
+		if refreshErr := refreshChatGPTCreds(creds); refreshErr != nil {
 			if !errors.Is(refreshErr, oauth.ErrChatGPTRefreshTokenInvalid) {
 				return nil, fmt.Errorf("token refresh failed: %w", refreshErr)
 			}
-			if !runtimeoutput.Active() {
+			if !opts.NoLogin && !runtimeoutput.Active() {
 				fmt.Fprintln(os.Stderr, "Token refresh failed. Re-authentication required.")
 			}
-			creds, err = PromptForChatGPTAuth()
+			creds, err = login(opts.NoLogin, PromptForChatGPTAuth)
 			if err != nil {
 				return nil, err
 			}

@@ -79,7 +79,7 @@ func TestDelegatedCopilotCatalog(t *testing.T) {
 
 	// An explicit live list must bypass the fresh cache and use the registered
 	// caller even when the configured root needs normalization.
-	provider, err := NewCopilotProviderWithBaseURL("", " "+root+"/ ")
+	provider, err := NewCopilotProviderWithBaseURL("", " "+root+"/ ", false)
 	must.NoErr(t, err)
 	models, err := provider.ListModels(ctx)
 	if err != nil || len(models) != 1 || models[0].ID != "model-2" {

@@ -164,16 +164,22 @@ func TestMentionSearchModelRefreshCancelsOnShutdown(t *testing.T) {
 	close(s.shutdownCh)
 	waitMentionSignal(t, cancelled)
 	waitMentionCondition(t, func() bool {
-		_, pending := s.mentionSearch.ModelOptions(s, "corp", true, time.Now())
+		opts, pending := s.mentionSearch.ModelOptions(s, "corp", true, time.Now())
+		if len(opts) != 0 {
+			t.Fatalf("mention search cached a late response at shutdown: %+v", opts)
+		}
 		return !pending
 	})
+	// Wait deterministically for the detached listing goroutine to exit before
+	// checking the cache and closing the catalog.
+	must.NoErr(t, s.closeModelCatalog(t.Context()))
 	// A lister can return concurrently with shutdown before its context
 	// observes cancellation. Neither shared cache may be repopulated.
 	s.setCachedModelsForProvider("corp", []core.ModelInfo{{ID: "late-cache-write"}})
-	if got := s.getCachedModelsForProvider("corp"); len(got) != 0 {
+	if got, _ := s.modelsCache.Snapshot("corp", time.Now()); len(got) != 0 {
 		t.Fatalf("model listing cached a late response at shutdown: %+v", got)
 	}
-	if _, _, err := s.getModelsProvider("new-provider"); !errors.Is(err, context.Canceled) {
+	if _, _, err := s.getModelsProvider(t.Context(), "new-provider"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("late provider creation = %v, want context cancellation", err)
 	}
 }
