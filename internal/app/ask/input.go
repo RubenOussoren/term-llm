@@ -161,26 +161,12 @@ func prepareAskFilePath(path string, askCfg config.AskConfig) (prepared []askPre
 	if parseErr != nil {
 		return nil, nil, fmt.Errorf("invalid file spec %q: %w", path, parseErr)
 	}
-	expandedPath := expandAskPath(spec.Path)
-	matches, globErr := filepath.Glob(expandedPath)
+	matches, globErr := input.ExpandGlob(spec.Path)
 	if globErr != nil {
-		return nil, nil, fmt.Errorf("invalid glob pattern %q: %w", spec.Path, globErr)
-	}
-	if len(matches) == 0 {
-		if strings.ContainsAny(spec.Path, "*?[") {
-			return nil, nil, nil
-		}
-		matches = []string{expandedPath}
+		return nil, nil, globErr
 	}
 
 	for _, match := range matches {
-		info, statErr := os.Stat(match)
-		if statErr != nil {
-			return nil, stagedPaths, fmt.Errorf("failed to stat %q: %w", match, statErr)
-		}
-		if info.IsDir() {
-			continue
-		}
 		raw, readErr := readBoundedAskFile(match, spec, askCfg.StdinMaxBytes)
 		if readErr != nil {
 			return nil, stagedPaths, readErr
@@ -490,15 +476,6 @@ func askFilenameForMediaType(filename, mediaType, extension string) string {
 		stem = "upload"
 	}
 	return stem + extension
-}
-
-func expandAskPath(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, path[2:])
-		}
-	}
-	return path
 }
 
 func readBoundedAskStdin(reader io.Reader, maxBytes int64) ([]byte, error) {

@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -47,5 +49,30 @@ func TestGuardedEditRequestIncludesReadContext(t *testing.T) {
 	}
 	if !slices.ContainsFunc(req.Tools, func(tool core.ToolSpec) bool { return tool.Name == "read_context" }) {
 		t.Errorf("provider request tools = %v, want read_context", req.Tools)
+	}
+}
+
+func TestEditBracketPathGuard(t *testing.T) {
+	dir := t.TempDir()
+	route := filepath.Join(dir, "[slug]", "page.tsx")
+	const content = "before\neditable\nafter"
+	for _, path := range []string{route, filepath.Join(dir, "s", "page.tsx")} {
+		must.NoErr(t, os.MkdirAll(filepath.Dir(path), 0700))
+		must.NoErr(t, os.WriteFile(path, []byte(content), 0600))
+	}
+	files, specs, err := readEditFiles([]string{route + ":2-2"})
+	must.NoErr(t, err)
+	if len(files) != 1 || files[0].Path != route || files[0].Content != content {
+		t.Fatalf("expected full literal file, got %+v", files)
+	}
+	if guards := editGuards(specs); len(guards) != 1 || guards[route] != [2]int{2, 2} {
+		t.Fatalf("expected guard on line 2 of %s, got %v", route, guards)
+	}
+}
+
+func TestEditRejectsReversedRangeBeforeExpansion(t *testing.T) {
+	_, _, err := readEditFiles([]string{filepath.Join(t.TempDir(), "*.go:10-2")})
+	if err == nil || !strings.Contains(err.Error(), "invalid line range") {
+		t.Fatalf("expected invalid line range for unmatched glob, got %v", err)
 	}
 }

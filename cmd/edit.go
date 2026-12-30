@@ -239,49 +239,9 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		defer mcpManager.StopAll()
 	}
 
-	// Parse file specs and read files
-	var files []input.FileContent
-	var specs []input.FileSpec
-
-	for _, f := range editFiles {
-		spec, err := input.ParseFileSpec(f)
-		if err != nil {
-			return err
-		}
-		if spec.HasRegion && spec.EndLine > 0 && spec.StartLine > spec.EndLine {
-			return fmt.Errorf("invalid line range in %q: %d-%d", f, spec.StartLine, spec.EndLine)
-		}
-
-		if strings.ContainsAny(spec.Path, "*?[") {
-			// Glob pattern
-			expanded, err := input.ReadFiles([]string{spec.Path})
-			if err != nil {
-				return fmt.Errorf("failed to read files: %w", err)
-			}
-			for _, ef := range expanded {
-				// Normalize to absolute path for consistent lookups
-				ef.Path = absPath(ef.Path)
-				files = append(files, ef)
-				specs = append(specs, input.FileSpec{Path: ef.Path})
-			}
-		} else {
-			// Normalize to absolute path for consistent lookups
-			absFilePath := absPath(spec.Path)
-			content, err := os.ReadFile(absFilePath)
-			if err != nil {
-				return fmt.Errorf("failed to read %s: %w", spec.Path, err)
-			}
-			files = append(files, input.FileContent{
-				Path:    absFilePath,
-				Content: string(content),
-			})
-			spec.Path = absFilePath
-			specs = append(specs, spec)
-		}
-	}
-
-	if len(files) == 0 {
-		return fmt.Errorf("no files found")
+	files, specs, err := readEditFiles(editFiles)
+	if err != nil {
+		return err
 	}
 
 	// Read context files if provided
@@ -329,20 +289,56 @@ func getActiveModel(cfg *config.Config) string {
 	return ""
 }
 
+// readEditFiles keeps full file contents for the executor and attaches the
+// requested line range to each resolved path for the prompt and edit guards.
+func readEditFiles(paths []string) ([]input.FileContent, []input.FileSpec, error) {
+	var files []input.FileContent
+	var specs []input.FileSpec
+	for _, path := range paths {
+		spec, err := input.ParseFileSpec(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if spec.HasRegion && spec.EndLine > 0 && spec.StartLine > spec.EndLine {
+			return nil, nil, fmt.Errorf("invalid line range in %q: %d-%d", path, spec.StartLine, spec.EndLine)
+		}
+		matches, err := input.ExpandGlob(spec.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, match := range matches {
+			content, err := os.ReadFile(match)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to read %s: %w", match, err)
+			}
+			spec.Path = absPath(match)
+			files = append(files, input.FileContent{Path: spec.Path, Content: string(content)})
+			specs = append(specs, spec)
+		}
+	}
+	if len(files) == 0 {
+		return nil, nil, fmt.Errorf("no files found")
+	}
+	return files, specs, nil
+}
+
+func editGuards(specs []input.FileSpec) map[string][2]int {
+	guards := make(map[string][2]int)
+	for _, spec := range specs {
+		if spec.HasRegion {
+			guards[spec.Path] = [2]int{spec.StartLine, spec.EndLine}
+		}
+	}
+
+	return guards
+}
+
 // runStreamEdit runs the streaming edit flow (one-shot, no tools)
 func runStreamEdit(ctx context.Context, cfg *config.Config, provider core.Provider, request string, files []input.FileContent, specs []input.FileSpec, contextFiles []input.FileContent, stdinContent string) error {
 	// Build file contents map
 	fileContents := make(map[string]string)
 	for _, f := range files {
 		fileContents[f.Path] = f.Content
-	}
-
-	// Build guards map
-	guards := make(map[string][2]int)
-	for _, spec := range specs {
-		if spec.HasRegion {
-			guards[spec.Path] = [2]int{spec.StartLine, spec.EndLine}
-		}
 	}
 
 	// Create progress channel for spinner updates
@@ -354,7 +350,7 @@ func runStreamEdit(ctx context.Context, cfg *config.Config, provider core.Provid
 	// Create executor config
 	execConfig := edit.ExecutorConfig{
 		FileContents: fileContents,
-		Guards:       guards,
+		Guards:       editGuards(specs),
 		Debug:        editDebug,
 		DebugRaw:     debugRaw,
 		OnFileStart: func(path string) {

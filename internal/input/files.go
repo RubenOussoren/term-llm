@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/clipboard"
@@ -46,36 +47,13 @@ func ReadFiles(paths []string) ([]FileContent, error) {
 			return nil, fmt.Errorf("invalid file spec %q: %w", path, err)
 		}
 
-		// Expand ~ to home directory
-		expandedPath := expandPath(spec.Path)
-
-		// Try glob expansion (only on the path part, not the line range)
-		matches, err := filepath.Glob(expandedPath)
+		matches, err := ExpandGlob(spec.Path)
 		if err != nil {
-			return nil, fmt.Errorf("invalid glob pattern %q: %w", spec.Path, err)
-		}
-
-		// If no matches but no wildcard chars, treat as literal path
-		if len(matches) == 0 {
-			if !containsGlobChars(spec.Path) {
-				matches = []string{expandedPath}
-			} else {
-				// Glob pattern matched nothing
-				continue
-			}
+			return nil, err
 		}
 
 		// Read each matched file
 		for _, match := range matches {
-			// Skip directories
-			info, err := os.Stat(match)
-			if err != nil {
-				return nil, fmt.Errorf("failed to stat %q: %w", match, err)
-			}
-			if info.IsDir() {
-				continue
-			}
-
 			content, err := os.ReadFile(match)
 			if err != nil {
 				return nil, fmt.Errorf("failed to read %q: %w", match, err)
@@ -171,7 +149,36 @@ func expandPath(path string) string {
 	return path
 }
 
-// containsGlobChars returns true if the path contains glob metacharacters
-func containsGlobChars(path string) bool {
-	return strings.ContainsAny(path, "*?[")
+// ExpandGlob resolves a file argument, preferring an existing literal path
+// over glob matches. Directories are skipped and missing plain files fail.
+func ExpandGlob(path string) ([]string, error) {
+	path = expandPath(path)
+	// Windows rejects * and ? in literal names rather than reporting not found.
+	if runtime.GOOS != "windows" || !strings.ContainsAny(path, "*?") {
+		info, err := os.Stat(path)
+		if err == nil {
+			if info.IsDir() {
+				return nil, nil
+			}
+			return []string{path}, nil
+		}
+		if !os.IsNotExist(err) || !strings.ContainsAny(path, "*?[") {
+			return nil, fmt.Errorf("failed to stat %q: %w", path, err)
+		}
+	}
+	matches, err := filepath.Glob(path)
+	if err != nil {
+		return nil, fmt.Errorf("invalid glob pattern %q: %w", path, err)
+	}
+	files := matches[:0]
+	for _, match := range matches {
+		info, err := os.Stat(match)
+		if err != nil {
+			return nil, fmt.Errorf("failed to stat %q: %w", match, err)
+		}
+		if !info.IsDir() {
+			files = append(files, match)
+		}
+	}
+	return files, nil
 }

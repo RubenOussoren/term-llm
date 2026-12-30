@@ -421,6 +421,19 @@ func TestPrepareAskInputPreservesGlobExpansionOrder(t *testing.T) {
 	}
 }
 
+func TestPrepareAskInputReadsLiteralBracketPath(t *testing.T) {
+	route := filepath.Join(t.TempDir(), "[slug]", "page.tsx")
+	must.NoErr(t, os.MkdirAll(filepath.Dir(route), 0o700))
+	must.NoErr(t, os.WriteFile(route, []byte("route"), 0o600))
+
+	got, err := PrepareInput("question", []string{route}, nil, false, testAskConfig())
+	must.NoErr(t, err, "PrepareInput")
+	want := prompt.AskUserPrompt("question", []inputpkg.FileContent{{Path: route, Content: "route"}}, "")
+	if len(got.Message.Parts) != 1 || got.Message.Parts[0].Text != want {
+		t.Fatalf("message = %#v, want %q", got.Message, want)
+	}
+}
+
 func TestPrepareAskInputLineRangesUseSelectedTextPolicy(t *testing.T) {
 	t.Run("limit applies to selected bytes", func(t *testing.T) {
 		source := filepath.Join(t.TempDir(), "lines.txt")
