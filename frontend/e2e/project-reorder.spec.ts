@@ -216,6 +216,102 @@ async function reload(page: Page): Promise<void> {
   await expect(page.locator('#startupSplash')).toBeHidden({ timeout: 10_000 });
 }
 
+test('compact project rows keep the actions menu inside its own row', async ({
+  page,
+}, testInfo) => {
+  const touch = testInfo.project.name === 'mobile';
+  // A tablet has the wide sidebar but still needs full-size touch targets.
+  if (touch) await page.setViewportSize({ width: 1024, height: 820 });
+  await openApp(page);
+  const row = projectGroup(page, 'prj-alpha').locator('.session-row').first();
+  await expect(row).toBeVisible();
+  const bounds = await box(row);
+  const menu = await box(row.locator('.session-menu-trigger'));
+  expect(menu.y).toBeGreaterThanOrEqual(bounds.y);
+  expect(menu.y + menu.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+  if (touch) {
+    expect(menu.height).toBeGreaterThanOrEqual(44);
+    await page.touchscreen.tap(menu.x + menu.width / 2, menu.y + menu.height - 2);
+  } else {
+    expect(bounds.height).toBeLessThan(40);
+    await row.hover();
+    await row.locator('.session-menu-trigger').click();
+  }
+  await expect(row.getByRole('menu', { name: 'Actions for Alpha task 1' })).toBeVisible();
+});
+
+test('previews a settled row without selecting it and keeps the card reachable', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'desktop hover and keyboard');
+  await page.clock.install({ time: now * 1000 });
+  await openApp(page);
+  const requested: string[] = [];
+  await page.route('**/transcript/preview', (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-3)!;
+    requested.push(id);
+    return route.fulfill({ json: { excerpt: `Latest reply for ${id}` } });
+  });
+  const rows = projectGroup(page, 'prj-alpha').locator('.session-row');
+  const card = page.locator('.session-preview');
+  const first = await center(rows.nth(0));
+  const second = await center(rows.nth(1));
+  const url = page.url();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
+  await page.mouse.move(first.x, first.y);
+  await page.clock.runFor(340);
+  await page.mouse.move(second.x, second.y);
+  await page.clock.runFor(340);
+  await expect(card).toHaveCount(0);
+  expect(requested).toEqual([]);
+  await page.clock.resume();
+  await expect(card).toContainText('Latest reply for alpha-2');
+  expect(requested).toEqual(['alpha-2']);
+  await expect(card).toContainText('Alpha task 2');
+  await expect(card).toContainText('Alpha project');
+  const sidebar = await box(page.locator('#sidebar'));
+  expect((await box(card)).x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width);
+  const time = card.getByRole('button', { name: /last activity/i });
+  await time.click();
+  await expect(time).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+  expect(page.url()).toBe(url);
+
+  await page.getByRole('tab', { name: 'Recent' }).click();
+  const recent = page.locator('.sidebar-recent-groups .session-btn').first();
+  await expect(recent.locator('.session-meta')).toBeVisible();
+  await page.locator('#newChatBtn').focus();
+  await page.keyboard.press('Tab');
+  await expect(recent).toBeFocused();
+  await expect(card).toContainText('Latest reply for gamma-1');
+  await page.keyboard.press('ArrowRight');
+  await expect(time).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(time).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+  await expect(recent).toBeFocused();
+});
+
+test('touch users can preview without leaving the sidebar', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'touch drawer');
+  await openApp(page);
+  await page.route('**/transcript/preview', (route) =>
+    route.fulfill({ json: { excerpt: 'Latest reply' } }),
+  );
+  await page.getByRole('button', { name: 'Open sidebar' }).tap();
+  const row = projectGroup(page, 'prj-alpha').locator('.session-row').first();
+  await row.locator('.session-menu-trigger').tap();
+  await page.getByRole('menuitem', { name: /preview/i }).tap();
+  const card = page.locator('.session-preview');
+  await expect(card).toContainText('Latest reply');
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await card.getByRole('button', { name: /close/i }).tap();
+  await expect(card).toHaveCount(0);
+  await expect(row).toBeVisible();
+});
+
 test('keeps projects in their saved order through activity and reloads; moves them by header, keyboard, and menu', async ({
   page,
 }, testInfo) => {

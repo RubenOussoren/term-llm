@@ -321,6 +321,35 @@ func TestResolveSettings_AgentAutoAgentsMdWithoutProjectInstructionsFallsBackToC
 	}
 }
 
+func TestResolveSettings_AgentSwarmParallelDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spawn string
+		pref  config.AgentPreference
+		want  int // Zero tells the tool to inherit the ordinary limit.
+	}{
+		{"legacy agent", "max_parallel: 2", config.AgentPreference{}, 50},
+		{"unset", "", config.AgentPreference{}, 0},
+		{"zero ordinary", "max_parallel: 0", config.AgentPreference{}, 0},
+		{"explicit limit", "max_parallel: 2, max_swarm_parallel: 7", config.AgentPreference{}, 7},
+		{"explicit inheritance", "max_parallel: 2, max_swarm_parallel: 0", config.AgentPreference{}, 0},
+		{"ordinary preference", "", config.AgentPreference{SpawnMaxParallel: new(2)}, 50},
+		{"reset ordinary limit", "max_parallel: 2", config.AgentPreference{SpawnMaxParallel: new(0)}, 0},
+		{"inheritance preference", "max_parallel: 2", config.AgentPreference{SpawnMaxSwarmParallel: new(0)}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, err := agents.LoadFromEmbedded("test", []byte("spawn: {"+tc.spawn+"}"), nil)
+			must.NoErr(t, err)
+			agent.Merge(tc.pref)
+			settings, err := ResolveSettings(&config.Config{}, agent, CLIFlags{}, "", "", "", 0, 20)
+			must.NoErr(t, err)
+			if got := settings.Spawn.MaxSwarmParallel; got != tc.want {
+				t.Fatalf("MaxSwarmParallel = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveSettings_AgentSpawnConfigAppliesToToolManager(t *testing.T) {
 	agent := &agents.Agent{
 		Name: "spawn-limited",
@@ -329,7 +358,7 @@ func TestResolveSettings_AgentSpawnConfigAppliesToToolManager(t *testing.T) {
 		},
 		Spawn: agents.SpawnConfig{
 			AllowedAgents:    []string{"codebase", "reviewer"},
-			MaxSwarmParallel: 15,
+			MaxSwarmParallel: new(15),
 			MaxParallel:      2,
 			MaxDepth:         1,
 			DefaultTimeout:   600,

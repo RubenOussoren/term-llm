@@ -1710,7 +1710,7 @@ When edit retries fail, diagnostics can capture prompts, partial responses, and 
 
 ### Agent spawn concurrency
 
-In `agent.yaml`, `spawn.max_parallel` limits concurrent ordinary sub-agents. `spawn.max_swarm_parallel` limits concurrent swarm workers. If `max_swarm_parallel` is omitted or `0`, swarm workers inherit the effective `max_parallel` limit.
+In `agent.yaml`, `spawn.max_parallel` limits concurrent ordinary sub-agents. `spawn.max_swarm_parallel` limits concurrent swarm workers. If you set `max_parallel` to a positive number and omit `max_swarm_parallel`, swarms default to 50 workers. Set `max_swarm_parallel: 0` to make swarms follow the ordinary limit instead. If neither limit is set, both default to 3.
 
 The swarm limit is capped at 128 and shared across all simultaneous swarms launched by the same parent agent. A run's `concurrency` setting can lower its concurrency but cannot raise that limit. Ordinary sub-agents and swarm workers together also share a per-parent ceiling: the larger of the two effective limits, not their sum. These settings do not affect the standalone swarm CLI.
 

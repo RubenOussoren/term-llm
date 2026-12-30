@@ -1,9 +1,10 @@
+import { sessionRelativeTime, useSessionRowStatus } from './session-row';
 import { Facepile } from './AuthorSidebar';
 import { AuthorFilter, IdentityCard } from './AuthorViewer';
 import { participantNames } from '../domain/authors';
-import { computed, useComputed } from '@preact/signals';
+import { useComputed } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useStore } from '../app/context';
 import type { Project, Session } from '../domain/types';
 import { displayName } from '../app/config';
@@ -22,26 +23,12 @@ import { useChatShortcuts } from './useChatShortcuts';
 import { useMediaQuery } from './useMediaQuery';
 import { reorderKeyOffset, useReorderableList, type ReorderControls } from './useReorderableList';
 import { useEdgeSwipeOpen, useSwipeDismiss } from './useSwipeDismiss';
-
-function sessionMessageCount(session: Session): number {
-  if (Number.isFinite(session.messageCount)) return Math.max(0, session.messageCount || 0);
-  return session.messages.filter(
-    (message) => message.role === 'user' || message.role === 'assistant',
-  ).length;
-}
-
-function sessionRelativeTime(value: number): string {
-  const difference = Math.max(0, Date.now() - value);
-  if (difference < 45_000) return 'just now';
-  if (difference < 3_600_000) return `${Math.max(1, Math.floor(difference / 60_000))}m ago`;
-  if (difference < 86_400_000) return `${Math.max(1, Math.floor(difference / 3_600_000))}h ago`;
-  if (difference < 604_800_000) return `${Math.max(1, Math.floor(difference / 86_400_000))}d ago`;
-  const date = new Date(value);
-  const month = date.toLocaleString(undefined, { month: 'short' });
-  return date.getFullYear() === new Date().getFullYear()
-    ? `${date.getDate()} ${month}`
-    : `${month} ${date.getFullYear()}`;
-}
+import {
+  SessionPreviewContext,
+  SessionPreviewHost,
+  useSessionPreview,
+  useSessionPreviewController,
+} from './session-preview-controller';
 
 function sessionBucket(
   value: number,
@@ -111,12 +98,14 @@ function PaginationSentinel({ load }: { load: () => Promise<void> }) {
 function SessionMenu({
   session,
   onArchive,
+  onPreview,
   open,
   onOpenChange,
   pinned,
 }: {
   session: Session;
   onArchive: () => void;
+  onPreview: (trigger: HTMLButtonElement | null) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pinned?: ReorderControls;
@@ -179,6 +168,16 @@ function SessionMenu({
             }}
           >
             Inspect
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenChange(false);
+              onPreview(trigger.current);
+            }}
+          >
+            Preview
           </button>
           {store.projectsEnabled.value && !session.projectId && (
             <button
@@ -262,78 +261,33 @@ function SessionMenu({
 function SessionRow({
   session,
   showProject = false,
+  compact = false,
   shortcutEligible = true,
   pinned,
 }: {
   session: Session;
   showProject?: boolean;
+  compact?: boolean;
   shortcutEligible?: boolean;
   pinned?: ReorderControls;
 }) {
   const store = useStore();
+  const preview = useSessionPreview();
   const reorderable = Boolean(pinned && pinned.count > 1);
   const row = useRef<HTMLDivElement>(null);
   const [archiving, setArchiving] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  useLayoutEffect(() => {
+    const node = row.current;
+    return () => {
+      if (preview.active.peek()?.anchorEl === node) preview.dismiss();
+    };
+  }, [preview]);
   const active = store.activeSessionId.value === session.id;
-  const localPendingInteractionCount = useMemo(
-    () =>
-      computed(
-        () =>
-          store.interactionOrder.value
-            .map((key) => store.interactions.value[key])
-            .filter(
-              (entry) =>
-                entry?.sessionId === session.id &&
-                ['waiting', 'dismissed', 'submitting', 'failed'].includes(entry.state),
-            ).length,
-      ),
-    [store, session.id],
-  ).value;
-  const needsInput = Boolean(session.interactionRequired || localPendingInteractionCount > 0);
-  const running = useMemo(
-    () =>
-      computed(() => {
-        const projection = store.runs.value[session.id];
-        return (
-          // A parked background run has no transport; the server's activeRun
-          // flag keeps it lit while the event feed reconnects.
-          Boolean(
-            projection &&
-            ['connecting', 'checking', 'streaming', 'cancelling'].includes(projection.run.status) &&
-            (session.activeRun ||
-              store.runEngine.hasActiveResponseTransport(session.id, projection.run.responseId)),
-          ) ||
-          Boolean(
-            store.services.eventFeedHealthy.value && (session.activeRun || session.activeChildren),
-          )
-        );
-      }),
-    [store, session],
-  ).value;
-  const unseen = !needsInput && !running && Boolean(session.attentionUnseen);
-  const attentionLabel = needsInput
-    ? localPendingInteractionCount > 1 || (session.pendingInteractionCount || 0) > 1
-      ? `${Math.max(localPendingInteractionCount, session.pendingInteractionCount || 0)} decisions waiting`
-      : 'Waiting for your input'
-    : running
-      ? 'Running'
-      : unseen
-        ? session.attentionOutcome === 'failed'
-          ? 'Failed, not yet visited'
-          : session.attentionOutcome === 'orphaned'
-            ? 'Recovery required, not yet visited'
-            : session.attentionOutcome === 'cancelled'
-              ? 'Cancelled with output, not yet visited'
-              : 'Completed, not yet visited'
-        : '';
-  const messageCount = sessionMessageCount(session);
-  const fork = session.branchParentSessionId
-    ? session.branchParentNumber
-      ? `Fork of #${session.branchParentNumber}`
-      : 'Fork of an earlier path'
-    : '';
+  const { needsInput, running, unseen, attentionLabel, fork, messageCount } =
+    useSessionRowStatus(session);
   const activityAt = session.lastMessageAt || session.created;
+  const summary = fork || `${messageCount} ${messageCount === 1 ? 'message' : 'messages'}`;
   const archive = () => {
     if (store.showArchived.peek()) {
       void store.archiveSession(session).catch((error) => store.toast(error, 'error'));
@@ -366,10 +320,16 @@ function SessionRow({
   return (
     <div
       ref={row}
-      class={`session-row ${session.archived ? 'archived' : ''} ${needsInput ? 'is-input-required' : running ? 'is-active' : ''} ${unseen ? 'is-unseen' : ''} ${menuOpen ? 'menu-open' : ''} ${archiving ? 'is-archiving' : ''} ${reorderable ? 'is-reorderable' : ''} ${pinned?.dragging ? 'is-dragging' : ''}`}
+      class={`session-row ${compact ? 'session-row-compact' : ''} ${session.archived ? 'archived' : ''} ${needsInput ? 'is-input-required' : running ? 'is-active' : ''} ${unseen ? 'is-unseen' : ''} ${menuOpen ? 'menu-open' : ''} ${archiving ? 'is-archiving' : ''} ${reorderable ? 'is-reorderable' : ''} ${pinned?.dragging ? 'is-dragging' : ''}`}
       data-reorder-id={pinned ? session.id : undefined}
       data-session-id={session.id}
       data-session-agent={session.agent || undefined}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'touch' && !event.buttons)
+          preview.schedule(session, event.currentTarget);
+      }}
+      onPointerLeave={preview.cancel}
+      onFocusOut={preview.cancel}
     >
       <button
         class={`session-btn ${active ? 'active' : ''}`}
@@ -380,12 +340,18 @@ function SessionRow({
         aria-label={`${session.title || session.name || 'New chat'}${fork ? ` — ${fork}` : ''}${attentionLabel ? ` — ${attentionLabel}` : ''}${participantNames(session, store.viewer.value) ? ` — Participants: ${participantNames(session, store.viewer.value)}` : ''}`}
         aria-current={active ? 'page' : undefined}
         aria-keyshortcuts={reorderable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-        title={session.longTitle || session.title}
         onMouseDown={(event) => event.preventDefault()}
         // The row itself is the drag surface (its actions menu is not); keyboard
         // users reorder with Alt+Arrow keys or the menu.
         onPointerDown={reorderable ? (event) => pinned!.press(event) : undefined}
-        onClick={() => void store.selectSession(session)}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(':focus-visible'))
+            preview.schedule(session, row.current!, true);
+        }}
+        onClick={() => {
+          preview.dismiss();
+          void store.selectSession(session);
+        }}
         onKeyDown={(event) => {
           const offset = reorderable ? reorderKeyOffset(event) : 0;
           if (!offset) return;
@@ -401,21 +367,25 @@ function SessionRow({
           )}
           {session.title || session.name || 'New chat'}
         </span>
-        <span class="session-meta" title={new Date(activityAt).toLocaleString()}>
-          {fork || `${messageCount} ${messageCount === 1 ? 'message' : 'messages'}`} ·{' '}
-          {sessionRelativeTime(activityAt)}
+        {compact ? (
           <Facepile session={session} viewer={store.viewer.value} />
-          {showProject && (
-            <>
-              {' · '}
-              <span class="session-project-context">{session.projectName || 'Chat'}</span>
-            </>
-          )}
-        </span>
+        ) : (
+          <span class="session-meta">
+            {summary} · {sessionRelativeTime(activityAt)}
+            <Facepile session={session} viewer={store.viewer.value} />
+            {showProject && (
+              <>
+                {' · '}
+                <span class="session-project-context">{session.projectName || 'Chat'}</span>
+              </>
+            )}
+          </span>
+        )}
       </button>
       <SessionMenu
         session={session}
         onArchive={archive}
+        onPreview={(trigger) => preview.openModal(session, row.current, trigger)}
         open={menuOpen}
         onOpenChange={setMenuOpen}
         pinned={reorderable ? pinned : undefined}
@@ -855,7 +825,9 @@ function ProjectGroup({ project, order }: { project: Project; order?: ReorderCon
           {!project.archived && project.available !== false && (
             <ProjectExtensions projectId={project.id} />
           )}
-          <SessionDateGroups sessions={regular} nested />
+          {regular.map((session) => (
+            <SessionRow key={session.id} session={session} compact />
+          ))}
           {project.has_more && (
             <PaginationSentinel load={() => store.loadMoreProject(project.id)} />
           )}
@@ -863,7 +835,7 @@ function ProjectGroup({ project, order }: { project: Project; order?: ReorderCon
       ) : (
         activeSession && (
           <div class="project-session-list">
-            <SessionRow session={activeSession} shortcutEligible={false} />
+            <SessionRow session={activeSession} compact shortcutEligible={false} />
           </div>
         )
       )}
@@ -941,7 +913,7 @@ function ProjectsGroup({ projects }: { projects: Project[] }) {
       ) : (
         collapsedActiveSession && (
           <div class="session-group-collapsed-active">
-            <SessionRow session={collapsedActiveSession} shortcutEligible={false} />
+            <SessionRow session={collapsedActiveSession} compact shortcutEligible={false} />
           </div>
         )
       )}
@@ -1185,6 +1157,7 @@ export function Sidebar() {
   const overlayRoot = useRef<HTMLDivElement>(null);
   const sidebar = useRef<HTMLDivElement>(null);
   useChatShortcuts(sidebar);
+  const preview = useSessionPreviewController();
   const overlayToken = useRef<symbol | null>(null);
   useSwipeDismiss(sidebar, {
     enabled: mobile && mobileOpen,
@@ -1284,10 +1257,11 @@ export function Sidebar() {
     return store.composer.unsentNewChats.value.some((draft) => (draft.projectId || '') === project);
   }).value;
   const newChatLabel = newChatHasDraft ? 'New chat, unsent draft' : 'New chat';
-  return (
+  const content = (
     <div ref={overlayRoot} class="sidebar-overlay-root">
       <div
         ref={sidebar}
+        onPointerDownCapture={preview.cancel}
         class={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'open' : ''}`}
         id="sidebar"
         aria-label="Sessions"
@@ -1401,7 +1375,7 @@ export function Sidebar() {
               </button>
             </div>
           </div>
-          <div class="sidebar-content" id="sidebarContent">
+          <div class="sidebar-content" id="sidebarContent" onScroll={preview.cancel}>
             <div class="sidebar-search-wrap">
               <input
                 class="sidebar-search-input"
@@ -1542,6 +1516,8 @@ export function Sidebar() {
             store.sidebarOpen.value = false;
         }}
       />
+      <SessionPreviewHost controller={preview} />
     </div>
   );
+  return <SessionPreviewContext.Provider value={preview}>{content}</SessionPreviewContext.Provider>;
 }

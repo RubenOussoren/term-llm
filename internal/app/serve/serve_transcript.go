@@ -272,3 +272,22 @@ func (s *serveServer) handleSessionTranscriptWindow(w http.ResponseWriter, r *ht
 		return meta, wire.EncodeTranscriptWindowResponse(meta, s.sessionMessageEntries(messages)), nil
 	}, writeTranscriptJSON)
 }
+
+func (s *serveServer) handleSessionTranscriptPreview(w http.ResponseWriter, r *http.Request, sessionID string) {
+	w.Header().Set("Cache-Control", "no-store")
+	var excerpt string
+	err := session.ErrTranscriptRevisionUnsupported
+	if reader, ok := s.store.(session.TranscriptPreviewReader); ok {
+		excerpt, err = reader.GetTranscriptPreview(r.Context(), sessionID)
+	}
+	switch {
+	case errors.Is(err, session.ErrTranscriptRevisionUnsupported):
+		writeOpenAIError(w, http.StatusNotImplemented, "not_implemented_error", "transcript preview is unavailable for this store")
+	case errors.Is(err, session.ErrNotFound):
+		writeOpenAIError(w, http.StatusNotFound, "not_found_error", "session not found")
+	case err != nil:
+		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "could not read transcript preview")
+	default:
+		wire.WriteJSON(w, http.StatusOK, map[string]string{"excerpt": excerpt})
+	}
+}

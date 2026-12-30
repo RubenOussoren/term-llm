@@ -104,7 +104,7 @@ func ResolveSettingsInDir(cfg *config.Config, agent *agents.Agent, cli CLIFlags,
 		}
 		s.Spawn = tools.SpawnConfig{
 			MaxParallel:      agent.Spawn.MaxParallel,
-			MaxSwarmParallel: agent.Spawn.MaxSwarmParallel,
+			MaxSwarmParallel: agent.Spawn.SwarmParallelLimit(),
 			MaxDepth:         agent.Spawn.MaxDepth,
 			DefaultTimeout:   agent.Spawn.DefaultTimeout,
 			AllowedAgents:    append([]string(nil), agent.Spawn.AllowedAgents...),

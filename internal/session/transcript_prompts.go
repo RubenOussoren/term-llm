@@ -79,3 +79,18 @@ func (s *LoggingStore) GetTranscriptWindow(ctx context.Context, sessionID string
 	}
 	return promptnav.WindowMeta{}, nil, ErrTranscriptRevisionUnsupported
 }
+
+type TranscriptPreviewReader interface {
+	GetTranscriptPreview(ctx context.Context, sessionID string) (string, error)
+}
+
+func (s *SQLiteStore) GetTranscriptPreview(ctx context.Context, sessionID string) (string, error) {
+	return promptnav.QueryPreview(ctx, s.transcriptReadDB(), promptnav.SchemaFlags{HasMessageCompactionTail: s.hasMessageCompactionTail}, sessionID, ErrNotFound)
+}
+
+func (s *LoggingStore) GetTranscriptPreview(ctx context.Context, sessionID string) (string, error) {
+	if r, ok := s.Store.(TranscriptPreviewReader); ok {
+		return r.GetTranscriptPreview(ctx, sessionID)
+	}
+	return "", ErrTranscriptRevisionUnsupported
+}

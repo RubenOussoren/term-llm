@@ -335,6 +335,51 @@
   white-space: nowrap;
 }
 
+.session-row-compact .session-btn {
+  flex-direction: row;
+  align-items: center;
+  min-height: 2.25rem;
+  padding-block: 0;
+  padding-left: 1.4rem;
+  gap: 0.5rem;
+}
+
+.session-row-compact .session-title {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  padding-right: 12px;
+  white-space: nowrap;
+  text-overflow: clip;
+  mask-image: linear-gradient(to left, transparent, #000 12px);
+}
+
+.session-row-compact .author-facepile {
+  flex: none;
+  padding-left: 0;
+}
+
+.session-row-compact .session-row-menu {
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sidebar:not([data-show-chat-shortcuts])
+    .session-row-compact:not(:hover, :focus-within, .menu-open, .is-previewing)
+    .session-btn {
+    padding-right: 6px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .session-row-compact .session-btn {
+    min-height: 44px;
+    padding-right: calc(44px + 0.5rem);
+  }
+}
+
 @keyframes title-spin {
   to {
     transform: rotate(360deg);

@@ -176,6 +176,7 @@ func TestHandleSessionTranscriptPromptsValidationExtremeLimitsAndAuth(t *testing
 	handler := srv.httpHandler()
 	for _, path := range []string{
 		"/v1/sessions/" + sess.ID + "/transcript/prompts",
+		"/v1/sessions/" + sess.ID + "/transcript/preview",
 		"/v1/sessions/" + sess.ID + "/transcript/bodies?ids=1&prompt=1",
 	} {
 		unauthRec := webtest.Serve(handler.ServeHTTP, httptest.NewRequest(http.MethodGet, path, nil))
@@ -283,10 +284,11 @@ func TestHandleSessionTranscriptPromptsValidationExtremeLimitsAndAuth(t *testing
 		t.Fatalf("uncounted JSON should have null total/omitted and total_exact=false, got: %s", uncRec.Body.String())
 	}
 
-	// Unsupported store returns 501 for /transcript/prompts, /transcript/window, and /transcript/bodies?prompt=1 (no fallback scan).
+	// Unsupported stores return 501 rather than falling back to a transcript scan.
 	unsupportedSrv := &serveServer{store: capabilitylessTranscriptStore{Store: store}}
 	for _, path := range []string{
 		"/v1/sessions/" + sess.ID + "/transcript/prompts",
+		"/v1/sessions/" + sess.ID + "/transcript/preview",
 		"/v1/sessions/" + sess.ID + "/transcript/window?anchor=1",
 		"/v1/sessions/" + sess.ID + "/transcript/bodies?ids=1&prompt=1",
 	} {

@@ -13,15 +13,15 @@ import (
 )
 
 func TestMergeSwarmParallelPreference(t *testing.T) {
-	a := Agent{Spawn: SpawnConfig{MaxParallel: 5, MaxSwarmParallel: 50}}
+	a := Agent{Spawn: SpawnConfig{MaxParallel: 5, MaxSwarmParallel: new(17)}}
 	parallel := 4
 	a.Merge(config.AgentPreference{SpawnMaxParallel: &parallel})
-	if a.Spawn.MaxSwarmParallel != 50 {
+	if a.Spawn.SwarmParallelLimit() != 17 {
 		t.Fatal("ordinary spawn preference changed swarm limit")
 	}
 	for _, limit := range []int{12, 0} {
 		a.Merge(config.AgentPreference{SpawnMaxSwarmParallel: &limit})
-		if a.Spawn.MaxParallel != 4 || a.Spawn.MaxSwarmParallel != limit {
+		if a.Spawn.MaxParallel != 4 || a.Spawn.SwarmParallelLimit() != limit {
 			t.Fatalf("swarm override %d: got %+v", limit, a.Spawn)
 		}
 	}

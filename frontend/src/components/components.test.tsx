@@ -7785,7 +7785,7 @@ describe('Preact-owned chat surfaces', () => {
     expect(screen.getByRole('button', { name: store.sessions.value[0].title })).toBeInTheDocument();
   });
 
-  it('keeps non-empty date sections inside project mode groups', () => {
+  it('lists project chats compactly without inline ages while keeping ungrouped date sections and metadata', () => {
     vi.useFakeTimers();
     try {
       const now = new Date(2026, 7, 26, 12).getTime();
@@ -7794,7 +7794,15 @@ describe('Preact-owned chat surfaces', () => {
       store.setSidebarView('projects');
       const base = { ...store.sessions.value[0], projectId: 'p1', projectName: 'Alpha' };
       const projectSessions = [
-        { ...base, lastMessageAt: now - 60 * 60 * 1000 },
+        {
+          ...base,
+          messageCount: 12,
+          lastMessageAt: now - 60 * 60 * 1000,
+          branchParentSessionId: 'root',
+          branchParentNumber: 4,
+          interactionRequired: true,
+          participants: [{ id: 'u1', name: 'Ada Lovelace' }],
+        },
         {
           ...base,
           id: 's2',
@@ -7832,16 +7840,25 @@ describe('Preact-owned chat surfaces', () => {
         </StoreContext.Provider>,
       );
 
-      expect(
-        [...container.querySelectorAll('[data-project-id="p1"] h4')].map((heading) =>
-          heading.textContent?.trim(),
-        ),
-      ).toEqual(['Today', 'Yesterday', 'This week', 'Older']);
+      const project = container.querySelector('[data-project-id="p1"]')!;
+      expect(project.querySelector('h4')).toBeNull();
+      expect(project.querySelectorAll('.session-meta')).toHaveLength(0);
+      const firstRow = project.querySelector('.session-row')!;
+      expect(firstRow).toHaveClass('session-row-compact', 'is-input-required');
+      expect(firstRow.querySelector('.session-fork-icon')).not.toBeNull();
+      expect(firstRow.querySelector('.author-facepile')).not.toBeNull();
+      expect(firstRow.querySelector('.session-btn')).not.toHaveAttribute('title');
       expect(
         [...container.querySelectorAll('.session-ungrouped h4')].map((heading) =>
           heading.textContent?.trim(),
         ),
       ).toEqual(['Yesterday']);
+      expect(container.querySelector('.session-ungrouped .session-meta')).toHaveTextContent(
+        /1d ago/,
+      );
+      expect(container.querySelector('.session-ungrouped .session-btn')).not.toHaveAttribute(
+        'title',
+      );
     } finally {
       vi.useRealTimers();
     }
