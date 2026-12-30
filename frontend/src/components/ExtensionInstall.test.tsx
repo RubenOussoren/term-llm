@@ -8,6 +8,7 @@ import type { ExtensionPlan, ExtensionStatus } from '../stores/extension-runtime
 import { ExtensionSettings } from './ExtensionSettings';
 
 const install = vi.hoisted(() => ({
+  catalog: vi.fn(),
   previewInstall: vi.fn(),
   previewUpdate: vi.fn(),
   review: vi.fn(),
@@ -223,5 +224,126 @@ describe('ExtensionSettings install edge cases', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Glow' }));
     await screen.findByText(/still lists it/);
     expect(screen.queryByText('Glow')).not.toBeInTheDocument();
+  });
+});
+
+describe('Extension catalog', () => {
+  const glow = {
+    id: 'glow',
+    title: 'Glow',
+    source: 'term-llm/term-llm-contrib/themes/glow',
+    description: 'Warm colors',
+  };
+  const notes = {
+    id: 'notes',
+    title: 'Notes',
+    source: 'example/notes',
+    description: 'Save snippets',
+    database: true,
+  };
+  const catalog = { version: 1, extensions: [glow, notes] };
+
+  it('loads on open, filters locally, and previews the displayed source through normal review', async () => {
+    install.catalog.mockResolvedValue(catalog);
+    install.previewInstall.mockResolvedValue({ ...jsPlan, source: glow.source, official: true });
+    view();
+    const browse = await screen.findByText('Browse extensions');
+    expect(install.catalog).not.toHaveBeenCalled();
+    fireEvent.click(browse);
+    await screen.findByText(glow.source);
+    expect(screen.queryByText(/Official/)).toBeNull();
+    const link = screen.getByRole('link', { name: glow.source });
+    expect(link).toHaveAttribute(
+      'href',
+      'https://github.com/term-llm/term-llm-contrib/tree/HEAD/themes/glow',
+    );
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByRole('link', { name: notes.source })).toHaveAttribute(
+      'href',
+      'https://github.com/example/notes',
+    );
+    expect(screen.getByText(/Bundled/)).toBeInTheDocument();
+    expect(screen.getByText(/External/)).toBeInTheDocument();
+    expect(screen.getByText('term-llm extensions install example/notes')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Preview Notes' })).toBeNull();
+    const search = screen.getByRole('searchbox');
+    fireEvent.input(search, { target: { value: 'missing' } });
+    expect(screen.getByText('No extensions found.')).toBeInTheDocument();
+    fireEvent.input(search, { target: { value: 'WARM' } });
+    expect(screen.queryByText(notes.source)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Glow' }));
+    await screen.findByText(jsPlan.description!);
+    expect(install.previewInstall).toHaveBeenCalledWith(glow.source, '');
+    expect(install.apply).not.toHaveBeenCalled();
+    expect(screen.getByText(/Official/)).toBeInTheDocument();
+    install.discard.mockResolvedValue({ ok: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('searchbox')).toHaveValue('WARM');
+    expect(install.catalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes installed paths under custom IDs from occupied IDs', async () => {
+    install.catalog.mockResolvedValue({
+      version: 1,
+      extensions: [
+        glow,
+        { ...glow, id: 'rain', title: 'Rain', source: 'term-llm/term-llm-contrib/themes/rain' },
+        notes,
+      ],
+    });
+    view({
+      ...baseStatus,
+      enabled: ['notes'],
+      entries: [{ id: 'rain', title: 'Local', description: '' }],
+      installed: { sun: { source: glow.source + '@v2', commit: 'abc', has_js: false } },
+    });
+    fireEvent.click(await screen.findByText('Browse extensions'));
+    await screen.findByText('Installed as');
+    expect(screen.getByText('sun')).toBeInTheDocument();
+    expect(screen.getAllByText('ID in use:')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Preview / })).toBeNull();
+    expect(screen.queryByText(/term-llm extensions install/)).toBeNull();
+  });
+
+  it('shows the existing source when a listing moves to a standalone repository', async () => {
+    const original = 'term-llm/term-llm-contrib/extensions/glow';
+    install.catalog.mockResolvedValue({
+      version: 1,
+      extensions: [{ ...glow, source: 'example/glow' }],
+    });
+    view({
+      ...baseStatus,
+      installed: { glow: { source: original, commit: 'abc', has_js: false } },
+    });
+    fireEvent.click(await screen.findByText('Browse extensions'));
+    await screen.findByText(original);
+    expect(screen.getByText(/To switch sources/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Preview Glow' })).toBeNull();
+  });
+
+  it('rejects non-canonical sources before displaying links or commands', async () => {
+    install.catalog.mockResolvedValue({
+      version: 1,
+      extensions: [{ ...notes, source: 'https://example.com/repo' }],
+    });
+    view();
+    fireEvent.click(await screen.findByText('Browse extensions'));
+    await screen.findByText('Unsupported extension catalog.');
+    expect(screen.queryByRole('link', { name: /example.com/ })).toBeNull();
+    expect(screen.queryByText(/term-llm extensions install/)).toBeNull();
+  });
+
+  it('retries a failed load and accepts a manual catalog ID', async () => {
+    install.catalog.mockRejectedValueOnce(new Error('Catalog offline')).mockResolvedValue(catalog);
+    install.previewInstall.mockResolvedValue({ ...jsPlan, source: glow.source });
+    view();
+    fireEvent.click(await screen.findByText('Browse extensions'));
+    await screen.findByText('Catalog offline');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText(glow.source);
+    fireEvent.input(screen.getByLabelText('Install from GitHub'), { target: { value: ' glow ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await screen.findByText(jsPlan.description!);
+    expect(install.previewInstall).toHaveBeenCalledWith('glow', '');
   });
 });

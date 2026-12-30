@@ -1,4 +1,5 @@
 import { reloadExtensions, saveExtensions } from '../api/extension-settings';
+import { ExtensionBrowse } from './ExtensionBrowse';
 import { Icon } from './Icon';
 import '../styles/features/extensions.css';
 import { useEffect, useMemo, useState } from 'preact/hooks';
@@ -229,6 +230,14 @@ export function ExtensionSettings() {
         )}
         {status && (
           <>
+            {/* Keep the search and results when returning from a preview. */}
+            <ExtensionBrowse
+              hidden={!!plan}
+              endpoints={install}
+              status={status}
+              disabled={busy}
+              onPreview={(source) => void preview(source, '')}
+            />
             {plan ? (
               <ExtensionPlanReview
                 key={plan.plan_id}

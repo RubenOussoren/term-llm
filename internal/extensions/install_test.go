@@ -203,9 +203,10 @@ func TestGitHubFetcherResolvesAndDownloads(t *testing.T) {
 // fakeFetcher serves fixed file sets per commit and resolves every ref to head.
 // Commits listed in forked are not on the default branch.
 type fakeFetcher struct {
-	head    string
-	commits map[string]map[string][]byte
-	forked  map[string]bool
+	catalogCalls int
+	head         string
+	commits      map[string]map[string][]byte
+	forked       map[string]bool
 }
 
 func (f *fakeFetcher) OnDefaultBranch(_ context.Context, _ Source, commit string) (bool, error) {

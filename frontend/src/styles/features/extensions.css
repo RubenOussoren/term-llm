@@ -298,3 +298,28 @@
 .extension-review > p:not(.extension-caption) {
   font-size: 0.8rem;
 }
+
+.extension-browse summary {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.extension-browse-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+  max-height: 20rem;
+  line-height: 1.35;
+  overflow: auto;
+  color: var(--text);
+}
+
+.extension-browse-list .extension-card {
+  justify-content: space-between;
+}
+
+.extension-browse-list strong span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}

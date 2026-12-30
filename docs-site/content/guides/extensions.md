@@ -17,7 +17,17 @@ The builder inspects source, edits extensions and requests activation across bro
 
 ## Install from GitHub
 
-Install a repository or subdirectory containing `extension.yaml`:
+Open **Settings → Extensions → Browse extensions** to search the [community catalog](https://github.com/term-llm/term-llm-contrib/blob/main/extensions/catalog.json). Opening Browse fetches the list from GitHub. Filtering runs locally. Select **Preview** to review the displayed repository and commit before installing.
+
+You can also enter a catalog ID in **Install from GitHub** or use the CLI:
+
+```bash
+term-llm extensions install md-viewer
+```
+
+A listing can point to a directory in `term-llm-contrib` or a separate repository. Listing an extension does not make it official. The installer records the resolved GitHub source, so catalog edits never redirect updates. Existing installs keep their original source, even if the same ID is now listed elsewhere.
+
+To skip the catalog or select a specific ref, install a repository or subdirectory containing `extension.yaml`:
 
 ```bash
 term-llm extensions install term-llm/term-llm/examples/extensions/dracula

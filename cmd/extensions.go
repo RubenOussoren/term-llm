@@ -23,6 +23,7 @@ own. Installed extensions start disabled; enable them in Settings → Extensions
 Any repository with an extension.yaml at its root, or in a subdirectory, works.
 
 Sources:
+  md-viewer                     short ID from the term-llm-contrib catalog
   owner/repo                    default branch, repository root
   owner/repo@v1.2.0             a branch, tag or commit
   owner/repo/path/to/extension  a subdirectory
@@ -30,6 +31,7 @@ Sources:
 
 Examples:
   term-llm extensions                                   # list extensions
+  term-llm extensions install md-viewer                 # install by catalog ID
   term-llm extensions install term-llm/term-llm/examples/extensions/dracula
   term-llm extensions install owner/repo --name glow    # choose the ID
   term-llm extensions update dracula                    # review and update
@@ -70,7 +72,9 @@ var extensionsListCmd = &cobra.Command{
 var extensionsInstallCmd = &cobra.Command{
 	Use:   "install <source>",
 	Short: "Install an extension from GitHub",
-	Args:  cobra.ExactArgs(1),
+	Long: `Install by catalog ID (md-viewer) or GitHub source (owner/repo[/path][@ref]).
+Updates follow the resolved GitHub source, even if the catalog changes.`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return extensionsOpts(cmd).Install(cmd.Context(), args[0])
 	},

@@ -19,6 +19,7 @@ type wrappers struct{ auth, cors Middleware }
 // same protection as /admin/extensions/config.
 func (s *Service) Register(mux *http.ServeMux, auth, cors Middleware) {
 	m := wrappers{auth, cors}
+	mux.HandleFunc("/admin/extensions/catalog", m.auth(m.cors(s.handleCatalog)))
 	mux.HandleFunc("/admin/extensions/install/preview", m.auth(m.cors(s.handlePreview)))
 	mux.HandleFunc("/admin/extensions/update/preview", m.auth(m.cors(s.handleUpdatePreview)))
 	mux.HandleFunc("/admin/extensions/install/review", m.auth(m.cors(s.handleReview)))
@@ -60,6 +61,25 @@ func respond(w http.ResponseWriter, result func() any, err error) {
 	default:
 		wire.WriteOpenAIError(w, http.StatusBadRequest, "extension_install", err.Error())
 	}
+}
+
+func (s *Service) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	fetcher, err := s.fetcher()
+	if err != nil {
+		wire.WriteOpenAIError(w, http.StatusInternalServerError, "extension_catalog", err.Error())
+		return
+	}
+	catalog, err := fetcher.FetchCatalog(r.Context())
+	if err != nil {
+		wire.WriteOpenAIError(w, http.StatusBadGateway, "extension_catalog", err.Error())
+		return
+	}
+	wire.WriteJSON(w, http.StatusOK, catalog)
 }
 
 func (s *Service) handlePreview(w http.ResponseWriter, r *http.Request) {

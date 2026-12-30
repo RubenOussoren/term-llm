@@ -32,6 +32,7 @@ var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // Fetcher downloads extension files from GitHub at an exact commit.
 type Fetcher interface {
+	FetchCatalog(ctx context.Context) (Catalog, error)
 	ResolveCommit(ctx context.Context, s Source) (string, error)
 	Download(ctx context.Context, s Source, commit string) (map[string][]byte, error)
 	// OnDefaultBranch reports whether commit is the default branch's tip or one

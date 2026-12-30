@@ -1,3 +1,4 @@
+extension-install * /admin/extensions/catalog serve-auth wrappers=auth(cors(h))
 extension-install * /admin/extensions/install/apply serve-auth wrappers=auth(cors(h))
 extension-install * /admin/extensions/install/discard serve-auth wrappers=auth(cors(h))
 extension-install * /admin/extensions/install/preview serve-auth wrappers=auth(cors(h))

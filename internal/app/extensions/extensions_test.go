@@ -158,3 +158,15 @@ func TestRemoveWarnsWhenConfigStillEnablesIt(t *testing.T) {
 		t.Fatalf("output:\n%s", out)
 	}
 }
+
+func (f *fakeFetcher) FetchCatalog(context.Context) (ext.Catalog, error) {
+	return ext.Catalog{Version: 1, Extensions: []ext.CatalogEntry{{ID: "glow", Source: "someone/term-llm-glow"}}}, nil
+}
+
+func TestInstallByCatalogIDShowsActualSource(t *testing.T) {
+	opts, out, _ := newOptions(t, "\n", true)
+	must.NoErr(t, opts.Install(t.Context(), "glow"))
+	if !strings.Contains(out.String(), "someone/term-llm-glow") || !strings.Contains(out.String(), "Install glow? [y/N]") {
+		t.Fatalf("missing resolved source or confirmation:\n%s", out)
+	}
+}

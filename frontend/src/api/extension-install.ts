@@ -1,6 +1,14 @@
 import type { APIClient } from './client';
 import type { ExtensionPlan, ExtensionStatus } from '../stores/extension-runtime';
 
+export interface CatalogEntry {
+  id: string;
+  source: string;
+  title: string;
+  description: string;
+  database?: boolean;
+}
+
 const post = <T>(api: APIClient, path: string, body: unknown) =>
   api.json<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
@@ -9,6 +17,7 @@ const post = <T>(api: APIClient, path: string, body: unknown) =>
  * loaded Extensions settings panel uses these, so they stay out of the main bundle.
  */
 export const extensionInstallEndpoints = (api: APIClient) => ({
+  catalog: () => api.get<{ version: 1; extensions: CatalogEntry[] }>('/admin/extensions/catalog'),
   previewInstall: (source: string, name = '') =>
     post<ExtensionPlan>(api, '/admin/extensions/install/preview', { source, name }),
   previewUpdate: (id: string) =>

@@ -306,6 +306,7 @@ func TestSettingsInstallRoutesRequireAuth(t *testing.T) {
 	e.install.Host = e
 	mux := http.NewServeMux()
 	(&serveServer{cfg: serveServerConfig{requireAuth: true, token: "secret"}, extensions: e}).registerExtensionRoutes(mux)
+	webtest.Status(t, webtest.Serve(mux.ServeHTTP, webtest.JSON(http.MethodGet, "/admin/extensions/catalog", "")), http.StatusUnauthorized)
 	for _, path := range []string{"/admin/extensions/install/preview", "/admin/extensions/update/preview", "/admin/extensions/install/review", "/admin/extensions/install/apply", "/admin/extensions/install/discard", "/admin/extensions/rollback", "/admin/extensions/remove"} {
 		w := webtest.Serve(mux.ServeHTTP, webtest.JSON(http.MethodPost, path, `{"source":"someone/glow","id":"dracula"}`))
 		if w.Code != http.StatusUnauthorized {
@@ -327,5 +328,27 @@ func TestSettingsRefusesServerSideSQL(t *testing.T) {
 	}
 	if reviewer.calls != 0 {
 		t.Fatalf("reviewed %d times", reviewer.calls)
+	}
+}
+
+func (f *installFetcher) FetchCatalog(context.Context) (extensions.Catalog, error) {
+	return extensions.Catalog{Version: 1, Extensions: []extensions.CatalogEntry{{ID: "glow", Source: "someone/glow", Title: "Glow", Description: "A theme"}}}, nil
+}
+
+func TestSettingsCatalogAndCommunityPreview(t *testing.T) {
+	_, f, _, mux := installFixture(t)
+	const path = "/admin/extensions/catalog"
+	w := webtest.Serve(mux.ServeHTTP, webtest.JSON(http.MethodGet, path, ""))
+	webtest.Status(t, w, http.StatusOK)
+	var catalog extensions.Catalog
+	must.NoErr(t, json.Unmarshal(w.Body.Bytes(), &catalog))
+	if len(catalog.Extensions) != 1 || catalog.Extensions[0].Source != "someone/glow" {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+	webtest.Status(t, webtest.Serve(mux.ServeHTTP, webtest.JSON(http.MethodPost, path, "{}")), http.StatusMethodNotAllowed)
+	f.head = installCommitB
+	code, plan := postExtension(t, mux, "/admin/extensions/install/preview", map[string]string{"source": "glow"})
+	if code != http.StatusOK || plan["official"] != false || plan["review_recommended"] != true || plan["source"] != "someone/glow" {
+		t.Fatalf("preview: %d %v", code, plan)
 	}
 }

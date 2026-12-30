@@ -48,16 +48,21 @@ type Service struct {
 // hold its files in memory.
 const maxConcurrentPreviews = 2
 
+func (s *Service) fetcher() (extensions.Fetcher, error) {
+	if s.Fetcher != nil {
+		return s.Fetcher, nil
+	}
+	return extensions.NewGitHubFetcher()
+}
+
 func (s *Service) installer() (*extensions.Installer, Target, error) {
 	target, err := s.Host.InstallTarget()
 	if err != nil {
 		return nil, target, err
 	}
-	fetcher := s.Fetcher
-	if fetcher == nil {
-		if fetcher, err = extensions.NewGitHubFetcher(); err != nil {
-			return nil, target, err
-		}
+	fetcher, err := s.fetcher()
+	if err != nil {
+		return nil, target, err
 	}
 	return &extensions.Installer{Dir: target.Dir, Fetcher: fetcher, ConfigEnabled: target.ConfigEnabled}, target, nil
 }

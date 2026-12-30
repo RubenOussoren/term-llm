@@ -113,10 +113,10 @@ func (in *Installer) now() time.Time {
 	return time.Now()
 }
 
-// PlanInstall downloads raw (see ParseSource) at its resolved commit. id
+// PlanInstall downloads a catalog ID or GitHub source at its resolved commit. id
 // overrides the default ID derived from the source.
 func (in *Installer) PlanInstall(ctx context.Context, raw, id string) (*Plan, error) {
-	src, err := ParseSource(raw)
+	src, err := in.installSource(ctx, raw)
 	if err != nil {
 		return nil, err
 	}

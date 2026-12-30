@@ -73,7 +73,7 @@ export function ExtensionInstallForm({
           type="text"
           spellcheck={false}
           autoComplete="off"
-          placeholder="owner/repo or a github.com URL"
+          placeholder="Catalog ID, owner/repo or GitHub URL"
           value={source}
           disabled={disabled}
           onInput={(event) => setSource(event.currentTarget.value)}
