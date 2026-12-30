@@ -332,7 +332,7 @@ func TestServiceStatusJSONSerializationExample(t *testing.T) {
 	}
 	data, err := json.Marshal(report)
 	must.NoErr(t, err)
-	const want = `{"schema_version":1,"generated_at":"2026-11-07T09:00:00Z","uid":501,"platform":"darwin","services":[{"kind":"web","installed":true,"managed":true,"registered":true,"state":"ready","running":true,"pid":1234,"autostart":false,"binary":"/opt/term-llm/bin/term-llm","url":"http://127.0.0.1:8765/","host":"127.0.0.1","port":8765,"base_path":"","auth":"bearer","enrollment":"not_required","healthy":true,"health_error":"","spec_path":"/Users/example/.config/term-llm/services/web/service.json","native_path":"/Users/example/Library/LaunchAgents/com.term-llm.web.plist","last_exit_code":0,"error":""}]}`
+	const want = `{"schema_version":1,"generated_at":"2026-11-07T09:00:00Z","uid":501,"platform":"darwin","services":[{"kind":"web","installed":true,"managed":true,"registered":true,"state":"ready","running":true,"pid":1234,"autostart":false,"binary":"/opt/term-llm/bin/term-llm","url":"http://127.0.0.1:8765/","host":"127.0.0.1","port":8765,"base_path":"","auth":"bearer","enrollment":"not_required","jobs_configured":false,"healthy":true,"health_error":"","spec_path":"/Users/example/.config/term-llm/services/web/service.json","native_path":"/Users/example/Library/LaunchAgents/com.term-llm.web.plist","last_exit_code":0,"error":""}]}`
 	if string(data) != want {
 		t.Fatalf("JSON contract changed:\ngot  %s\nwant %s", data, want)
 	}

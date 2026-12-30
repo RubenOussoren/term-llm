@@ -73,7 +73,7 @@ func TestServiceStartRestartHaveDebugFlag(t *testing.T) {
 
 func TestServiceIndependentControlFlags(t *testing.T) {
 	for _, tc := range []struct{ command, flag string }{
-		{"install", "register-only"}, {"status", "json"}, {"start", "no-enable"}, {"restart", "no-enable"}, {"stop", "keep-enabled"},
+		{"install", "register-only"}, {"install", "with-jobs"}, {"status", "json"}, {"start", "no-enable"}, {"restart", "no-enable"}, {"stop", "keep-enabled"},
 	} {
 		child, _, err := serviceCmd.Find([]string{tc.command})
 		must.NoErr(t, err)
@@ -103,6 +103,31 @@ func TestServiceAutostartArgs(t *testing.T) {
 	for _, args := range [][]string{nil, {"web"}, {"other", "on"}, {"web", "enable"}, {"on", "web"}, {"web", "on", "off"}} {
 		if err := child.ValidateArgs(args); err == nil {
 			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
+func TestServiceInstallJobsChoice(t *testing.T) {
+	install, _, err := serviceCmd.Find([]string{"install"})
+	must.NoErr(t, err)
+	flag := install.Flags().Lookup("with-jobs")
+	reset := func() {
+		_ = flag.Value.Set(flag.DefValue)
+		flag.Changed = false
+	}
+	t.Cleanup(reset)
+	enabled, disabled := true, false
+	for _, tc := range []struct {
+		arg  string
+		want *bool
+	}{{"", nil}, {"--with-jobs", &enabled}, {"--with-jobs=false", &disabled}} {
+		reset()
+		if tc.arg != "" {
+			must.NoErr(t, install.ParseFlags([]string{tc.arg}))
+		}
+		got := serviceJobsChoice(install)
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Fatalf("%q: choice = %v, want %v", tc.arg, got, tc.want)
 		}
 	}
 }

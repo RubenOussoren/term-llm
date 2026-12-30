@@ -139,7 +139,7 @@ func TestRunnerEnvironmentSetsAccountUser(t *testing.T) {
 }
 
 func TestCredentialImportAndEnvironment(t *testing.T) {
-	for _, name := range []string{"HOME", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "TERM_LLM_SERVE_BOOTSTRAP_TOKEN", "lowercase_TOKEN"} {
+	for _, name := range []string{"HOME", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "TERM_LLM_SERVE_BOOTSTRAP_TOKEN", "lowercase_TOKEN", "TERM_LLM_JOBS_SERVER"} {
 		if SecretName(name) {
 			t.Errorf("accepted dangerous/noncredential variable %s", name)
 		}

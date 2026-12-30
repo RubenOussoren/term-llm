@@ -32,9 +32,19 @@ type Spec struct {
 	BasePath    string            `json:"base_path"`
 	AuthFile    string            `json:"auth_file,omitempty"`
 	Register    bool              `json:"register,omitempty"`
+	WithJobs    bool              `json:"with_jobs,omitempty"`
 }
 
 func ValidKind(kind string) bool { return kind == "web" || kind == "hub" }
+
+// Platforms returns the serve platforms this service launches.
+func (s Spec) Platforms() []string {
+	if s.WithJobs {
+		return []string{s.Kind, "jobs"}
+	}
+	return []string{s.Kind}
+}
+
 func (s Spec) Validate() error {
 	if s.Version != Version || !ValidKind(s.Kind) {
 		return fmt.Errorf("unsupported service specification")

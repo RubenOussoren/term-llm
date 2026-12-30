@@ -244,7 +244,7 @@ func showUserService(cmd *cobra.Command, e serviceEnvironment, kind string) erro
 		return err
 	}
 	status, err := e.native.Status(cmd.Context(), kind)
-	fmt.Fprintf(cmd.OutOrStdout(), "%s — %s\n  auth: %s\n  specification: %s\n", kind, spec.URL, spec.Auth, e.specPath(kind))
+	fmt.Fprintf(cmd.OutOrStdout(), "%s — %s\n  auth: %s\n%s  specification: %s\n", kind, spec.URL, spec.Auth, serviceJobsLine(spec, "  jobs"), e.specPath(kind))
 	if err != nil {
 		fmt.Fprintln(cmd.OutOrStdout(), "  process: not loaded (or user service manager unavailable)")
 	} else if e.native.OS == "linux" {
@@ -290,7 +290,7 @@ func (a App) runUserService(cmd *cobra.Command, kind, path string) error {
 	if spec.Kind != kind {
 		return fmt.Errorf("service kind mismatch")
 	}
-	parsed, err := a.parseServiceLaunch(kind, spec.Args)
+	parsed, err := a.parseServiceLaunch(kind, spec.Args, spec.WithJobs)
 	if err != nil {
 		return err
 	}
@@ -347,6 +347,6 @@ func (a App) runUserService(cmd *cobra.Command, kind, path string) error {
 	if err = os.Chdir(spec.Directory); err != nil {
 		return err
 	}
-	args := append([]string{spec.Binary, "serve", kind}, spec.Args...)
+	args := append(append([]string{spec.Binary, "serve"}, spec.Platforms()...), spec.Args...)
 	return a.ReplaceProcess(spec.Binary, args, userservice.RunnerEnvironment(spec, os.Environ(), secrets))
 }

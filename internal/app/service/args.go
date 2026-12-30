@@ -17,8 +17,8 @@ import (
 // parseServiceLaunch uses the actual serve command flags and validators. It
 // restores every flag value so install/status never change the running CLI's
 // global serve configuration. There is no second flag schema to keep in sync.
-func (a App) parseServiceLaunch(kind string, args []string) (userservice.Spec, error) {
-	s := userservice.Spec{Version: userservice.Version, Kind: kind}
+func (a App) parseServiceLaunch(kind string, args []string, withJobs bool) (userservice.Spec, error) {
+	s := userservice.Spec{Version: userservice.Version, Kind: kind, WithJobs: withJobs}
 	if kind != "web" && kind != "hub" {
 		return s, fmt.Errorf("service kind must be web or hub")
 	}
@@ -75,7 +75,7 @@ func (a App) parseServiceLaunch(kind string, args []string) (userservice.Spec, e
 	if !fs.Changed("auth") && !fs.Changed("no-auth") && !fs.Changed("allow-no-auth") {
 		setDefault("auth", "passkey")
 	}
-	mode, err := a.resolveLaunchAuth(kind, fs)
+	mode, err := a.resolveLaunchAuth(kind, fs, withJobs)
 	if err != nil {
 		return s, err
 	}
@@ -164,7 +164,7 @@ func (a App) parseServiceLaunch(kind string, args []string) (userservice.Spec, e
 	return s, nil
 }
 
-func (a App) resolveLaunchAuth(kind string, fs *pflag.FlagSet) (string, error) {
+func (a App) resolveLaunchAuth(kind string, fs *pflag.FlagSet, withJobs bool) (string, error) {
 	mode, _ := fs.GetString("auth")
 	var err error
 	if kind == "web" {
@@ -176,10 +176,15 @@ func (a App) resolveLaunchAuth(kind string, fs *pflag.FlagSet) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if withJobs {
+		if err := validateServiceJobs(kind, mode, fs.Changed("jobs-server")); err != nil {
+			return "", err
+		}
+	}
 	return mode, a.ValidateSessionFlags(fs, mode)
 }
 
 // ParseLaunch validates serve launch arguments and returns the service spec.
 func (a App) ParseLaunch(kind string, args []string) (userservice.Spec, error) {
-	return a.parseServiceLaunch(kind, args)
+	return a.parseServiceLaunch(kind, args, false)
 }

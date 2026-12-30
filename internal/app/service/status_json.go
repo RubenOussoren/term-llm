@@ -45,6 +45,7 @@ type serviceStatusEntry struct {
 	BasePath     string `json:"base_path"`
 	Auth         string `json:"auth"`
 	Enrollment   string `json:"enrollment"`
+	WithJobs     bool   `json:"jobs_configured"` // saved launch setting, not scheduler health
 	Healthy      bool   `json:"healthy"`
 	HealthError  string `json:"health_error"`
 	SpecPath     string `json:"spec_path"`
@@ -128,6 +129,7 @@ func inspectServiceStatus(ctx context.Context, e serviceEnvironment, kind string
 	entry.Managed = true
 	entry.Binary, entry.URL, entry.Host = spec.Binary, publicStatusURL(spec.URL), spec.Host
 	entry.Port, entry.BasePath, entry.Auth = spec.Port, spec.BasePath, spec.Auth
+	entry.WithJobs = spec.WithJobs
 	if spec.Auth == "passkey" {
 		entry.Enrollment = "" // Unknown if the credential store cannot be inspected.
 		count, err := serviceCredentialCount(spec)

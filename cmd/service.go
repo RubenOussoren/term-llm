@@ -21,6 +21,7 @@ Examples:
   term-llm service install web
   term-llm service install hub
   term-llm service install web -- --auth bearer --port 8081
+  term-llm service install web --with-jobs -- --auth bearer
   term-llm service install hub -- --public-url https://hub.example.com/hub/
   term-llm service status
   term-llm service open web`, PersistentPreRunE: func(*cobra.Command, []string) error { return nil }, PersistentPostRunE: func(*cobra.Command, []string) error { return nil }}
@@ -47,7 +48,7 @@ func init() {
 		if !userservice.ValidKind(kind) {
 			return fmt.Errorf("choose web or hub")
 		}
-		return serviceApp.Install(cmd, kind, launch, service.InstallOptions{Binary: binary, Directory: directory, SecretsFile: secretsFile, SecretNames: secretNames, NoStart: noStart, RegisterOnly: registerOnly, DryRun: dryRun, Yes: yes, RefreshEnv: refreshEnv, Custom: cmd.ArgsLenAtDash() >= 0})
+		return serviceApp.Install(cmd, kind, launch, service.InstallOptions{Binary: binary, Directory: directory, SecretsFile: secretsFile, SecretNames: secretNames, NoStart: noStart, RegisterOnly: registerOnly, DryRun: dryRun, Yes: yes, RefreshEnv: refreshEnv, WithJobs: serviceJobsChoice(cmd), Custom: cmd.ArgsLenAtDash() >= 0})
 	}}
 	install.Flags().BoolVar(&noStart, "no-start", false, "Write managed files without enabling or starting the service")
 	install.Flags().BoolVar(&registerOnly, "register-only", false, "On macOS, register a fresh service with login autostart off, without starting or replacing a service")
@@ -55,6 +56,7 @@ func init() {
 	install.Flags().BoolVarP(&yes, "yes", "y", false, "Do not prompt to open the browser")
 	install.Flags().StringVar(&binary, "binary", "", "Executable to supervise (default: this executable)")
 	install.Flags().BoolVar(&refreshEnv, "refresh-env", false, "Replace the saved PATH/SHELL/LANG/XDG environment with this shell's on reinstall")
+	install.Flags().Bool("with-jobs", false, "Also run the local Jobs scheduler in the web service (requires bearer auth; preserved on reinstall, disable with --with-jobs=false)")
 	install.Flags().StringVar(&directory, "working-directory", "", "Working directory (default: home; preserved on reinstall)")
 	install.Flags().StringVar(&secretsFile, "secrets-file", "", "Import literal KEY=value credentials from a private file")
 	install.Flags().StringArrayVar(&secretNames, "secret", nil, "Securely prompt for a named credential (repeatable; never a value on argv)")
@@ -92,6 +94,16 @@ func init() {
 	runner := &cobra.Command{Use: "run <web|hub>", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error { return serviceApp.Run(cmd, args[0], specFile) }}
 	runner.Flags().StringVar(&specFile, "spec", "", "Private launch specification")
 	serviceCmd.AddCommand(runner)
+}
+
+// serviceJobsChoice returns nil when --with-jobs was omitted, so a reinstall
+// keeps the recorded choice.
+func serviceJobsChoice(cmd *cobra.Command) *bool {
+	if !cmd.Flags().Changed("with-jobs") {
+		return nil
+	}
+	enabled, _ := cmd.Flags().GetBool("with-jobs")
+	return &enabled
 }
 
 // serviceApp binds the service application to serve's flags and validators.

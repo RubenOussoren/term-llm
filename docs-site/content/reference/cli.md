@@ -1529,6 +1529,7 @@ Install or reconcile a service (defaults to web)
 | `--register-only` | bool | On macOS, register a fresh service with login autostart off, without starting or replacing a service |
 | `--secret` | stringArray | Securely prompt for a named credential (repeatable; never a value on argv) |
 | `--secrets-file` | string | Import literal KEY=value credentials from a private file |
+| `--with-jobs` | bool | Also run the local Jobs scheduler in the web service (requires bearer auth; preserved on reinstall, disable with --with-jobs=false) |
 | `--working-directory` | string | Working directory (default: home; preserved on reinstall) |
 | `--yes, -y` | bool | Do not prompt to open the browser |
 

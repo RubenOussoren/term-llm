@@ -174,6 +174,7 @@ func testApp() App {
 		fs.String("hub-node-id", "", "")
 		fs.String("passkey-auth-file", "", "")
 		fs.StringArray("cors-origin", nil, "")
+		fs.String("jobs-server", "", "")
 		return []*pflag.FlagSet{fs}
 	}
 	return App{Hooks{

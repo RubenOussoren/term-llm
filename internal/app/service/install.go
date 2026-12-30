@@ -51,6 +51,9 @@ type InstallOptions struct {
 	// RefreshEnv replaces the recorded account environment (PATH, SHELL,
 	// LANG, XDG locations) with the invoking shell's on reinstall.
 	RefreshEnv bool
+	// WithJobs selects whether Web also runs the local Jobs scheduler. Nil
+	// keeps the recorded choice (off for a first install).
+	WithJobs *bool
 }
 
 // App implements the per-user service commands; Cobra wiring stays in cmd.
@@ -196,6 +199,9 @@ func (a App) installInEnvironment(cmd *cobra.Command, e serviceEnvironment, kind
 	if opts.DryRun {
 		return printServiceDryRun(cmd, e, kind, spec, path, opts.RegisterOnly)
 	}
+	if err = checkJobsOwner(spec, old); err != nil {
+		return err
+	}
 
 	if !opts.NoStart {
 		if err = e.native.Check(cmd.Context()); err != nil {
@@ -297,7 +303,7 @@ func (a App) prepareServiceInstall(cmd *cobra.Command, e serviceEnvironment, kin
 }
 
 func (a App) buildServiceInstallSpec(e serviceEnvironment, kind string, args []string, opts InstallOptions, old *userservice.Spec) (userservice.Spec, error) {
-	spec, err := a.parseServiceLaunch(kind, args)
+	spec, err := a.parseServiceLaunch(kind, args, serviceWithJobs(opts, old))
 	if err != nil {
 		return userservice.Spec{}, err
 	}
@@ -353,7 +359,7 @@ func (a App) buildServiceInstallSpec(e serviceEnvironment, kind string, args []s
 		return userservice.Spec{}, fmt.Errorf("working directory does not exist: %s", spec.Directory)
 	}
 	defaultServiceAuthFile(&spec, kind)
-	return spec, nil
+	return spec, checkJobsBinary(spec, opts, old)
 }
 
 func defaultServiceAuthFile(spec *userservice.Spec, kind string) {
@@ -379,7 +385,7 @@ func printServiceDryRun(cmd *cobra.Command, e serviceEnvironment, kind string, s
 	if registerOnly {
 		fmt.Fprintln(cmd.OutOrStdout(), "Registration only: login autostart off; do not start.")
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Service: %s\nAuth: %s\nURL: %s\nWorking directory: %s\nNative file: %s\n\n%s", kind, spec.Auth, spec.URL, spec.Directory, e.native.Path(kind), data)
+	fmt.Fprintf(cmd.OutOrStdout(), "Service: %s\nAuth: %s\nURL: %s\nWorking directory: %s\n%sNative file: %s\n\n%s", kind, spec.Auth, spec.URL, spec.Directory, serviceJobsLine(spec, "Jobs"), e.native.Path(kind), data)
 	return nil
 }
 

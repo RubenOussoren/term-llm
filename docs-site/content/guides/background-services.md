@@ -107,6 +107,45 @@ term-llm service install hub --working-directory "$HOME/hub" -- \
   --config "$HOME/hub/nodes.yaml"
 ```
 
+### Run the Jobs scheduler with Web
+
+The Web service does not run the [job runner](/guides/job-runner/) by default.
+Add `--with-jobs` to launch `serve web jobs` in the same process. Managed Jobs
+requires bearer authentication, which the installer never selects for you:
+
+```bash
+# First install: choose bearer explicitly (the default is passkey).
+term-llm service install web --with-jobs -- --auth bearer
+
+# Existing bearer service: leave out --, which would replace its saved arguments.
+term-llm service install web --with-jobs
+
+# Later: back to Web only, keeping every other setting.
+term-llm service install web --with-jobs=false
+```
+
+Stop any separate scheduler for the same account first, such as `serve jobs`.
+Only one process can own the jobs database, so enabling is refused while another
+one holds it. `--dry-run` does not check this.
+
+Jobs that run programs inherit the service environment, including its stored
+credentials. Only schedule programs you trust with them.
+
+The choice is saved. Restarts and reinstalls keep it, including reinstalls that
+replace the arguments after `--`, until you pass `--with-jobs=false`. Changing it
+restarts a running service and interrupts active work.
+
+`--with-jobs` is rejected for Hub, for passkey or no authentication, and together
+with `--jobs-server`, which sends jobs to an external scheduler instead.
+
+An older executable cannot read a specification with Jobs enabled. If the service
+runs a different executable from the one you are installing with, enabling Jobs
+requires an explicit, compatible `--binary`. Use `--with-jobs=false` before
+downgrading.
+
+`--dry-run` and `service status` show the saved setting. It does not prove that
+the scheduler is running or that jobs succeed.
+
 ### Bearer credentials and Hub registration
 
 Bearer-mode installs generate a stable token if one has not been supplied or
@@ -326,6 +365,7 @@ ignore unknown fields for forward compatibility. For example:
       "base_path": "/ui",
       "auth": "bearer",
       "enrollment": "not_required",
+      "jobs_configured": false,
       "healthy": true,
       "health_error": "",
       "spec_path": "/Users/example/.config/term-llm/services/web/service.json",
@@ -352,6 +392,7 @@ Per-service fields:
 | `url`, `host`, `port`, `base_path` | Browser URL and local bind/mount metadata from the specification. URL user information, query and fragment are removed. Empty strings/zero when unavailable. `base_path` is the normalized mount prefix (for example `/ui`). For a `hub` entry, `base_path: ""` means the Hub is mounted at `/` when `installed` and `managed` are both true; otherwise, an empty value means the mount metadata is unavailable. |
 | `auth` | `bearer`, `passkey`, or `none`; empty when unavailable. |
 | `enrollment` | `not_required` except for passkey auth: `pending` for zero credentials, `enrolled` otherwise. Empty with `state: "error"` if the count cannot be inspected. Only the count is inspected, never credential contents emitted. |
+| `jobs_configured` | The saved `--with-jobs` setting. It is not a runtime check of the scheduler. False for Hub and when unavailable. |
 | `healthy`, `health_error` | True only for a running process whose local health endpoint returns HTTP 200. A failed probe supplies a sanitized diagnostic; otherwise the error string is empty. |
 | `spec_path`, `native_path` | Expected managed specification and native definition paths, including when absent. Empty if the environment cannot be resolved. |
 | `last_exit_code` | Integer when reported by the native manager; omitted when unknown. |
